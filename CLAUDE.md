@@ -179,8 +179,9 @@ produces replay on attach); each window runs its own emulator per visible pane
   menus, drag and drop, inline editors). `bench_window.rs`: a bench's window (tab
   bar, splits). `setup_panel.rs`: startup/teardown/aliases drawer.
   `logbook_view.rs`: Ctrl+R history. `project_view.rs`: a project tab (file
-  tree, open files, quick open, following the disk; tabs have a `TabKind`,
-  project tabs no panes). `text_view.rs`: the editor view over a `shed-text` buffer.
+  tree, open files, following the disk; tabs have a `TabKind`,
+  project tabs no panes); `project_search.rs`: its search popup (text, file
+  names or both; Ctrl+Shift+F, Ctrl+P, double Shift) and the results panel. `text_view.rs`: the editor view over a `shed-text` buffer.
   `ai_view.rs`: an AI tab (sessions, conversation, prompt). `menu.rs`: shared context menus and tooltips.
   `line_editor.rs`: the single-line text field. `actions.rs`: keybindings.
   `window_place.rs`: windows reopen at their last size, position and state.
