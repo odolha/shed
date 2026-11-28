@@ -6,16 +6,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClipboardItem, Context, Entity, FocusHandle, Focusable, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PromptLevel, ScrollStrategy, SharedString, StyledText, Subscription, Task, UniformListScrollHandle,
+    ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PromptLevel, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
     Window, div, prelude::*, px, svg, uniform_list,
 };
 use shed_model::{BenchId, Project, Rgb, TabId};
-use shed_project::search::{FileHits, Query};
 use shed_project::{Excluder, Lang, Style, Watch};
 use shed_proto::ClientMsg;
 
@@ -27,6 +25,9 @@ mod git;
 use git::{DiffSource, GitState};
 #[path = "project_remote.rs"]
 mod remote;
+#[path = "project_search.rs"]
+mod find;
+use find::{Popup, ResultsPanel, Scope, ShiftTaps};
 use remote::Remote;
 use shed_client::nexus_api::RemoteWorkspace;
 use crate::line_editor::LineEditor;
@@ -50,6 +51,7 @@ const MAX_HIGHLIGHT: usize = 1024 * 1024;
 pub struct Bars {
     pub tree: crate::scrollbar::State,
     pub search: crate::scrollbar::State,
+    pub results: crate::scrollbar::State,
     pub git_files: crate::scrollbar::State,
     pub git_files_scroll: gpui::ScrollHandle,
     pub history: crate::scrollbar::State,
@@ -139,56 +141,8 @@ impl OpenFile {
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     Files,
-    Search,
     Changes,
     History,
-}
-
-/// Search in files (Ctrl+Shift+F).
-struct SearchPanel {
-    query: Entity<LineEditor>,
-    replace: Entity<LineEditor>,
-    regex: bool,
-    case_sensitive: bool,
-    whole_word: bool,
-    /// Files with matches, by path.
-    results: Vec<FileHits>,
-    /// What the list shows: a file, or one of its hits.
-    rows: Vec<(usize, Option<usize>)>,
-    /// What `results` are for.
-    searched: Option<Query>,
-    cancel: Arc<AtomicBool>,
-    running: bool,
-    error: Option<String>,
-    task: Option<Task<()>>,
-    scroll: UniformListScrollHandle,
-    _subs: Vec<Subscription>,
-}
-
-impl SearchPanel {
-    fn query(&self, cx: &gpui::App) -> Query {
-        Query {
-            text: self.query.read(cx).text().to_string(),
-            regex: self.regex,
-            case_sensitive: self.case_sensitive,
-            whole_word: self.whole_word,
-        }
-    }
-
-    fn rebuild_rows(&mut self) {
-        self.rows = self.results.iter().enumerate().flat_map(|(f, r)| std::iter::once((f, None)).chain((0..r.hits.len()).map(move |h| (f, Some(h))))).collect();
-    }
-}
-
-/// Open by name (Ctrl+P).
-struct QuickOpen {
-    editor: Entity<LineEditor>,
-    /// Paths (relative to the root), with the matched chars of each.
-    results: Vec<(PathBuf, Vec<u32>)>,
-    selected: usize,
-    /// Asking another workspace for them.
-    task: Option<Task<()>>,
-    _sub: Subscription,
 }
 
 pub struct ProjectView {
@@ -218,13 +172,20 @@ pub struct ProjectView {
     recent: HashMap<PathBuf, Instant>,
     open: Vec<OpenFile>,
     active: Option<usize>,
-    quick: Option<QuickOpen>,
+    /// The search popup (kept, hidden, once closed).
+    find: Option<Popup>,
+    /// The search results panel under the editor, while open.
+    results: Option<ResultsPanel>,
+    panel_height: f32,
+    /// The results panel's edge being dragged: where the mouse and the height started.
+    panel_resizing: Option<(f32, f32)>,
+    /// Shift tapped twice opens the popup.
+    shift: ShiftTaps,
     menu: Option<Menu<Self>>,
     notice: Option<String>,
     /// Give the active editor the keyboard at the next render.
     focus_editor: bool,
     panel: Panel,
-    search: Option<SearchPanel>,
     tree_width: f32,
     /// The left panel's edge being dragged: where the mouse and the width started.
     resizing: Option<(f32, f32)>,
@@ -283,12 +244,15 @@ impl ProjectView {
             recent: HashMap::new(),
             open: Vec::new(),
             active: None,
-            quick: None,
+            find: None,
+            results: None,
+            panel_height: Self::default_panel_height(),
+            panel_resizing: None,
+            shift: ShiftTaps::default(),
             menu: None,
             notice: None,
             focus_editor: false,
             panel: Panel::Files,
-            search: None,
             tree_width: TREE_WIDTH,
             resizing: None,
             git: None,
@@ -469,7 +433,12 @@ impl ProjectView {
                         }
                         None => {}
                     }
-                    this.refresh_quick(cx);
+                    // An open search, again over the files as listed now.
+                    if let Some(p) = &mut this.find {
+                        p.names_for = None;
+                        p.text = None;
+                    }
+                    this.refresh_popup(cx);
                     cx.notify();
                 })
                 .is_ok();
@@ -712,13 +681,15 @@ impl ProjectView {
         cx.stop_propagation();
     }
 
-    /// Keys anywhere in the tab: open by name, close the file.
+    /// Keys anywhere in the tab: search, close the file.
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let sec = ks.modifiers.secondary();
         match ks.key.as_str() {
-            "p" if sec && !ks.modifiers.shift => self.open_quick(window, cx),
-            "f" if sec && ks.modifiers.shift => self.open_search(window, cx),
+            "p" if sec && !ks.modifiers.shift => self.open_popup(Some(Scope::Names), window, cx),
+            "f" if sec && ks.modifiers.shift => self.open_popup(None, window, cx),
+            // Only outside the editor: there it is the editor's own Find.
+            "f" if sec => self.open_popup(None, window, cx),
             "a" if sec && ks.modifiers.shift => self.send_to_ai(None, cx),
             // A Markdown file: View or Edit.
             "v" if sec && ks.modifiers.shift && self.active.and_then(|i| self.open.get(i)).is_some_and(|f| f.md.is_some()) => {
@@ -734,6 +705,15 @@ impl ProjectView {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// Shift tapped twice, anywhere in the tab (the editor too), opens
+    /// the popup in Both, unless `[keys]` binds `"shift shift"` otherwise.
+    fn on_modifiers(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.settings.keys.get("shift shift").is_none_or(|a| a == "search_everywhere");
+        if self.shift.modifiers(event.modifiers, Instant::now()) && on {
+            self.open_popup(Some(Scope::Both), window, cx);
+        }
     }
 
     /// Shows what changed in a file: its diff where Git can say, else the file.
@@ -1152,49 +1132,6 @@ impl ProjectView {
         cx.notify();
     }
 
-    fn open_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = cx.new(|cx| LineEditor::new(String::new(), cx).without_hint());
-        window.focus(&editor.read(cx).focus_handle(cx), cx);
-        let sub = cx.observe(&editor, |this, _, cx| this.refresh_quick(cx));
-        self.quick = Some(QuickOpen { editor, results: Vec::new(), selected: 0, task: None, _sub: sub });
-        cx.notify();
-    }
-
-    fn refresh_quick(&mut self, cx: &mut Context<Self>) {
-        let Some(quick) = &mut self.quick else { return };
-        let query = quick.editor.read(cx).text().to_string();
-        if self.remote.is_some() {
-            return self.remote_quick(query, cx);
-        }
-        quick.results = shed_project::fuzzy::rank(&query, &self.files, 14).into_iter().map(|(i, m)| (self.files[i].clone(), m)).collect();
-        quick.selected = 0;
-        cx.notify();
-    }
-
-    fn quick_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(quick) = &mut self.quick else { return };
-        match event.keystroke.key.as_str() {
-            "escape" => {
-                self.quick = None;
-                self.focus_editor = true;
-            }
-            "down" => quick.selected = (quick.selected + 1).min(quick.results.len().saturating_sub(1)),
-            "up" => quick.selected = quick.selected.saturating_sub(1),
-            "enter" => {
-                let pick = quick.results.get(quick.selected).map(|(path, _)| self.root.join(path));
-                self.quick = None;
-                if let Some(path) = pick {
-                    self.open_path(path, None, cx);
-                }
-                self.focus_editor = true;
-            }
-            _ => return,
-        }
-        let _ = window;
-        cx.stop_propagation();
-        cx.notify();
-    }
-
     /// A new terminal tab in `dir`, next to this one.
     fn open_terminal(&self, dir: &Path) {
         self.conn.send_msg(ClientMsg::NewTab { bench: self.bench, cwd: Some(dir.to_path_buf()) });
@@ -1205,329 +1142,6 @@ impl ProjectView {
         self.publish();
         self.start_walk(cx);
         cx.notify();
-    }
-
-    /// Shows the search panel with the keyboard in its field, seeded with
-    /// the editor's selection if there is one.
-    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self
-            .active
-            .and_then(|i| self.open.get(i))
-            .and_then(OpenFile::view)
-            .map(|v| v.read(cx).buffer.selected_text())
-            .filter(|t| !t.is_empty() && !t.contains('\n'));
-        if self.search.is_none() {
-            let query = cx.new(|cx| LineEditor::new(String::new(), cx).without_hint());
-            let replace = cx.new(|cx| LineEditor::new(String::new(), cx).without_hint());
-            let subs = vec![cx.observe(&query, |this, _, cx| this.schedule_search(cx))];
-            self.search = Some(SearchPanel {
-                query,
-                replace,
-                regex: false,
-                case_sensitive: false,
-                whole_word: false,
-                results: Vec::new(),
-                rows: Vec::new(),
-                searched: None,
-                cancel: Arc::default(),
-                running: false,
-                error: None,
-                task: None,
-                scroll: UniformListScrollHandle::new(),
-                _subs: subs,
-            });
-        }
-        let search = self.search.as_ref().unwrap();
-        if let Some(text) = selected {
-            search.query.update(cx, |q, cx| *q = LineEditor::selected(text, cx).without_hint());
-        }
-        window.focus(&search.query.read(cx).focus_handle(cx), cx);
-        self.panel = Panel::Search;
-        self.schedule_search(cx);
-        cx.notify();
-    }
-
-    /// Searches again for what the panel asks, a moment after typing pauses;
-    /// results arrive file by file.
-    fn schedule_search(&mut self, cx: &mut Context<Self>) {
-        let (root, files) = (self.root.clone(), self.files.clone());
-        let Some(search) = &mut self.search else { return };
-        let q = search.query(cx);
-        if search.searched.as_ref() == Some(&q) {
-            return;
-        }
-        search.cancel.store(true, Ordering::Relaxed);
-        let cancel = Arc::new(AtomicBool::new(false));
-        search.cancel = cancel.clone();
-        search.searched = Some(q.clone());
-        search.results.clear();
-        search.rows.clear();
-        search.error = shed_project::search::check(&q).err().filter(|_| !q.text.is_empty());
-        search.running = search.error.is_none() && !q.text.is_empty();
-        if !search.running {
-            cx.notify();
-            return;
-        }
-        if self.remote.is_some() {
-            let task = self.remote_search(q, cx);
-            if let Some(search) = &mut self.search {
-                search.task = task;
-            }
-            cx.notify();
-            return;
-        }
-        search.task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(120)).await;
-            let (tx, rx) = async_channel::unbounded::<FileHits>();
-            let finished = cancel.clone();
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = shed_project::search::search(&root, &files, &q, &finished, SEARCH_LIMIT, |f| {
-                        let _ = tx.send_blocking(f);
-                    });
-                })
-                .detach();
-            while let Ok(found) = rx.recv().await {
-                let alive = this.update(cx, |this, cx| {
-                    let Some(search) = &mut this.search else { return };
-                    if !Arc::ptr_eq(&search.cancel, &cancel) {
-                        return;
-                    }
-                    let at = search.results.partition_point(|r| r.path < found.path);
-                    search.results.insert(at, found);
-                    search.rebuild_rows();
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
-            this.update(cx, |this, cx| {
-                if let Some(search) = &mut this.search
-                    && Arc::ptr_eq(&search.cancel, &cancel)
-                {
-                    search.running = false;
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
-    fn toggle_search_option(&mut self, which: u8, cx: &mut Context<Self>) {
-        if let Some(s) = &mut self.search {
-            match which {
-                0 => s.case_sensitive = !s.case_sensitive,
-                1 => s.whole_word = !s.whole_word,
-                _ => s.regex = !s.regex,
-            }
-        }
-        self.schedule_search(cx);
-    }
-
-    /// Opens a file at a hit, its match selected.
-    fn open_hit(&mut self, file: usize, hit: usize, cx: &mut Context<Self>) {
-        let Some(search) = &self.search else { return };
-        let Some(found) = search.results.get(file) else { return };
-        let Some(h) = found.hits.get(hit).cloned() else { return };
-        let path = self.root.join(&found.path);
-        self.open_path(path.clone(), None, cx);
-        if self.open.iter().any(|f| f.path == path && matches!(f.content, Content::Loading)) {
-            // Being read from another workspace: selected once it is there.
-            let at = |byte: usize| h.text[..byte.min(h.text.len())].chars().count();
-            let r = h.ranges.first().cloned().unwrap_or(0..0);
-            self.remote_pending(&path, remote::Pending { at: Some((h.line, at(r.start))), select: Some((at(r.start), at(r.end))), focus: true });
-            return;
-        }
-        if let Some(i) = self.open.iter().position(|f| f.path == path && f.view().is_some()) {
-            self.set_md_viewing(i, false, cx);
-        }
-        let Some(view) = self.open.iter().find(|f| f.path == path).and_then(OpenFile::view).cloned() else { return };
-        view.update(cx, |v, cx| {
-            let line = v.buffer.line(h.line);
-            let at = |byte: usize| {
-                let mut b = (h.offset + byte).min(line.len());
-                while !line.is_char_boundary(b) {
-                    b -= 1;
-                }
-                line[..b].chars().count()
-            };
-            let start = v.buffer.line_start(h.line);
-            let r = h.ranges.first().cloned().unwrap_or(0..0);
-            v.go_to(h.line, at(r.start), cx);
-            v.select(start + at(r.start)..start + at(r.end), cx);
-        });
-    }
-
-    /// Replaces every match in every file found, after asking. Files open
-    /// with unsaved edits are left alone.
-    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(search) = &self.search else { return };
-        let Some(q) = search.searched.clone() else { return };
-        let with = search.replace.read(cx).text().to_string();
-        let files: Vec<PathBuf> = search.results.iter().map(|r| self.root.join(&r.path)).collect();
-        let count: usize = search.results.iter().flat_map(|r| &r.hits).map(|h| h.ranges.len()).sum();
-        if files.is_empty() {
-            return;
-        }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Replace {count} matches in {} files?", files.len()),
-            Some(&format!("“{}” becomes “{with}” in every file found. Files open here with unsaved changes are skipped.", q.text)),
-            &["Replace All", "Cancel"],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if !matches!(answer.await, Ok(0)) {
-                return;
-            }
-            this.update(cx, |this, cx| {
-                if this.remote.is_some() {
-                    return this.remote_replace_all(files, q, with, cx);
-                }
-                let mut skipped = Vec::new();
-                for path in &files {
-                    if let Some(i) = this.open.iter().position(|f| &f.path == path)
-                        && this.is_dirty(i, cx)
-                    {
-                        skipped.push(this.open[i].name());
-                        continue;
-                    }
-                    let Ok(text) = std::fs::read_to_string(path) else { continue };
-                    if let Ok((new, n)) = shed_project::search::replace(&text, &q, &with)
-                        && n > 0
-                    {
-                        let _ = std::fs::write(path, new);
-                    }
-                }
-                this.notice = (!skipped.is_empty()).then(|| format!("Not replaced in {} (unsaved changes)", skipped.join(", ")));
-                if let Some(s) = &mut this.search {
-                    s.searched = None;
-                }
-                this.schedule_search(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn render_search(&self, ui: &UiColors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let search = self.search.as_ref()?;
-        let accent = self.accent;
-        let toggle = |id: &'static str, label: &'static str, on: bool, which: u8, tip: &'static str| {
-            div()
-                .id(id)
-                .px_1()
-                .rounded_sm()
-                .cursor_pointer()
-                .text_size(px(11.0 * self.z()))
-                .text_color(hsla(if on { ui.text } else { ui.text_dim }))
-                .when(on, |d| d.bg(hsla_alpha(accent, 0.3)))
-                .hover(|s| s.bg(hsla(ui.tab_hover)))
-                .tooltip(menu::tooltip(tip))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_search_option(which, cx)))
-                .child(label)
-        };
-        let matches: usize = search.results.iter().map(|r| r.hits.len()).sum();
-        let status = match (&search.error, search.running, matches) {
-            (Some(e), _, _) => e.lines().last().unwrap_or("").to_string(),
-            (None, true, 0) => "Searching…".into(),
-            (None, true, n) => format!("{n} lines so far…"),
-            (None, false, 0) if search.searched.as_ref().is_some_and(|q| !q.text.is_empty()) => "No matches".into(),
-            (None, false, 0) => String::new(),
-            (None, false, n) => format!("{n} lines in {} files{}", search.results.len(), if n >= SEARCH_LIMIT { " (stopped at the limit)" } else { "" }),
-        };
-        let list = uniform_list("search-results", search.rows.len(), cx.processor(|this, range, _, cx| this.render_hits(range, cx)))
-            .track_scroll(&search.scroll)
-            .flex_1()
-            .min_h_0();
-        let list = crate::scrollbar::with_bar(list, crate::scrollbar::Source::uniform(&search.scroll), &self.bars.search, ui).flex_1();
-        Some(
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_2()
-                .text_size(px(12.0 * self.z()))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(div().flex_1().min_w_0().child(search.query.clone()))
-                        .child(toggle("s-case", "Aa", search.case_sensitive, 0, "Match case"))
-                        .child(toggle("s-word", "W", search.whole_word, 1, "Whole words"))
-                        .child(toggle("s-regex", ".*", search.regex, 2, "Regular expression")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(div().flex_1().min_w_0().child(search.replace.clone()))
-                        .child(
-                            div()
-                                .id("replace-all")
-                                .px_1p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(hsla(ui.divider))
-                                .cursor_pointer()
-                                .text_size(px(11.0 * self.z()))
-                                .text_color(hsla(ui.text_dim))
-                                .hover(|s| s.bg(hsla(ui.tab_hover)).text_color(hsla(ui.text)))
-                                .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx)))
-                                .child("Replace All…"),
-                        ),
-                )
-                .child(div().text_size(px(11.0 * self.z())).text_color(hsla(if search.error.is_some() { ui.danger } else { ui.text_dim })).child(status))
-                .child(list)
-                .into_any_element(),
-        )
-    }
-
-    fn render_hits(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let ui = current_ui(cx);
-        let accent = self.accent;
-        let Some(search) = &self.search else { return Vec::new() };
-        range
-            .filter_map(|i| {
-                let (f, hit) = *search.rows.get(i)?;
-                let found = search.results.get(f)?;
-                let row = div().id(("hit", i)).h(px(ROW_HEIGHT * self.z())).flex().items_center().gap_1p5().px_1().rounded_sm().cursor_pointer().hover(|s| s.bg(hsla(ui.tab_hover)));
-                Some(match hit {
-                    None => {
-                        let name = found.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let dir = found.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
-                        row.child(svg().path(icon("file")).size(px(13.0)).flex_none().text_color(hsla(ui.text_dim)))
-                            .child(div().flex_none().text_color(hsla(ui.text)).child(name))
-                            .child(div().flex_1().min_w_0().truncate().text_color(hsla(ui.text_dim)).child(dir))
-                            .child(div().flex_none().text_color(hsla(ui.text_dim)).child(found.hits.len().to_string()))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_hit(f, 0, cx)))
-                            .into_any_element()
-                    }
-                    Some(h) => {
-                        let hit = &found.hits[h];
-                        // Without the line's leading blanks.
-                        let lead = hit.text.len() - hit.text.trim_start().len();
-                        let text = hit.text[lead..].to_string();
-                        let highlights: Vec<_> = hit
-                            .ranges
-                            .iter()
-                            .filter(|r| r.start >= lead)
-                            .map(|r| (r.start - lead..r.end - lead, HighlightStyle { background_color: Some(hsla_alpha(accent, 0.35)), ..Default::default() }))
-                            .collect();
-                        row.pl(px(20.0))
-                            .child(div().flex_none().w(px(36.0)).text_color(hsla(ui.text_dim)).child((hit.line + 1).to_string()))
-                            .child(div().flex_1().min_w_0().truncate().text_color(hsla(ui.text)).child(StyledText::new(text).with_highlights(highlights)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_hit(f, h, cx)))
-                            .into_any_element()
-                    }
-                })
-            })
-            .collect()
     }
 
     /// The field naming a new file or folder, over the tree.
@@ -1558,11 +1172,12 @@ impl ProjectView {
     fn render_panel_switch(&self, ui: &UiColors, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = self.accent;
         let z = self.z();
-        let tabs: Vec<(&'static str, &'static str, &'static str, Panel)> = {
-            let mut t = vec![("panel-files", "folder", "Files", Panel::Files), ("panel-search", "search", "Search", Panel::Search)];
+        // Search is no panel: it opens the search popup.
+        let tabs: Vec<(&'static str, &'static str, &'static str, Option<Panel>)> = {
+            let mut t = vec![("panel-files", "folder", "Files", Some(Panel::Files)), ("panel-search", "search", "Search", None)];
             if self.git.is_some() {
-                t.push(("panel-changes", "branch", "Changes", Panel::Changes));
-                t.push(("panel-history", "history", "History", Panel::History));
+                t.push(("panel-changes", "branch", "Changes", Some(Panel::Changes)));
+                t.push(("panel-history", "history", "History", Some(Panel::History)));
             }
             t
         };
@@ -1571,15 +1186,16 @@ impl ProjectView {
         let label_w = |label: &str| 7.2 * z * label.chars().count() as f32;
         let icon_w = 13.0 + 16.0;
         let all: f32 = tabs.iter().map(|(_, _, l, _)| icon_w + 4.0 + label_w(l)).sum();
-        let active: f32 = tabs.iter().map(|(_, _, l, p)| icon_w + if *p == self.panel { 4.0 + label_w(l) } else { 0.0 }).sum();
+        let active: f32 = tabs.iter().map(|(_, _, l, p)| icon_w + if *p == Some(self.panel) { 4.0 + label_w(l) } else { 0.0 }).sum();
         // (Files has its "new" button at the right.)
         let room = self.tree_width - if self.panel == Panel::Files { 28.0 } else { 0.0 };
-        let labelled = |panel: Panel| all <= room || (active <= room && panel == self.panel);
-        let tab = |id: &'static str, glyph: &'static str, label: &'static str, panel: Panel| {
-            let on = self.panel == panel;
+        let labelled = |panel: Option<Panel>| all <= room || (active <= room && panel == Some(self.panel));
+        let search_tip = if cfg!(target_os = "macos") { "Search the files' text and names (Cmd+Shift+F, or Shift twice)" } else { "Search the files' text and names (Ctrl+Shift+F, or Shift twice)" };
+        let tab = |id: &'static str, glyph: &'static str, label: &'static str, panel: Option<Panel>| {
+            let on = panel == Some(self.panel);
             let show = labelled(panel);
             let tip = match (panel, show) {
-                (Panel::Search, _) => Some("Search in files (Ctrl+Shift+F)"),
+                (None, _) => Some(search_tip),
                 (_, false) => Some(label),
                 _ => None,
             };
@@ -1610,14 +1226,14 @@ impl ProjectView {
             .border_color(hsla(ui.divider))
             .children(tabs.into_iter().map(|(id, glyph, label, panel)| {
                 tab(id, glyph, label, panel).on_click(cx.listener(move |this, _, window, cx| match panel {
-                    Panel::Search => this.open_search(window, cx),
-                    Panel::History => this.open_history(None, cx),
-                    Panel::Changes => {
+                    None => this.open_popup(None, window, cx),
+                    Some(Panel::History) => this.open_history(None, cx),
+                    Some(Panel::Changes) => {
                         this.panel = Panel::Changes;
                         this.git_refresh(cx);
                         cx.notify();
                     }
-                    other => {
+                    Some(other) => {
                         this.panel = other;
                         cx.notify();
                     }
@@ -1647,12 +1263,16 @@ impl ProjectView {
             })
     }
 
-    fn on_resize(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((x0, w0)) = self.resizing else { return };
+    fn on_resize(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.pressed_button != Some(MouseButton::Left) {
             self.resizing = None;
+            self.panel_resizing = None;
             return;
         }
+        if self.panel_resizing.is_some() {
+            return self.drag_panel(f32::from(event.position.y), window, cx);
+        }
+        let Some((x0, w0)) = self.resizing else { return };
         self.tree_width = (w0 + f32::from(event.position.x) - x0).clamp(160.0, 900.0);
         cx.notify();
     }
@@ -1842,7 +1462,8 @@ impl ProjectView {
             menu::item("New Folder…", |this: &mut Self, window, cx| this.start_new_entry(this.new_entry_folder(), true, window, cx)).icon("folder"),
             MenuEntry::Separator,
             menu::item("Add Link…", |this: &mut Self, window, cx| this.start_new_link(window, cx)).icon("link"),
-            menu::item("Open File by Name…", |this: &mut Self, window, cx| this.open_quick(window, cx)).icon("file"),
+            menu::item("Open File by Name…", |this: &mut Self, window, cx| this.open_popup(Some(Scope::Names), window, cx)).icon("file"),
+            menu::item("Search…", |this: &mut Self, window, cx| this.open_popup(None, window, cx)).icon("search"),
             menu::item("Refresh", |this: &mut Self, _, cx| this.refresh(cx)).icon("refresh"),
         ];
         if !self.exclude.is_empty() {
@@ -1954,7 +1575,7 @@ impl ProjectView {
                 d.child(div().flex_none().w(px(320.0)).text_size(px(12.0 * self.z())).child(e))
                     .child(div().flex_none().text_size(px(11.0 * self.z())).text_color(hsla(ui.text_dim)).child("name url"))
             })
-            .child(button("project-open", "file", "Open File").tooltip(menu::tooltip("Open a file by name (Ctrl+P)")).on_click(cx.listener(|this, _, window, cx| this.open_quick(window, cx))))
+            .child(button("project-open", "file", "Open File").tooltip(menu::tooltip(if cfg!(target_os = "macos") { "Open a file by name (Cmd+P)" } else { "Open a file by name (Ctrl+P)" })).on_click(cx.listener(|this, _, window, cx| this.open_popup(Some(Scope::Names), window, cx))))
             .child(button("project-ai", "ai", "Ask AI").tooltip(menu::tooltip("Go to the AI tab for this project, or open one")).on_click(cx.listener(|this, _, _, cx| {
                 let (bench, root) = (this.bench, this.root.clone());
                 if let Some(state) = cx.try_global::<crate::state::AppHandle>().and_then(|h| h.0.upgrade()) {
@@ -1971,7 +1592,7 @@ impl ProjectView {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|s| s.bg(hsla(ui.tab_hover)))
-                    .tooltip(menu::tooltip("More: new file or folder, add a link, open a file by name, refresh"))
+                    .tooltip(menu::tooltip("More: new file or folder, add a link, open a file by name, search, refresh"))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
                         let entries = this.header_menu();
                         this.open_menu(e.position, entries, cx);
@@ -2353,7 +1974,7 @@ impl ProjectView {
                 .into_any_element()
         };
         let Some(file) = self.active.and_then(|i| self.open.get(i)) else {
-            return empty("Open a file from the tree, or by name with Ctrl+P".into());
+            return empty(if cfg!(target_os = "macos") { "Open a file from the tree, or by name with Cmd+P; search with Cmd+F or Shift twice" } else { "Open a file from the tree, or by name with Ctrl+P; search with Ctrl+F or Shift twice" }.into());
         };
         match &file.content {
             Content::Text(view) => match (&self.merge_sides, file.viewing()) {
@@ -2369,64 +1990,6 @@ impl ProjectView {
             Content::Loading => empty(format!("Reading {}…", file.name())),
             Content::Unreadable(why) => empty(why.clone()),
         }
-    }
-
-    fn render_quick(&self, ui: &UiColors, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let quick = self.quick.as_ref()?;
-        let accent = self.accent;
-        let rows = quick.results.iter().enumerate().map(|(n, (rel, matched))| {
-            let path = rel.display().to_string();
-            let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = path
-                .char_indices()
-                .enumerate()
-                .filter(|(ci, _)| matched.binary_search(&(*ci as u32)).is_ok())
-                .map(|(_, (b, c))| (b..b + c.len_utf8(), HighlightStyle { color: Some(hsla(ui.ink(accent))), ..Default::default() }))
-                .collect();
-            let selected = n == quick.selected;
-            let full = self.root.join(rel);
-            div()
-                .id(("quick", n))
-                .px_2()
-                .py_0p5()
-                .rounded_sm()
-                .cursor_pointer()
-                .text_color(hsla(ui.text))
-                .when(selected, |d| d.bg(hsla_alpha(accent, 0.25)))
-                .hover(|s| s.bg(hsla(ui.tab_hover)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.quick = None;
-                    this.open_path(full.clone(), None, cx);
-                }))
-                .child(StyledText::new(path).with_highlights(highlights))
-        });
-        // Another workspace's files are counted there.
-        let count = (self.remote.is_none()).then(|| format!("{} files", self.files.len()));
-        Some(
-            div()
-                .absolute()
-                .top(px(40.0))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .w(px(560.0))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .p_2()
-                        .rounded_md()
-                        .bg(hsla(ui.tab_active))
-                        .border_1()
-                        .border_color(hsla(ui.divider))
-                        .text_size(px(13.0 * self.z()))
-                        .occlude()
-                        .capture_key_down(cx.listener(Self::quick_key))
-                        .child(div().flex().items_center().gap_2().child(div().flex_1().child(quick.editor.clone())).children(count.map(|c| div().text_size(px(11.0 * self.z())).text_color(hsla(ui.text_dim)).child(c))))
-                        .children(rows),
-                ),
-        )
     }
 }
 
@@ -2465,7 +2028,7 @@ impl MenuHost for ProjectView {
 
     fn menu_closed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         // A choice may have opened a field of its own, which keeps the keyboard.
-        let field_open = self.new_link.is_some() || self.new_entry.is_some() || self.quick.is_some() || self.git.as_ref().is_some_and(|g| g.has_field());
+        let field_open = self.new_link.is_some() || self.new_entry.is_some() || self.popup_shown() || self.git.as_ref().is_some_and(|g| g.has_field());
         if !field_open {
             self.focus_editor = true;
         }
@@ -2484,7 +2047,7 @@ impl Render for ProjectView {
         {
             self.load_blame(path, cx);
         }
-        if std::mem::take(&mut self.focus_editor) && self.quick.is_none() {
+        if std::mem::take(&mut self.focus_editor) && !self.popup_shown() {
             let target = self.focus_target(cx);
             window.focus(&target, cx);
         }
@@ -2511,8 +2074,16 @@ impl Render for ProjectView {
         div()
             .key_context("Project")
             .on_key_down(cx.listener(Self::on_key))
+            // Any key or click between two taps of Shift: no double tap.
+            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| this.shift.other()))
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.shift.other()))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers))
+            .on_action(cx.listener(|this, _: &crate::actions::SearchEverywhere, window, cx| this.open_popup(Some(Scope::Both), window, cx)))
             .on_mouse_move(cx.listener(Self::on_resize))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.resizing = None))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
+                this.resizing = None;
+                this.panel_resizing = None;
+            }))
             .relative()
             .size_full()
             .flex()
@@ -2536,16 +2107,13 @@ impl Render for ProjectView {
                             .child(match self.panel {
                                 Panel::Changes => div().flex_1().min_h_0().child(self.render_changes(&ui, window, cx)),
                                 Panel::History => div().flex_1().min_h_0().child(self.render_history(&ui, cx)),
-                                panel => match (panel, self.render_search(&ui, cx)) {
-                                    (Panel::Search, Some(search)) => div().flex_1().min_h_0().child(search),
-                                    _ => div()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .flex()
-                                        .flex_col()
-                                        .children(self.render_new_entry(&ui))
-                                        .child(div().flex_1().min_h_0().track_focus(&self.tree_focus).on_key_down(cx.listener(Self::tree_key)).child(tree)),
-                                },
+                                Panel::Files => div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .flex_col()
+                                    .children(self.render_new_entry(&ui))
+                                    .child(div().flex_1().min_h_0().track_focus(&self.tree_focus).on_key_down(cx.listener(Self::tree_key)).child(tree)),
                             }),
                     )
                     .child(
@@ -2566,7 +2134,8 @@ impl Render for ProjectView {
                     )
                     .child(editor),
             )
-            .children(self.render_quick(&ui, cx))
+            .children(self.render_results(&ui, cx))
+            .children(self.render_popup(&ui, cx))
             .children(menu)
     }
 }
@@ -2637,6 +2206,251 @@ mod tests {
             assert_eq!(labels(v, 0), ["Close", "Close All", "Copy Path"], "one file: no others");
             v.close_files(|_| true, window, cx);
             assert!(v.open.is_empty() && v.active.is_none());
+        });
+    }
+
+    /// A project of a few files, its view in a window, its files listed.
+    fn search_project(cx: &mut gpui::TestAppContext) -> (tempfile::TempDir, Entity<ProjectView>, &mut gpui::VisualTestContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {\n    let needle = 1;\n    println!(\"{needle}\");\n}\n").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn needle() {}\n").unwrap();
+        std::fs::write(root.join("needles.txt"), "no match in here\n").unwrap();
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let project = Project { root: root.clone(), ..Default::default() };
+        let (view, cx) = cx.add_window_view(|_, cx| ProjectView::new(BenchId::new(), TabId::new(), &project, Rgb::hex(0xFF8A57), KeeperConn::detached(), Settings::default(), None, cx));
+        settle(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.files.len()), 3);
+        (dir, view, cx)
+    }
+
+    /// Past the search's pause after typing, everything done.
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+
+    fn popup_scope(view: &Entity<ProjectView>, cx: &mut gpui::VisualTestContext) -> Option<Scope> {
+        view.read_with(cx, |v, _| v.find.as_ref().filter(|p| p.shown).map(|p| p.scope))
+    }
+
+    /// Ctrl+F opens the search popup outside the editor and is the editor's
+    /// own Find in it; Ctrl+Shift+F, Ctrl+P and Shift twice open it anywhere.
+    #[gpui::test]
+    fn the_search_popup_opens_by_its_keys(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = search_project(cx);
+        let root = dir.path().to_path_buf();
+        // The tree has the keyboard: Ctrl+F searches the project.
+        view.update_in(cx, |v, window, cx| window.focus(&v.tree_focus, cx));
+        cx.simulate_keystrokes("secondary-f");
+        assert_eq!(popup_scope(&view, cx), Some(Scope::Text));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(popup_scope(&view, cx), None);
+        // In the editor, Ctrl+F is its Find.
+        view.update(cx, |v, cx| v.open_path(root.join("src/main.rs"), None, cx));
+        cx.run_until_parked();
+        let editor = view.read_with(cx, |v, _| v.open[0].view().unwrap().clone());
+        view.update_in(cx, |v, window, cx| window.focus(&v.focus_target(cx), cx));
+        cx.simulate_keystrokes("secondary-f");
+        assert_eq!(popup_scope(&view, cx), None);
+        assert!(editor.read_with(cx, |e, _| e.finding()), "the editor's find bar");
+        cx.simulate_keystrokes("escape");
+        // Ctrl+Shift+F and Ctrl+P, from the editor too.
+        view.update_in(cx, |v, window, cx| window.focus(&v.focus_target(cx), cx));
+        cx.simulate_keystrokes("secondary-shift-f");
+        assert_eq!(popup_scope(&view, cx), Some(Scope::Text));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-p");
+        assert_eq!(popup_scope(&view, cx), Some(Scope::Names));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // Shift twice: Both.
+        let (shift, none) = (gpui::Modifiers::shift(), gpui::Modifiers::default());
+        for m in [shift, none, shift, none] {
+            cx.simulate_modifiers_change(m);
+        }
+        assert_eq!(popup_scope(&view, cx), Some(Scope::Both));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // Not when Shift types a capital, nor with a key between the taps.
+        view.update_in(cx, |v, window, cx| window.focus(&v.focus_target(cx), cx));
+        cx.simulate_modifiers_change(shift);
+        cx.simulate_modifiers_change(none);
+        cx.simulate_modifiers_change(shift);
+        cx.simulate_keystrokes("shift-a");
+        cx.simulate_modifiers_change(none);
+        assert_eq!(popup_scope(&view, cx), None);
+        cx.simulate_modifiers_change(shift);
+        cx.simulate_modifiers_change(none);
+        cx.simulate_keystrokes("x");
+        cx.simulate_modifiers_change(shift);
+        cx.simulate_modifiers_change(none);
+        assert_eq!(popup_scope(&view, cx), None);
+        // Turned off in [keys]: Shift twice does nothing.
+        view.update(cx, |v, _| {
+            v.settings.keys.insert("shift shift".into(), "none".into());
+        });
+        for m in [shift, none, shift, none] {
+            cx.simulate_modifiers_change(m);
+        }
+        assert_eq!(popup_scope(&view, cx), None);
+    }
+
+    /// Both lists names first, then text by file; Tab goes through the
+    /// scopes; Enter opens the file at the match, selected. Reopened, the
+    /// popup has its last query and scope.
+    #[gpui::test]
+    fn the_search_popup_finds_names_and_text(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = search_project(cx);
+        let root = dir.path().to_path_buf();
+        view.update_in(cx, |v, window, cx| {
+            window.focus(&v.tree_focus, cx);
+            v.open_popup(Some(Scope::Both), window, cx);
+        });
+        cx.simulate_input("needle");
+        settle(cx);
+        let items = view.read_with(cx, |v, _| v.find.as_ref().unwrap().items.clone());
+        assert_eq!(items.first(), Some(&find::Item::Section(Scope::Names)));
+        assert!(items.contains(&find::Item::Section(Scope::Text)));
+        let last_name = items.iter().rposition(|i| matches!(i, find::Item::Name(_))).unwrap();
+        let first_text = items.iter().position(|i| matches!(i, find::Item::File(_) | find::Item::Hit(..))).unwrap();
+        assert!(last_name < first_text, "names first: {items:?}");
+        view.read_with(cx, |v, _| {
+            let p = v.find.as_ref().unwrap();
+            assert_eq!(p.names[0].0, PathBuf::from("needles.txt"));
+            let text = p.text.as_ref().unwrap();
+            assert_eq!(text.results.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), [PathBuf::from("src/lib.rs"), PathBuf::from("src/main.rs")]);
+            assert_eq!(p.items[p.selected], find::Item::Name(0), "the first name selected");
+        });
+        // Tab: Text (only text), File Names (only names), Both again.
+        cx.simulate_keystrokes("tab");
+        view.read_with(cx, |v, _| {
+            let p = v.find.as_ref().unwrap();
+            assert_eq!(p.scope, Scope::Text);
+            assert!(p.items.iter().all(|i| matches!(i, find::Item::File(_) | find::Item::Hit(..))));
+        });
+        cx.simulate_keystrokes("tab");
+        view.read_with(cx, |v, _| {
+            let p = v.find.as_ref().unwrap();
+            assert_eq!(p.scope, Scope::Names);
+            assert!(p.items.iter().all(|i| matches!(i, find::Item::Name(_))));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        settle(cx);
+        // In Text, down to main.rs's first line, and open it there.
+        let (main_hit, selected) = view.read_with(cx, |v, _| {
+            let p = v.find.as_ref().unwrap();
+            assert_eq!(p.scope, Scope::Text);
+            (p.items.iter().position(|i| *i == find::Item::Hit(1, 0)).unwrap(), p.selected)
+        });
+        for _ in selected..main_hit {
+            cx.simulate_keystrokes("down");
+        }
+        settle(cx);
+        view.read_with(cx, |v, _| {
+            let pv = v.find.as_ref().unwrap().preview.as_ref().expect("a preview");
+            assert_eq!(pv.line, 1);
+            assert!(pv.lines.iter().any(|(l, _)| l.contains("let needle = 1;")));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(popup_scope(&view, cx), None);
+        view.read_with(cx, |v, cx| {
+            let file = &v.open[v.active.unwrap()];
+            assert_eq!(file.path, root.join("src/main.rs"));
+            let b = &file.view().unwrap().read(cx).buffer;
+            assert_eq!(b.selected_text(), "needle");
+            assert_eq!(b.line_col(b.selection().head).0, 1);
+        });
+        // Reopened (Ctrl+Shift+F): Text, the query kept.
+        view.update_in(cx, |v, window, cx| window.focus(&v.tree_focus, cx));
+        cx.simulate_keystrokes("secondary-shift-f");
+        view.read_with(cx, |v, cx| {
+            let p = v.find.as_ref().unwrap();
+            assert_eq!(p.scope, Scope::Text);
+            assert_eq!(p.query.read(cx).text(), "needle");
+        });
+    }
+
+    /// Open in Panel moves the results under the editor; they stay while
+    /// files are opened, open lines from there, and search again on Refresh.
+    #[gpui::test]
+    fn search_results_move_to_the_panel(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = search_project(cx);
+        let root = dir.path().to_path_buf();
+        view.update_in(cx, |v, window, cx| {
+            window.focus(&v.tree_focus, cx);
+            v.open_popup(Some(Scope::Text), window, cx);
+        });
+        cx.simulate_input("needle");
+        settle(cx);
+        cx.simulate_keystrokes("secondary-enter");
+        cx.run_until_parked();
+        assert_eq!(popup_scope(&view, cx), None);
+        let rows = view.read_with(cx, |v, _| v.results.as_ref().expect("the panel").run.rows.len());
+        assert_eq!(rows, 2 + 1 + 2, "two files, their lines");
+        // Opening files elsewhere leaves it.
+        view.update(cx, |v, cx| {
+            v.open_path(root.join("needles.txt"), None, cx);
+            v.open_path(root.join("src/lib.rs"), None, cx);
+        });
+        cx.run_until_parked();
+        // A line of main.rs, from the panel.
+        view.update(cx, |v, cx| {
+            let i = v.results.as_ref().unwrap().run.rows.iter().position(|r| *r == (1, Some(1))).unwrap();
+            v.open_panel_row(i, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            let file = &v.open[v.active.unwrap()];
+            assert_eq!(file.path, root.join("src/main.rs"));
+            let b = &file.view().unwrap().read(cx).buffer;
+            assert_eq!(b.line_col(b.selection().head).0, 2);
+            assert_eq!(b.selected_text(), "needle");
+            assert!(v.results.is_some());
+        });
+        // Refresh: the files as they are now.
+        std::fs::write(root.join("needles.txt"), "a needle after all\n").unwrap();
+        view.update(cx, |v, cx| v.refresh_panel(cx));
+        settle(cx);
+        view.read_with(cx, |v, _| assert_eq!(v.results.as_ref().unwrap().run.results.len(), 3));
+        view.update(cx, |v, cx| v.close_panel(cx));
+        assert!(view.read_with(cx, |v, _| v.results.is_none()));
+    }
+
+    /// Replace All asks first, and leaves files with unsaved edits alone.
+    #[gpui::test]
+    fn replace_all_asks_and_skips_unsaved_files(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = search_project(cx);
+        let root = dir.path().to_path_buf();
+        view.update_in(cx, |v, window, cx| {
+            v.open_path(root.join("src/lib.rs"), None, cx);
+            v.open[0].view().unwrap().update(cx, |e, _| e.buffer.insert("// mine\n"));
+            window.focus(&v.tree_focus, cx);
+            v.open_popup(Some(Scope::Text), window, cx);
+        });
+        cx.simulate_input("needle");
+        settle(cx);
+        cx.simulate_keystrokes("secondary-h");
+        cx.simulate_input("pin");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (message, _) = cx.pending_prompt().expect("asks first");
+        assert_eq!(message, "Replace 3 matches in 2 files?");
+        cx.simulate_prompt_answer("Replace All");
+        settle(cx);
+        assert_eq!(std::fs::read_to_string(root.join("src/main.rs")).unwrap(), "fn main() {\n    let pin = 1;\n    println!(\"{pin}\");\n}\n");
+        assert_eq!(std::fs::read_to_string(root.join("src/lib.rs")).unwrap(), "pub fn needle() {}\n", "unsaved edits: skipped");
+        view.read_with(cx, |v, _| {
+            assert!(v.notice.as_deref().is_some_and(|n| n.contains("lib.rs")));
+            // Searched again: only what was skipped is left.
+            let text = v.find.as_ref().unwrap().text.as_ref().unwrap();
+            assert_eq!(text.results.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), [PathBuf::from("src/lib.rs")]);
         });
     }
 
@@ -2723,6 +2537,37 @@ mod tests {
             // Merging is not among the calls: said so, not done.
             v.branch_op(shed_git::session::BranchOp::Merge("dev".into()), cx);
             assert!(v.git.as_ref().unwrap().error.as_deref().is_some_and(|e| e.contains("remote workspace")));
+        });
+        // The search popup: names from the workspace's QuickOpen, text from
+        // its Search topic; a hit opens the file there, the match selected.
+        view.update_in(cx, |v, window, cx| window.focus(&v.tree_focus, cx));
+        cx.simulate_keystrokes("secondary-p");
+        cx.simulate_input("main");
+        settle(cx);
+        view.read_with(cx, |v, _| assert_eq!(v.find.as_ref().unwrap().names.iter().map(|n| n.0.clone()).collect::<Vec<_>>(), [PathBuf::from("src/main.rs")]));
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        assert_eq!(popup_scope(&view, cx), Some(Scope::Both));
+        let subs = api.fake_subscriptions();
+        let (_, tx) = subs.iter().find(|(t, _)| matches!(t, shed_api::topics::Topic::Search(s) if s.query == "main")).expect("a search there");
+        use shed_api::topics::{Event, SearchDone, SearchHit, SearchHits};
+        use shed_client::nexus_api::SubEvent;
+        let hit = SearchHit { line: 1, text: "text of src/main.rs".into(), ranges: vec![12, 16] };
+        tx.send_blocking(SubEvent::Event(Event::SearchHits(SearchHits { path: "src/main.rs".into(), hits: vec![hit] }))).unwrap();
+        tx.send_blocking(SubEvent::Event(Event::SearchDone(SearchDone::default()))).unwrap();
+        settle(cx);
+        let items = view.read_with(cx, |v, _| {
+            let p = v.find.as_ref().unwrap();
+            assert!(!p.text.as_ref().unwrap().running);
+            p.items.clone()
+        });
+        assert_eq!(items, [find::Item::Section(Scope::Names), find::Item::Name(0), find::Item::Section(Scope::Text), find::Item::File(0), find::Item::Hit(0, 0)]);
+        cx.simulate_keystrokes("down down enter");
+        settle(cx);
+        view.read_with(cx, |v, cx| {
+            let file = &v.open[v.active.unwrap()];
+            assert_eq!(file.path, root.join("src/main.rs"));
+            assert_eq!(file.view().expect("read from there").read(cx).buffer.selected_text(), "main");
         });
     }
 }

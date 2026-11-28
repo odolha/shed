@@ -40,6 +40,7 @@ actions!(
         Quit,
         ToggleBookmarks,
         TabMenu,
+        SearchEverywhere,
     ]
 );
 
@@ -69,6 +70,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("shift-pagedown", "scroll_page_down"),
     ("ctrl-r", "logbook"),
     ("ctrl-shift-f", "search"),
+    // A project tab's search popup, in Both (the project view watches for it).
+    ("shift shift", "search_everywhere"),
     ("ctrl-shift-t", "new_tab"),
     ("ctrl-shift-w", "close_pane"),
     ("ctrl-tab", "next_tab"),
@@ -126,6 +129,7 @@ pub const MAC_KEYS: &[(&str, &str)] = &[
     ("shift-pagedown", "scroll_page_down"),
     ("ctrl-r", "logbook"),
     ("cmd-f", "search"),
+    ("shift shift", "search_everywhere"),
     ("cmd-t", "new_tab"),
     ("cmd-w", "close_pane"),
     ("ctrl-tab", "next_tab"),
@@ -184,6 +188,10 @@ pub fn binding(key: &str, action: &str) -> Result<Option<KeyBinding>, String> {
     };
     Ok(Some(match action {
         "none" => return Ok(None),
+        // Shift tapped twice is the project view's to see (within 300 ms,
+        // nothing between); another key is bound as usual.
+        "search_everywhere" if key == "shift shift" => return Ok(None),
+        "search_everywhere" => KeyBinding::new(key, SearchEverywhere, Some("Project")),
         "copy" => KeyBinding::new(key, Copy, t),
         "paste" => KeyBinding::new(key, Paste, t),
         // Any tab: a terminal zooms itself; the bench window zooms the others.
@@ -262,8 +270,11 @@ mod tests {
     #[test]
     fn every_default_binding_is_valid() {
         for (key, action) in DEFAULT_KEYS.iter().chain(MAC_KEYS) {
-            assert!(matches!(binding(key, action), Ok(Some(_))), "{key} = {action}");
+            // Shift twice has no binding: the project view sees it.
+            let expected = *key != "shift shift";
+            assert!(matches!(binding(key, action), Ok(b) if b.is_some() == expected), "{key} = {action}");
         }
+        assert!(matches!(binding("ctrl-alt-s", "search_everywhere"), Ok(Some(_))));
     }
 
     #[test]

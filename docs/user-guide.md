@@ -330,7 +330,8 @@ To open one:
 
 **Files.** The folder's files are a tree on the left: click a folder (or press
 Right and Left) to open and close it, a file to open it. **Ctrl+P** (or **Open
-File**) opens a file by typing part of its name: `pv` finds `project_view.rs`. The
+File**) opens a file by typing part of its name: `pv` finds `project_view.rs`
+(the search popup, in File Names; see below). The
 list leaves out what Git ignores (`.gitignore`) and what you exclude: right-click
 a file or folder and choose **Exclude from Project**; the **⋯** menu brings
 excluded ones back. Right-click also opens a terminal there, shows it in the file
@@ -342,13 +343,42 @@ folder opens in the tree. Above the tree, **Terminal** opens a terminal tab in
 the project's folder, **File Manager** opens the folder, and **Refresh** reads
 everything again.
 
-**Search.** **Ctrl+Shift+F** (or **Search** above the tree) searches every file
-of the project as you type, with the editor's selection to start from. **Aa**
-matches case, **W** whole words, **.\*** takes a regular expression. Results come
-file by file; click a line to open the file there, the match selected. Type a
-replacement and **Replace All…** changes every match in every file found, after
-asking; files open with unsaved changes are skipped. Drag the panel's edge to
-make it wider.
+**Search.** A large popup over the tab searches the project as you type: the
+files' **Text**, their **File Names** (fuzzily, as Ctrl+P), or **Both** (a few
+names first, then text). Open it with:
+
+- **Ctrl+Shift+F**, or **Search** above the tree: in Text (or Both, if you chose
+  it last);
+- **Ctrl+F** outside the editor (the tree, the other panels, no file open); in
+  the editor Ctrl+F stays its own find in the file;
+- **Shift twice** (tapped quickly, nothing between), anywhere in the tab, the
+  editor too: in Both;
+- **Ctrl+P** or **Open File**: in File Names.
+
+It starts with the editor's selection, else your last query; it keeps its
+scope and toggles. **Aa** matches case, **W** whole words, **.\*** takes a
+regular expression (Alt+C, Alt+W, Alt+R). Text results come file by file;
+under the list, the chosen line shows with the lines around it, coloured.
+**Up** and **Down** choose (a click too), **Enter** (or a double-click) opens
+the file there, the match selected, **Tab** and **Shift+Tab** switch between
+Text, File Names and Both, **Escape** (or a click outside) closes it. In Text,
+type a replacement (**Ctrl+H** goes to its field) and **Replace All…** (or
+Enter in the field) changes every match in every file found, after asking;
+files open with unsaved changes are skipped.
+
+![The search popup: text results by file, the chosen line's surroundings below](images/search.png)
+
+**Open in Panel** (**Ctrl+Enter**) moves the results into a panel under the
+editor, across the tab, to go through them while you edit: click a line (or
+Up and Down, Enter, with the panel focused) to open it there. Its header has
+the query and its toggles (click one to search again with it changed),
+**Refresh** searches again over the files as they are now, and **×** closes it;
+drag its top edge to make it taller. The results stay as they were found
+until you refresh; a new Open in Panel replaces them. Shift twice can be
+turned off with `"shift shift" = "none"` in `[keys]`, or the popup bound to
+another key as `search_everywhere`.
+
+![Search results in the panel under the editor](images/search-panel.png)
 
 **Editing.** Open files are tabs above the editor; middle-click or **×** closes
 one (asking first if it has unsaved changes, marked with a dot). Right-click
@@ -369,6 +399,7 @@ TOML, Markdown, Python, shell, Go, C and C++, and edits as editors do:
 | Tab, Shift+Tab | Indents, outdents |
 | Ctrl+/ | Comments the lines out, or back in |
 | Ctrl+F, Ctrl+H | Find, find and replace (Enter next, Shift+Enter back; Alt+C case, Alt+W whole word) |
+| Ctrl+Shift+F, Shift twice | The project's search popup (text, file names, or both; see **Search** above) |
 | Ctrl+G | Goes to a line (`120`, or `120:8`) |
 | Ctrl+W | Closes the file |
 | Alt+Z | Wraps long lines at the edge, or not (also **Wrap** in the status bar) |
@@ -1132,8 +1163,8 @@ and switches with it. The switch at the top right of the Shed window sets **Auto
 | Ctrl+= / Ctrl+- / Ctrl+0 | Zoom the tab in / out / reset, any kind of tab (kept with the tab, and saved) |
 | Ctrl+Shift+↑ / ↓ | A terminal: to the line of the previous / next command typed; an AI tab: to the previous / next message (yours, or the response) |
 
-In a **project tab**: Ctrl+P opens a file by name, Ctrl+Shift+F searches every
-file, Ctrl+Shift+A sends the selection (or the file) to the AI tab, Ctrl+W closes
+In a **project tab**: Ctrl+P opens a file by name, Ctrl+Shift+F (Ctrl+F outside
+the editor, Shift twice anywhere) opens the search popup, Ctrl+Shift+A sends the selection (or the file) to the AI tab, Ctrl+W closes
 the file, Ctrl+Shift+V switches a Markdown file between View and Edit, and the
 editor's own keys are listed under [Project tabs](#project-tabs).
 In an **AI tab**: Ctrl+Shift+R opens the review, Ctrl+Enter sends (or queues while Claude works), Enter breaks the line, Ctrl+Up and Ctrl+Down
@@ -1932,8 +1963,10 @@ of a pipe: `cd app && npm run dev` restarts, `tail -f log | grep ERROR` restarts
 `close_pane`, `next_tab`, `prev_tab`, `split_right`, `split_down`, `focus_left`,
 `focus_right`, `focus_up`, `focus_down`, `new_bench`, `close_bench`, `hide_bench`, `rename_tab`,
 `rename_bench`, `tab_menu`, `setup`, `shed`, `activate_tab_1` … `activate_tab_9`,
-`focus_bench_1` … `focus_bench_9`. Keys are written like `ctrl-shift-t`,
-`alt-left`, `super-space`, `f2`.
+`focus_bench_1` … `focus_bench_9`, `search_everywhere` (a project tab's search
+popup, in Both). Keys are written like `ctrl-shift-t`,
+`alt-left`, `super-space`, `f2`; `"shift shift"` is Shift tapped twice
+(`"shift shift" = "none"` turns it off).
 
 **Themes** are TOML files in `~/.config/shed/themes/`: `foreground`, `background`,
 `cursor`, `cursor_text`, `selection`, sixteen `ansi` colours, and an optional `[ui]`

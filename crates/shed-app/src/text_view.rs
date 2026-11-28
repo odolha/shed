@@ -691,6 +691,12 @@ impl TextView {
         self.refresh_find(cx);
     }
 
+    /// Its find bar is open.
+    #[cfg(test)]
+    pub fn finding(&self) -> bool {
+        self.find.is_some()
+    }
+
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
         window.focus(&self.focus, cx);

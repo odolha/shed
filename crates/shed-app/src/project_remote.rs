@@ -1,7 +1,7 @@
 //! A project tab of another workspace: its folder is on that computer, so
 //! what the view reads from the disk for a local folder comes as calls
-//! through the nexus instead (`shed_api::calls`: folders, files, quick
-//! open, writing, Git) and its changes as topics (the project's, a
+//! through the nexus instead (`shed_api::calls`: folders, files, file
+//! names, writing, Git) and its changes as topics (the project's, a
 //! search's). This is the data level only: the tree, the editors (coloured
 //! here, from the text), the Git panel and everything drawn are the
 //! project view's own, as for a local folder.
@@ -15,6 +15,8 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use gpui::{Context, Task};
@@ -25,6 +27,7 @@ use shed_client::nexus_api::{RemoteWorkspace, SubEvent, unexpected};
 use shed_git::session::Refreshed;
 use shed_project::search::{FileHits, Hit, Query};
 
+use super::find::Target;
 use super::{Content, Disk, OpenFile, ProjectView, RECENT, Row};
 use crate::workspace_api::{self as wa, says};
 
@@ -452,35 +455,47 @@ impl ProjectView {
         cx.notify();
     }
 
-    /// Files whose names match what is typed in quick open, from the
-    /// workspace (its file list is there).
-    pub(super) fn remote_quick(&mut self, query: String, cx: &mut Context<Self>) {
+    /// Files whose names match what is typed in the search popup, from
+    /// the workspace (its file list is there).
+    pub(super) fn remote_names(&mut self, query: String, limit: usize, cx: &mut Context<Self>) {
         let Some((ws, tab)) = self.remote_call() else { return };
-        let reply = ws.call(Call::QuickOpen(api::QuickOpen { tab, query: query.clone(), limit: 14 }));
+        let reply = ws.call(Call::QuickOpen(api::QuickOpen { tab, query: query.clone(), limit: limit as u32 }));
         let task = cx.spawn(async move |this, cx| {
             let reply = reply.await;
             this.update(cx, |this, cx| {
-                let Some(quick) = &mut this.quick else { return };
-                if quick.editor.read(cx).text() != query {
+                let Some(p) = &mut this.find else { return };
+                if p.names_for.as_ref() != Some(&(query, limit)) {
                     return;
                 }
-                quick.results = match reply {
+                p.names = match reply {
                     Ok(Reply::Files(found)) => found.into_iter().map(|m| (PathBuf::from(&m.path), m.hits.iter().map(|&u| wa::char_of_utf16(&m.path, u) as u32).collect())).collect(),
                     _ => Vec::new(),
                 };
-                quick.selected = 0;
+                this.rebuild_items(cx);
                 cx.notify();
             })
             .ok();
         });
-        if let Some(quick) = &mut self.quick {
-            quick.task = Some(task);
+        if let Some(p) = &mut self.find {
+            p.names_task = Some(task);
         }
     }
 
+    /// A file's text, read from the workspace (for a search's preview).
+    pub(super) fn remote_read_text(&self, path: &Path) -> Option<impl Future<Output = Option<String>> + 'static> {
+        let (ws, tab) = self.remote_call()?;
+        let path = self.rel(path);
+        Some(async move {
+            match ws.call(Call::ReadFile(api::ProjectPath { tab, path })).await {
+                Ok(Reply::File(f)) if f.kind == api::FileKind::Text => Some(f.text),
+                _ => None,
+            }
+        })
+    }
+
     /// Searches the project's files on the workspace; hits arrive file by
-    /// file, as a local search's do.
-    pub(super) fn remote_search(&mut self, q: Query, cx: &mut Context<Self>) -> Option<Task<()>> {
+    /// file, as a local search's do, into `target`.
+    pub(super) fn remote_search(&mut self, q: Query, target: Target, cancel: Arc<AtomicBool>, cx: &mut Context<Self>) -> Option<Task<()>> {
         let (ws, tab) = self.remote_call()?;
         Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
@@ -490,14 +505,7 @@ impl ProjectView {
                 let done = match event {
                     SubEvent::Event(Event::SearchHits(found)) => {
                         let found = hits_of(found);
-                        let alive = this.update(cx, |this, cx| {
-                            let Some(search) = &mut this.search else { return };
-                            let at = search.results.partition_point(|r| r.path < found.path);
-                            search.results.insert(at, found);
-                            search.rebuild_rows();
-                            cx.notify();
-                        });
-                        if alive.is_err() {
+                        if this.update(cx, |this, cx| this.text_found(target, &cancel, found, cx)).is_err() {
                             return;
                         }
                         continue;
@@ -506,14 +514,7 @@ impl ProjectView {
                     SubEvent::Event(_) => continue,
                     SubEvent::Ended(e) => e.map(|e| says(&e)),
                 };
-                this.update(cx, |this, cx| {
-                    if let Some(search) = &mut this.search {
-                        search.running = false;
-                        search.error = done;
-                        cx.notify();
-                    }
-                })
-                .ok();
+                this.update(cx, |this, cx| this.text_done(target, &cancel, done, cx)).ok();
                 return;
             }
         }))
@@ -554,10 +555,7 @@ impl ProjectView {
                     notes.push(format!("Could not write {}", failed.join(", ")));
                 }
                 this.notice = (!notes.is_empty()).then(|| notes.join("; "));
-                if let Some(s) = &mut this.search {
-                    s.searched = None;
-                }
-                this.schedule_search(cx);
+                this.start_text(Target::Popup, cx);
             })
             .ok();
         })

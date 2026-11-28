@@ -122,7 +122,14 @@ for b in board api docs; do "$shed" load $b --start; sleep 3; done
 sleep 12
 shed_win=$(win Shed)
 grab "$(win 'Shed — board')" bench
-grab "$(win 'Shed — api')" project
+api_win=$(win 'Shed — api')
+grab "$api_win" project
+# The project tab's search popup (Ctrl+Shift+F), a line chosen for its
+# preview; Shift twice opens it in Both; then its results in the panel
+# under the editor (Ctrl+Enter).
+xtype "$api_win" %0.3 @Control_L+Shift_L+f %0.5 board %1.5 @Down @Down %1 && grab "$api_win" search && xtype "$api_win" @Escape %0.5 \
+  && xtype "$api_win" @Shift_L @Shift_L %1.2 && grab "$api_win" search-both && xtype "$api_win" @Escape %0.5 \
+  && xtype "$api_win" @Control_L+Shift_L+f %1.5 @Control_L+Return %1.5 && grab "$api_win" search-panel || true
 docs_win=$(win 'Shed — docs')
 grab "$docs_win" ai
 # The review of what Claude changed (Ctrl+Shift+R at the AI tab's prompt).
@@ -180,7 +187,7 @@ for name, box in [("tab-menu", (0, 0, 640, 340)), ("menu-drill", (0, 0, 640, 150
         im = Image.open(path).convert("RGB")
         im = scaled(im, 1280 / im.width)
         im.crop(box).save(f"docs/images/{name}.png", optimize=True)
-for name in ["shed", "bench", "shed-light", "project", "ai", "ai-agents", "review", "setup", "logbook", "find", "bookmarks", "markdown", "tui"]:
+for name in ["shed", "bench", "shed-light", "project", "search", "search-panel", "ai", "ai-agents", "review", "setup", "logbook", "find", "bookmarks", "markdown", "tui"]:
     path = f"{demo}/{name}.png"
     if os.path.exists(path):
         im = Image.open(path).convert("RGB")

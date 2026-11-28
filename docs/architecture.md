@@ -254,6 +254,33 @@ to files open them in the tab (`MdEvent::OpenFile`). `mermaid-rs-renderer`
 measures words with the system's fonts and keeps a copy of the face it uses
 in `$XDG_CACHE_HOME/mmdr/font-cache` (`~/.cache` by default).
 
+Searching (`project_search.rs`, a child module of `project_view.rs`): one
+popup (`Popup`, drawn over the tab, kept hidden once closed so its query,
+scope and toggles come back) does text, file names or both. Names are ranked
+on the UI thread per keystroke (`shed_project::fuzzy::rank` over the listed
+files, as cheap as the old Ctrl+P); text is a `TextRun`, searched by
+`shed_project::search` on its threads 120 ms after typing pauses, each file's
+hits handed to the UI thread as it is done and inserted in path order. A run
+belongs to its target, the popup or the results panel (`Target`); its
+`cancel` flag is set when it is replaced or dropped, and hits for a run no
+longer there are ignored. The popup's list is `Item`s (headings in Both,
+names, files, hits) in one `uniform_list`; the selection follows its line by
+path while results stream in. The preview under it reads the chosen line's
+neighbours from the open editor's buffer (unsaved edits included), the file
+last read, the disk or the workspace, and colours only those lines with
+tree-sitter, off the UI thread. Open in Panel moves the popup's `TextRun` into
+`ResultsPanel` (searched again if it was still running, since its task wrote
+to the popup), drawn under the tab's main row with an edge that drags its
+height. Neither follows edits; the panel's Refresh searches again. The popup
+draws no backdrop (a transparent, occluding layer takes the clicks around
+it), so a frame with it open adds one quad of its own size, no window-sized
+layer. Shift tapped twice is seen by `ShiftTaps` from the view's
+modifiers-changed events (each tap under 300 ms, the second starting within
+300 ms of the first ending, no key or click between, no other modifier), not
+by a GPUI binding: `[keys]` `"shift shift"` only turns it off, or another key
+is bound to the `search_everywhere` action in the `Project` context. Ctrl+F
+reaches the view only when the editor has not taken it for its own find.
+
 Following the disk: watch batches reach `ProjectView::on_disk_change`, which
 updates the file list and tree and, for an open file, reloads it if it has no
 unsaved edits or flags the conflict if it has. Saving writes the file; the watch
@@ -1450,8 +1477,10 @@ tab's `ProjectView` has `remote: Option<Remote>` (`project_remote.rs`):
 listed; the next render asks for them with `ListFolder`), reads files as they
 open (`Content::Loading` until `ReadFile` answers; the cursor or a search
 hit's selection waits in `Pending`), saves with `WriteFile` (marked saved if
-the text did not change meanwhile), asks `QuickOpen` for Ctrl+P, searches
-with the `Search` topic and follows the `Project` topic (`FilesChanged`:
+the text did not change meanwhile), asks `QuickOpen` for the search popup's
+file names (`remote_names`), searches text with the `Search` topic
+(`remote_search`, into the popup or the results panel), reads a preview's
+file with `ReadFile`, and follows the `Project` topic (`FilesChanged`:
 folders listed again and open files followed as from the disk; `GitChanged`:
 the status read again). Text is coloured here from the text (`shed-project`),
 as for local files, so the API's highlight spans are not used. Unsaved edits
