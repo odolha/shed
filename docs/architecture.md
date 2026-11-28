@@ -463,6 +463,26 @@ it starts). The keeper reads that session's conversation for it, with no
 session id of its own; its first prompt starts Claude Code with `--resume
 <fork_of> --fork-session`, which writes a new session, and the flush loop puts
 its id in `session` and clears `fork_of`, as for any new session.
+`DuplicateTab` of an AI tab makes such a fork too.
+
+Claude Code marks no fork in its files: with `--fork-session` (a fork, or
+an edit's `--resume-session-at`) it writes a new file holding a copy of the
+session's messages (the same ids and times; its first message has no
+parent) and goes on there, so a fork looks like any other copy. So Shed notes
+the copies it makes: `ai_spawn` keeps on the runtime what the process was
+resumed from (`AiRt::copy_of`, with `fork` set for a fork on purpose, or an
+edit in a fork not started yet, `fork_kept`), and when the flush loop sees the
+new session id it writes, off the lock,
+`shed_ai::sessions::note_origin(folder, new, of, fork)` into
+`<Claude Code's sessions folder>/shed-lineage.json` (`ORIGINS_FILE`:
+`{"sessions": {id: {of, fork, title, after, at}}}`, written whole and
+renamed into place). It sits beside the `.jsonl` files, never in them
+(Claude Code reads only those, and an unknown record in one could trip its
+resume), so every process listing sessions on that machine (the window, the
+TUI, the link for connectors, the keeper deleting) reads the same notes from
+the folder it already lists, with no path of Shed's own to agree on. A fork's
+note keeps the original's title, and deleting the original stores where the
+fork went on (`keep_fork_marks`), to name it once it is gone.
 
 The browser (Claude in Chrome) belongs to at most one AI tab (`AiTab.browser`;
 `ai_settings` clears it on every other tab). It is only ever connected by
@@ -695,10 +715,17 @@ the last ones (`state_dir/ai-limits.json`, with when they were reported), sends
 them to each window as it says hello, and drops a window once it has reset.
 Bench windows with an AI tab draw them (`ai_view::limit_bars`).
 
-`list_sessions` links each session to the one it came from: the session holding
-the message its first message follows, else an older one holding its first
-prompt (Claude Code copies messages into a new file when it continues or forks
-one). Where in the parent it goes on (past every message both have) tells
+`list_sessions` links each session to the one it came from: the one Shed
+noted it was started from (`shed-lineage.json`), else the session holding
+the message its first message follows (the earliest such), else an older one
+holding its first prompt with the most messages both have (Claude Code copies
+messages into a new file when it continues or forks one). A session noted as a
+fork whose file holds its beginning (its first message has no parent: Claude
+Code's forks always do) has no parent: it is a family of its own, with
+`SessionInfo::fork` (`ForkOf`: the original, its title, how many of its
+prompts came before) and its own prompts as `whole`, and `load_session` reads
+it from its own file only (its prompts are its own to edit). A noted fork that
+goes on from another file's message stays under it, as any continuation. Where in the parent it goes on (past every message both have) tells
 continued (at the parent's end) from branched (earlier); the list is a tree,
 each family by its most recent session, and the window shows a family as one
 row (`shed_ai::session_rows`: families opened or not, draft sessions first,
@@ -709,7 +736,7 @@ resumes that file.
 Deleting a session (`AiDeleteSession`) is the keeper's, so it can refuse
 safely: it lists the folder's sessions off the lock and takes the session with
 those going on from it (`going_on_from`: they read their beginning from its
-file); if another AI tab shows one of them it answers `Error`; if the asking
+file; forks made from it are not among them, being whole copies); if another AI tab shows one of them it answers `Error`; if the asking
 tab does, that tab goes to a new session (its Claude Code stopped) first. The
 drafts of those sessions leave the tab, and `trash_sessions` moves their
 `<id>.jsonl` and `<id>/` to `state_dir/ai-trash/<unix seconds>-<id>/` with a
@@ -1329,7 +1356,8 @@ marks its commands in the logbook private too (`Logbook::mark_private`), and
 the link leaves out commands of tabs private now. Claude Code sessions a
 private AI tab shows or keeps drafts for are left out of other AI tabs'
 sessions lists (the same folder lists the same sessions), and cannot be opened
-or renamed from them.
+or renamed from them; a fork of one is listed with its original unnamed
+(`AiSession::fork`, `AiFork` with `of` and `title` empty).
 
 `shed nexus status` reads `link.json` in the runtime folder, which the link
 keeps current (connecting, connected, offline, refused).

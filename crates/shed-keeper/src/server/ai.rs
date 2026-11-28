@@ -70,6 +70,22 @@ pub(super) struct AiRt {
     resume_at: Option<String>,
     /// An edited prompt waiting for its files to be put back.
     editing: Option<Edit>,
+    /// The process runs on a copy of a session (`--fork-session`): what
+    /// to note of its new session once Claude Code names it.
+    copy_of: Option<CopyOf>,
+    /// A fork not started yet had an earlier message edited: its copy is
+    /// still the fork of this session.
+    fork_kept: Option<String>,
+}
+
+/// Where a copy Claude Code makes comes from (`shed_ai::sessions::Origin`).
+#[derive(Clone)]
+struct CopyOf {
+    /// The session resumed.
+    from: String,
+    /// A fork made on purpose (Fork, Duplicate Tab), of this session;
+    /// else an earlier message edited.
+    fork: Option<String>,
 }
 
 /// An edited prompt on its way: the files go back first, then the
@@ -98,6 +114,8 @@ impl AiRt {
             stderr: Arc::default(),
             resume_at: None,
             editing: None,
+            copy_of: None,
+            fork_kept: None,
         }
     }
 
@@ -514,6 +532,7 @@ impl Keeper {
     /// and the new text goes out.
     fn ai_edit_go_back(self: &Arc<Self>, tab: TabId, edit: Edit, files_problem: Option<String>) {
         let mut st = self.lock();
+        let unstarted_fork = ai_tab(&st, tab).and_then(|a| if a.session.is_none() { a.fork_of } else { None });
         let Some(rt) = st.ai.get_mut(&tab) else { return };
         let Some(mark) = rt.transcript.prompt_mark(edit.entry).cloned() else { return };
         rt.stop();
@@ -529,6 +548,9 @@ impl Keeper {
         // The session goes on from the message before (a new session that
         // starts as a copy); before the first message, a new one starts.
         rt.resume_at = mark.before.clone();
+        // A fork not started yet stays a fork of its session; before the
+        // first message, it is a new conversation.
+        rt.fork_kept = mark.before.as_ref().and(unstarted_fork);
         // A conversation read from several files: the message to go on from
         // is in an earlier one, which is resumed instead.
         let switch_to = mark.before.as_ref().and(mark.session.clone()).filter(|p| rt.transcript.status.session.as_ref() != Some(p));
@@ -588,6 +610,7 @@ impl Keeper {
         let resume_at = st.ai.get_mut(&tab).and_then(|rt| rt.resume_at.take());
         // A fork not started yet goes on from a copy of the session it forks.
         let fork = ai.session.is_none().then_some(ai.fork_of.as_ref()).flatten();
+        let mut copy_from = None;
         if let Some(s) = ai.session.as_ref().or(fork) {
             cmd.args(["--resume", s]);
             if let Some(at) = &resume_at {
@@ -595,6 +618,7 @@ impl Keeper {
             }
             if resume_at.is_some() || fork.is_some() {
                 cmd.arg("--fork-session");
+                copy_from = Some(s.clone());
             }
         }
         // Claude Code keeps what files were before each prompt, so an
@@ -630,6 +654,9 @@ impl Keeper {
         rt.input = Some(tx);
         rt._kill = Some(kill_tx);
         rt.started_with = (ai.add_dirs.clone(), ai.effort.clone());
+        // A fork (or an edit of one not started yet) is noted as one.
+        let fork_kept = rt.fork_kept.take();
+        rt.copy_of = copy_from.map(|from| CopyOf { from, fork: fork.cloned().or(fork_kept) });
         rt.write(json!({"type": "control_request", "request_id": INIT_REQUEST, "request": {"subtype": "initialize"}}));
         if ai.browser {
             rt.control(browser_servers(true));
@@ -912,18 +939,20 @@ impl Keeper {
         let trash = self.cfg.state_dir.join("ai-trash");
         tokio::spawn(async move {
             let (folder, first) = (ai.folder.clone(), session.clone());
-            let ids = tokio::task::spawn_blocking(move || {
+            let found = tokio::task::spawn_blocking(move || {
                 if !shed_ai::sessions::sessions_dir(&folder).join(format!("{first}.jsonl")).is_file() {
                     return None;
                 }
+                // Forks made from them are not taken (they hold their beginning).
+                let listed = shed_ai::list_sessions(&folder);
                 let mut ids = vec![first.clone()];
-                ids.extend(shed_ai::going_on_from(&shed_ai::list_sessions(&folder), &first));
-                Some(ids)
+                ids.extend(shed_ai::going_on_from(&listed, &first));
+                Some((ids, listed))
             })
             .await
             .ok()
             .flatten();
-            let Some(ids) = ids else {
+            let Some((ids, listed)) = found else {
                 return keeper.lock().send(client, KeeperMsg::Error(format!("no session {session:?} in {}", ai.folder.display())));
             };
             let dir = shed_ai::sessions::sessions_dir(&ai.folder);
@@ -965,7 +994,14 @@ impl Keeper {
             }
             keeper.save_soon.notify_one();
             let (folder, gone) = (ai.folder.clone(), ids.clone());
-            let moved = tokio::task::spawn_blocking(move || shed_ai::trash_sessions(&folder, &gone, &trash)).await;
+            let moved = tokio::task::spawn_blocking(move || {
+                // The forks that stay still name what they were forked from.
+                if let Err(e) = shed_ai::sessions::keep_fork_marks(&folder, &listed, &gone) {
+                    warn!("cannot keep the forks' marks: {e}");
+                }
+                shed_ai::trash_sessions(&folder, &gone, &trash)
+            })
+            .await;
             let st = keeper.lock();
             match moved {
                 Ok(Ok(to)) => {
@@ -1177,6 +1213,7 @@ impl Keeper {
             tokio::time::sleep(FLUSH_EVERY).await;
             let mut st = self.lock();
             let mut updates = Vec::new();
+            let mut notes: Vec<(TabId, PathBuf, String, CopyOf)> = Vec::new();
             let mut tree_changed = false;
             // Those going on in the background that are done stop (their
             // session files have it all; opening one again reads it).
@@ -1214,6 +1251,7 @@ impl Keeper {
                 }
                 let activity = activity_of(rt);
                 let session = rt.transcript.status.session.clone();
+                let copy_of = rt.copy_of.clone();
                 if let Some(t) = st.tree.tab_mut(tab)
                     && let TabKind::Ai(ai) = &mut t.kind
                 {
@@ -1229,6 +1267,11 @@ impl Keeper {
                         }
                         ai.draft_session = None;
                         ai.fork_of = None;
+                        // A copy Claude Code made: Shed notes where it came
+                        // from (its files do not say which copies are forks).
+                        if let Some(c) = copy_of {
+                            notes.push((tab, ai.folder.clone(), new.clone(), c));
+                        }
                         ai.session = session;
                         tree_changed = true;
                         self.save_soon.notify_one();
@@ -1240,6 +1283,22 @@ impl Keeper {
             }
             if tree_changed {
                 st.broadcast_tree();
+            }
+            // Noted off the lock (a fork's note reads its original's title).
+            for (tab, folder, new, copy) in notes {
+                if let Some(rt) = st.ai.get_mut(&tab) {
+                    rt.copy_of = None;
+                }
+                tokio::task::spawn_blocking(move || {
+                    let (of, fork) = match &copy.fork {
+                        Some(original) => (original.as_str(), true),
+                        None => (copy.from.as_str(), false),
+                    };
+                    match shed_ai::sessions::note_origin(&folder, &new, of, fork) {
+                        Ok(()) => info!(session = new, of, fork, "noted where a session came from"),
+                        Err(e) => warn!(session = new, of, "cannot note where a session came from: {e}"),
+                    }
+                });
             }
             // Commands in the background: their last line of output, now and then.
             if !st.ai_tailing && st.ai.values().any(|rt| !rt.transcript.output_files().is_empty()) {

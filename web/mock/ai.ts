@@ -205,6 +205,7 @@ export class AiRuntime {
           { id: 'fam-parent', title: 'Plan the web app', modified: t - 26 * 3600, branch: 'feature/web', prompts: 31, parent: null, depth: 0, draft: false, drafts: 0 },
           { id: uid('s'), title: 'Plan the web app (continued)', modified: t - 25 * 3600, branch: 'feature/web', prompts: 12, parent: 'fam-parent', depth: 1, draft: false, drafts: 0 },
           { id: uid('s'), title: 'Plan the web app (branched after #29)', modified: t - 24 * 3600, branch: 'feature/web', prompts: 4, parent: 'fam-parent', depth: 2, draft: false, drafts: 0 },
+          { id: uid('s'), title: 'Plan the Android app', modified: t - 20 * 3600, branch: 'feature/web', prompts: 26, parent: null, depth: 0, draft: false, drafts: 0, fork: { of: 'fam-parent', title: 'Plan the web app', after: 22 } },
           { id: uid('s'), title: 'Why does the keeper restart twice?', modified: t - 4 * 86400, branch: 'main', prompts: 3, parent: null, depth: 0, draft: false, drafts: 0 },
           { id: 'draft-0', title: 'Ideas for the logbook', modified: t - 2 * 86400, branch: null, prompts: 0, parent: null, depth: 0, draft: true, drafts: 0 },
         ]

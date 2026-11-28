@@ -40,6 +40,7 @@ pub fn session_of(s: api::AiSession) -> shed_ai::SessionInfo {
         branched: false,
         depth: s.depth as usize,
         whole: s.prompts as usize,
+        fork: s.fork.map(|f| shed_ai::ForkOf { of: f.of, title: f.title, after: f.after.map(|n| n as usize) }),
     }
 }
 
@@ -387,7 +388,7 @@ mod tests {
     }
 
     fn session(id: &str, draft: bool) -> api::AiSession {
-        api::AiSession { id: id.into(), title: format!("about {id}"), modified: 1_700_000_000, branch: Some("main".into()), prompts: 3, parent: None, depth: 0, draft, drafts: 0 }
+        api::AiSession { id: id.into(), title: format!("about {id}"), modified: 1_700_000_000, branch: Some("main".into()), prompts: 3, parent: None, depth: 0, draft, drafts: 0, fork: None }
     }
 
     #[test]

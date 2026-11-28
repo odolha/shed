@@ -122,7 +122,13 @@ fun SessionsSheet(
                             val drafts = s.drafts?.toInt() ?: 0
                             val draftsText = pluralStringResource(R.plurals.ai_drafts_kept, drafts, drafts)
                             val promptsText = pluralStringResource(R.plurals.ai_prompts, s.prompts.toInt(), s.prompts.toInt())
+                            // Forked on purpose: what from, and after which prompt.
+                            val forkText = s.fork?.let { f ->
+                                val of = if (f.title.isEmpty()) stringResource(R.string.ai_fork) else stringResource(R.string.ai_fork_of, f.title)
+                                f.after?.let { stringResource(R.string.ai_fork_after, of, it.toInt()) } ?: of
+                            }
                             val parts = buildList {
+                                forkText?.let { add(it) }
                                 add(ago(context, s.modified.toLong()))
                                 s.branch?.let { add(it) }
                                 if (s.draft != true) add(promptsText)
@@ -140,9 +146,12 @@ fun SessionsSheet(
         }
     }
     deleting?.let { s ->
-        val later = laterSessions(sessions.orEmpty(), s.id).size
+        val going = laterSessions(sessions.orEmpty(), s.id)
+        val later = going.size
+        val forks = forksOf(sessions.orEmpty(), going.map { it.id } + s.id)
         val prompts = pluralStringResource(R.plurals.ai_prompts, s.prompts.toInt(), s.prompts.toInt())
-        val laterText = if (later > 0) pluralStringResource(R.plurals.ai_delete_session_later, later, later) else ""
+        val laterText = (if (later > 0) pluralStringResource(R.plurals.ai_delete_session_later, later, later) else "") +
+            (if (forks > 0) pluralStringResource(R.plurals.ai_delete_session_forks, forks, forks) else "")
         val modified = s.modified.toLong()
         ConfirmDialog(
             title = stringResource(R.string.ai_delete_session_title),
@@ -174,14 +183,15 @@ fun SessionsSheet(
     }
 }
 
-/** The sessions going on from `id` (continued or branched from it, and on from those). */
+/** The sessions going on from `id` (continued or branched from it, and on from those).
+ *  Forks made from it are not among them: they stand on their own. */
 fun laterSessions(all: List<AiSession>, id: String): List<AiSession> {
     val out = mutableListOf<AiSession>()
     val stack = ArrayDeque(listOf(id))
     while (stack.isNotEmpty()) {
         val at = stack.removeLast()
         for (s in all) {
-            if (s.parent == at && s.id != id && s !in out) {
+            if (s.parent == at && s.fork == null && s.id != id && s !in out) {
                 out += s
                 stack += s.id
             }
@@ -189,6 +199,9 @@ fun laterSessions(all: List<AiSession>, id: String): List<AiSession> {
     }
     return out
 }
+
+/** How many sessions were forked from those of `ids` (they stay when those go). */
+fun forksOf(all: List<AiSession>, ids: List<String>): Int = all.count { s -> s.fork?.let { it.of in ids && s.id !in ids } == true }
 
 /** The prompt with a draft merged into it: the draft at the end, after a
  *  blank line (alone, in a prompt with nothing in it), as the desktop does. */

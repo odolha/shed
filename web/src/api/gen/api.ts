@@ -152,6 +152,16 @@ export interface AiExplain {
 	keys: string[];
 }
 
+/** The session an `AiSession` was forked from. */
+export interface AiFork {
+	/** Its id (it may be gone, or a private tab's: then empty). */
+	of: string;
+	/** Its title (empty when not known or private). */
+	title: string;
+	/** How many of its prompts the fork goes on after, when known. */
+	after?: number | null;
+}
+
 export interface AiModel {
 	value: string;
 	name: string;
@@ -333,6 +343,11 @@ export interface AiSession {
 	draft?: boolean;
 	/** How many drafts it has. */
 	drafts?: number;
+	/**
+	 * Forked on purpose from another session (a conversation of its own:
+	 * no `parent`, what goes on from it listed under it).
+	 */
+	fork?: AiFork | null;
 }
 
 export interface AiSetUnsent {

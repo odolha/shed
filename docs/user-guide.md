@@ -534,6 +534,13 @@ terminal of the bench.
   goes on from it in a new session that starts as a copy of it: the tab shows
   its conversation, titled "Fork of …", and what you send next goes to the
   copy, while the original stays as it was (Claude Code's `--fork-session`).
+  A fork (this, or **Duplicate Tab** of an AI tab) is a conversation of its
+  own in the list: its own row, marked **⑂ fork of “…” · after #12** (the
+  original and the prompt it went on after), with what continues or branches
+  from it listed under it; the original's row stays as it was. Shed notes
+  which sessions are its forks itself (Claude Code's files do not say), so
+  forks made before this version of Shed still show as parts of the
+  original.
   A session Claude is at shows it in the list: the turning
   mark and **working** (or **waiting for you**, when it asks something; or the
   hourglass and **waiting on 2 background tasks**, its turn over while work it
@@ -544,7 +551,9 @@ terminal of the bench.
   (`claude --resume`), in Claude Code's own interface. **Delete Session…** (in red,
   in the same menu) gets rid of a session you do not want: it asks first, saying
   its title, date and prompts, and the later sessions that continue it, which go
-  with it (on a conversation's row, that is the whole conversation). Claude
+  with it (on a conversation's row, that is the whole conversation). Forks
+  made from it stay (each holds a whole copy of what it was forked from) and
+  keep naming it. Claude
   Code's files for it move to Shed's trash, `~/.local/state/shed/ai-trash`,
   kept 30 days (each with a `restore.txt` saying how to move them back), then
   deleted; its drafts go too. A session open in another AI tab cannot be

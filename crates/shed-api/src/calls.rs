@@ -633,6 +633,24 @@ pub struct AiSession {
     /// How many drafts it has.
     #[serde(default)]
     pub drafts: u32,
+    /// Forked on purpose from another session (a conversation of its own:
+    /// no `parent`, what goes on from it listed under it).
+    #[serde(default)]
+    pub fork: Option<AiFork>,
+}
+
+/// The session an `AiSession` was forked from.
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiFork {
+    /// Its id (it may be gone, or a private tab's: then empty).
+    pub of: String,
+    /// Its title (empty when not known or private).
+    pub title: String,
+    /// How many of its prompts the fork goes on after, when known.
+    #[serde(default)]
+    pub after: Option<u32>,
 }
 
 #[typeshare]

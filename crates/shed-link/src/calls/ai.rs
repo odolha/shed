@@ -332,6 +332,7 @@ fn sessions(ai: &shed_model::AiTab, hidden: &HashSet<String>) -> Vec<api::AiSess
         depth: 0,
         draft: true,
         drafts: d.drafts as u32,
+        fork: None,
     });
     let found = shed_ai::list_sessions(&ai.folder).into_iter().map(|s| api::AiSession {
         drafts: drafts_of(&s.id),
@@ -343,6 +344,15 @@ fn sessions(ai: &shed_model::AiTab, hidden: &HashSet<String>) -> Vec<api::AiSess
         parent: s.parent,
         depth: s.depth as u32,
         draft: false,
+        // Forked from a private tab's session: not named.
+        fork: s.fork.map(|f| {
+            let private = hidden.contains(&f.of);
+            api::AiFork {
+                of: if private { String::new() } else { f.of },
+                title: if private { String::new() } else { f.title },
+                after: f.after.map(|n| n as u32),
+            }
+        }),
     });
     drafts.chain(found).filter(|s| !hidden.contains(&s.id)).collect()
 }

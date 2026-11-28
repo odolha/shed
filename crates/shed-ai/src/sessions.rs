@@ -36,6 +36,138 @@ pub struct SessionInfo {
     /// The whole conversation's prompts, once each, with those of the
     /// sessions it goes on from.
     pub whole: usize,
+    /// Forked on purpose from another session (Shed's Fork, or Duplicate
+    /// Tab, as Shed noted it): a conversation of its own, listed apart from
+    /// that one (no `parent`), with what went on from it under it.
+    #[serde(default)]
+    pub fork: Option<ForkOf>,
+}
+
+/// The session a fork was made from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ForkOf {
+    /// Its id (it may be gone).
+    pub of: String,
+    /// Its title, as now, else as last known.
+    pub title: String,
+    /// How many of its prompts the fork goes on after, when known.
+    pub after: Option<usize>,
+}
+
+impl ForkOf {
+    /// As the sessions lists say it: `⑂ fork of “Title” · after #3`.
+    pub fn label(&self) -> String {
+        let mut out = String::from("⑂ fork");
+        if !self.title.is_empty() {
+            let mut short: String = self.title.chars().take(40).collect();
+            if self.title.chars().count() > 40 {
+                short.push('…');
+            }
+            out.push_str(&format!(" of “{short}”"));
+        }
+        if let Some(n) = self.after {
+            out.push_str(&format!(" · after #{n}"));
+        }
+        out
+    }
+}
+
+/// Where a session Shed started came from, as Shed noted it. Claude Code
+/// marks no fork in its files: a fork's file is a copy of the session it
+/// forks (the same message ids) going on, like a copy an edited message
+/// makes, so only Shed knows which copies were forks. Kept beside Claude
+/// Code's files in `ORIGINS_FILE`, never in them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The session it was started from (`--resume <of> --fork-session`).
+    pub of: String,
+    /// A fork made on purpose: a conversation of its own. Else an earlier
+    /// message edited: a branch of the same conversation.
+    #[serde(default)]
+    pub fork: bool,
+    /// The original's title and how many of its prompts the fork goes on
+    /// after, as last known: shown once the original is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<usize>,
+    /// When it was noted (Unix seconds).
+    #[serde(default)]
+    pub at: u64,
+}
+
+/// Shed's notes of where the sessions of a sessions folder came from, by
+/// session id, in that folder (Claude Code reads only its `.jsonl` files).
+pub const ORIGINS_FILE: &str = "shed-lineage.json";
+
+#[derive(Default, Serialize, Deserialize)]
+struct Origins {
+    #[serde(default)]
+    sessions: std::collections::BTreeMap<String, Origin>,
+}
+
+fn read_origins(dir: &Path) -> Origins {
+    std::fs::read(dir.join(ORIGINS_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Changes the notes, one change at a time (the keeper is the only one
+/// writing them), written whole to a new file put in place.
+fn change_origins(dir: &Path, change: impl FnOnce(&mut Origins) -> bool) -> std::io::Result<()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut origins = read_origins(dir);
+    if !change(&mut origins) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{ORIGINS_FILE}.{}", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&origins).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, dir.join(ORIGINS_FILE))
+}
+
+/// Notes that Shed started session `id` from `of` with `--fork-session`:
+/// a fork made on purpose (`fork`), else an earlier message edited. A
+/// fork keeps the original's title, to name it once it is gone.
+pub fn note_origin(folder: &Path, id: &str, of: &str, fork: bool) -> std::io::Result<()> {
+    note_origin_in(&sessions_dir(folder), id, of, fork)
+}
+
+fn note_origin_in(dir: &Path, id: &str, of: &str, fork: bool) -> std::io::Result<()> {
+    if !is_session_id(id) || !is_session_id(of) || id == of {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a session id"));
+    }
+    let title = fork.then(|| read_info(&dir.join(format!("{of}.jsonl"))).map(|(s, _)| s.title)).flatten();
+    let at = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let origin = Origin { of: of.to_string(), fork, title, after: None, at };
+    change_origins(dir, |o| {
+        o.sessions.insert(id.to_string(), origin);
+        true
+    })
+}
+
+/// Before sessions go (`gone`), the forks made from them that stay keep
+/// what to show of them: their title, and where they went on.
+pub fn keep_fork_marks(folder: &Path, listed: &[SessionInfo], gone: &[String]) -> std::io::Result<()> {
+    keep_fork_marks_in(&sessions_dir(folder), listed, gone)
+}
+
+fn keep_fork_marks_in(dir: &Path, listed: &[SessionInfo], gone: &[String]) -> std::io::Result<()> {
+    let marks: Vec<(&String, &ForkOf)> = listed.iter().filter(|s| !gone.contains(&s.id)).filter_map(|s| Some((&s.id, s.fork.as_ref()?))).filter(|(_, f)| gone.contains(&f.of)).collect();
+    if marks.is_empty() {
+        return Ok(());
+    }
+    change_origins(dir, |o| {
+        let mut changed = false;
+        for (id, f) in marks {
+            if let Some(rec) = o.sessions.get_mut(id) {
+                let title = (!f.title.is_empty()).then(|| f.title.clone()).or(rec.title.take());
+                changed |= rec.title != title || rec.after != f.after.or(rec.after);
+                rec.title = title;
+                rec.after = f.after.or(rec.after);
+            }
+        }
+        changed
+    })
 }
 
 /// What a session file says about where it comes from.
@@ -78,30 +210,45 @@ pub fn sessions_dir(folder: &Path) -> PathBuf {
 /// A folder's sessions, newest first, without the ones Shed's `>` prompt
 /// made and without empty ones.
 pub fn list_sessions(folder: &Path) -> Vec<SessionInfo> {
-    let Ok(dir) = std::fs::read_dir(sessions_dir(folder)) else { return Vec::new() };
-    let found: Vec<(SessionInfo, Lineage)> = dir
+    list_in(&sessions_dir(folder))
+}
+
+fn list_in(dir: &Path) -> Vec<SessionInfo> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let found: Vec<(SessionInfo, Lineage)> = entries
         .filter_map(Result::ok)
         .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
         .filter_map(|e| read_info(&e.path()))
         .collect();
-    as_tree(link(found))
+    as_tree(link(found, &read_origins(dir)))
 }
 
-/// Finds each session's parent: the one holding the message its first
-/// message follows (continued), else the older one holding its first prompt
-/// (branched, with the prompts both have).
-fn link(found: Vec<(SessionInfo, Lineage)>) -> Vec<SessionInfo> {
-    let parents = parents(&found);
+/// Finds each session's parent (`parents`): the one Shed started it from,
+/// when it noted that, else the one holding the message its first message
+/// follows (continued), else the older one holding its first prompt
+/// (branched, with the prompts both have). A fork Shed made has none: it is
+/// a conversation of its own, marked with what it was forked from.
+fn link(found: Vec<(SessionInfo, Lineage)>, origins: &Origins) -> Vec<SessionInfo> {
+    let parents = parents(&found, origins);
     let mut out: Vec<SessionInfo> = found
         .iter()
+        .enumerate()
         .zip(&parents)
-        .map(|((info, _), p)| {
+        .map(|((i, (info, _)), p)| {
             let mut info = info.clone();
             if let Some(p) = p {
                 let parent = &found[p.parent].0;
                 info.parent = Some(parent.id.clone());
                 info.from = p.prompts;
                 info.branched = p.prompts < parent.prompts;
+            } else if let Some(rec) = fork_origin(&found, i, origins) {
+                // Named by the original as it is now, else as last known.
+                let original = found.iter().position(|(s, _)| s.id == rec.of);
+                info.fork = Some(ForkOf {
+                    of: rec.of.clone(),
+                    title: original.map(|j| found[j].0.title.clone()).or(rec.title.clone()).unwrap_or_default(),
+                    after: original.and_then(|j| joint(&found, i, j)).map(|j| j.prompts).or(rec.after),
+                });
             }
             info
         })
@@ -135,32 +282,55 @@ struct Joint {
     prompts: usize,
 }
 
-/// Each session's parent: the one holding the message its first message
-/// follows, else an older one holding its first prompt; and where in it the
-/// session goes on (past every message both have).
-fn parents(found: &[(SessionInfo, Lineage)]) -> Vec<Option<Joint>> {
-    found
-        .iter()
-        .enumerate()
-        .map(|(i, (_, lin))| {
+/// The fork Shed noted session `i` to be, if it is one that stands on its
+/// own: its file holds its beginning (Claude Code copies the session it
+/// forks), so it reads without the original's. One that goes on from a
+/// message in another file stays under it, as any continuation.
+fn fork_origin<'a>(found: &[(SessionInfo, Lineage)], i: usize, origins: &'a Origins) -> Option<&'a Origin> {
+    let (info, lin) = &found[i];
+    origins.sessions.get(&info.id).filter(|o| o.fork && lin.first_parent.is_none() && !lin.started.is_empty())
+}
+
+/// Each session's parent: none for a fork Shed made; else the one Shed
+/// started it from, when it noted that; else the one holding the message
+/// its first message follows, else an older one holding its first prompt
+/// (with the most messages both have; the earliest of those). And where in
+/// it the session goes on (past every message both have).
+fn parents(found: &[(SessionInfo, Lineage)], origins: &Origins) -> Vec<Option<Joint>> {
+    (0..found.len())
+        .map(|i| {
+            if fork_origin(found, i, origins).is_some() {
+                return None;
+            }
+            let (info, lin) = &found[i];
+            let noted = origins.sessions.get(&info.id).and_then(|o| found.iter().position(|(s, _)| s.id == o.of)).filter(|j| *j != i).and_then(|j| joint(found, i, j));
+            if noted.is_some() {
+                return noted;
+            }
             let others = || found.iter().enumerate().filter(move |(j, _)| *j != i);
             let parent = lin
                 .first_parent
                 .as_ref()
-                .and_then(|p| others().find(|(_, (_, ol))| ol.ids.contains_key(p)))
+                .and_then(|p| others().filter(|(_, (_, ol))| ol.ids.contains_key(p)).min_by(|a, b| a.1.1.started.cmp(&b.1.1.started)))
                 .or_else(|| {
                     let first = lin.prompt_ids.first()?;
                     others()
                         .filter(|(_, (_, ol))| ol.started < lin.started && ol.ids.contains_key(first))
-                        .max_by_key(|(_, (_, ol))| lin.ids.keys().filter(|k| ol.ids.contains_key(*k)).count())
+                        .max_by_key(|(_, (_, ol))| (lin.ids.keys().filter(|k| ol.ids.contains_key(*k)).count(), std::cmp::Reverse(ol.started.clone())))
                 })?;
-            let (j, (_, pl)) = parent;
-            let shared = lin.ids.keys().filter_map(|k| pl.ids.get(k)).copied();
-            let follows = lin.first_parent.as_ref().and_then(|f| pl.ids.get(f)).copied();
-            let (cut, prompts) = shared.chain(follows).max_by_key(|(n, _)| *n)?;
-            Some(Joint { parent: j, cut, prompts })
+            joint(found, i, parent.0)
         })
         .collect()
+}
+
+/// Where session `i` goes on from session `j`: past every message both
+/// have, or the one its first message follows; none if they share nothing.
+fn joint(found: &[(SessionInfo, Lineage)], i: usize, j: usize) -> Option<Joint> {
+    let (lin, pl) = (&found[i].1, &found[j].1);
+    let shared = lin.ids.keys().filter_map(|k| pl.ids.get(k)).copied();
+    let follows = lin.first_parent.as_ref().and_then(|f| pl.ids.get(f)).copied();
+    let (cut, prompts) = shared.chain(follows).max_by_key(|(n, _)| *n)?;
+    Some(Joint { parent: j, cut, prompts })
 }
 
 /// Each session under the one it came from, the most recently changed
@@ -311,12 +481,14 @@ fn rename_session_in(dir: &Path, id: &str, name: &str) -> std::io::Result<()> {
 }
 
 /// The sessions that go on from `id`, as listed: continued or branched from
-/// it, and on from those. They read their beginning from its file.
+/// it, and on from those. They read their beginning from its file. Forks
+/// made from it are not among them (they hold their beginning).
 pub fn going_on_from(sessions: &[SessionInfo], id: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut stack = vec![id.to_string()];
     while let Some(at) = stack.pop() {
-        for s in sessions.iter().filter(|s| s.parent.as_deref() == Some(at.as_str())) {
+        // A fork made from one stands on its own: it stays.
+        for s in sessions.iter().filter(|s| s.parent.as_deref() == Some(at.as_str()) && s.fork.is_none()) {
             if s.id != id && !out.contains(&s.id) {
                 out.push(s.id.clone());
                 stack.push(s.id.clone());
@@ -324,6 +496,11 @@ pub fn going_on_from(sessions: &[SessionInfo], id: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// How many sessions were forked from those of `ids` (and stay when they go).
+pub fn forks_of(sessions: &[SessionInfo], ids: &[String]) -> usize {
+    sessions.iter().filter(|s| s.fork.as_ref().is_some_and(|f| ids.contains(&f.of)) && !ids.contains(&s.id)).count()
 }
 
 /// Whether `id` can be a session's id (Claude Code's are UUIDs): nothing
@@ -482,7 +659,9 @@ fn conversation(dir: &Path, id: &str) -> Vec<(String, Option<usize>)> {
     let found: Vec<(SessionInfo, Lineage)> = std::fs::read_dir(dir)
         .map(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "jsonl")).filter_map(|e| read_info(&e.path())).collect())
         .unwrap_or_default();
-    let parents = parents(&found);
+    // A fork Shed made is read from its own file only (the original's
+    // copy): its prompts are its own, to edit as its own.
+    let parents = parents(&found, &read_origins(dir));
     let Some(mut at) = found.iter().position(|(s, _)| s.id == id) else { return vec![(id.to_string(), None)] };
     let mut chain = vec![(id.to_string(), None)];
     while let Some(p) = &parents[at]
@@ -529,13 +708,13 @@ mod tests {
         // Unrelated.
         write_session(d, "z", "2026-11-12T08:00:00Z", &[("x1", None, Some("else"))]);
         let found: Vec<_> = ["a", "b", "c", "z"].iter().filter_map(|id| read_info(&d.join(format!("{id}.jsonl")))).collect();
-        let linked = link(found);
+        let linked = link(found, &Origins::default());
         let get = |id: &str| linked.iter().find(|s| s.id == id).unwrap().clone();
         assert_eq!((get("b").parent.as_deref(), get("b").from, get("b").branched), (Some("a"), 3, false));
         assert_eq!((get("c").parent.as_deref(), get("c").from, get("c").branched), (Some("a"), 1, true));
         // A continuation that copies the parent's prompts, then goes on.
         write_session(d, "e", "2026-11-13T13:00:00Z", &[("p2", Some("r1"), Some("two")), ("r2", Some("p2"), None), ("p3", Some("r2"), Some("three")), ("r3", Some("p3"), None), ("p9", Some("r3"), Some("nine"))]);
-        let again = link(["a", "e"].iter().filter_map(|id| read_info(&d.join(format!("{id}.jsonl")))).collect());
+        let again = link(["a", "e"].iter().filter_map(|id| read_info(&d.join(format!("{id}.jsonl")))).collect(), &Origins::default());
         let e = again.iter().find(|s| s.id == "e").unwrap();
         assert_eq!((e.parent.as_deref(), e.from, e.branched), (Some("a"), 3, false), "copied, then went on from the end");
         assert_eq!(get("a").parent, None);
@@ -583,7 +762,7 @@ mod tests {
         std::fs::create_dir_all(d.join("a/subagents")).unwrap();
         std::fs::write(d.join("a/subagents/agent-1.jsonl"), "{}\n").unwrap();
         let found: Vec<_> = ["a", "b", "bb", "c", "z"].iter().filter_map(|id| read_info(&d.join(format!("{id}.jsonl")))).collect();
-        let listed = as_tree(link(found));
+        let listed = as_tree(link(found, &Origins::default()));
         let mut later = going_on_from(&listed, "a");
         later.sort();
         assert_eq!(later, ["b", "bb", "c"]);
@@ -614,6 +793,104 @@ mod tests {
         assert_eq!(prune_trash(&trash, std::time::Duration::from_secs(30 * 24 * 3600)), 1);
         assert!(!trash.join("1000-old").exists());
         assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 2);
+    }
+
+    /// Forks Shed made (noted in `ORIGINS_FILE`) are conversations of their
+    /// own; continuations and edited messages stay with theirs.
+    #[test]
+    fn forks_shed_made_stand_on_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let a_msgs = [("p1", None, Some("one")), ("r1", Some("p1"), None), ("p2", Some("r1"), Some("two")), ("r2", Some("p2"), None), ("p3", Some("r2"), Some("three")), ("r3", Some("p3"), None)];
+        write_session(d, "a", "2026-11-13T08:00:00Z", &a_msgs);
+        // Claude Code's fork: a copy of the whole session, going on. From its end...
+        let mut f_msgs = a_msgs.to_vec();
+        f_msgs.extend([("p4", Some("r3"), Some("four")), ("r4", Some("p4"), None)]);
+        write_session(d, "f", "2026-11-13T12:00:00Z", &f_msgs);
+        // ... and from its middle (the original went on after it was forked).
+        let mut g_msgs = a_msgs[..4].to_vec();
+        g_msgs.extend([("g3", Some("r2"), Some("three, elsewhere")), ("h3", Some("g3"), None)]);
+        write_session(d, "g", "2026-11-13T12:30:00Z", &g_msgs);
+        // An earlier message of `a` edited: a branch of it.
+        write_session(d, "c", "2026-11-13T10:00:00Z", &[("p1", None, Some("one")), ("r1", Some("p1"), None), ("q2", Some("r1"), Some("two, changed")), ("s2", Some("q2"), None)]);
+        // `f` continued in a new file, and an earlier message of `f` edited
+        // (Shed noted it came from `f`, though `a` has that message too).
+        write_session(d, "fc", "2026-11-13T14:00:00Z", &[("p5", Some("r4"), Some("five")), ("r5", Some("p5"), None)]);
+        write_session(d, "fe", "2026-11-13T15:00:00Z", &[("p1", None, Some("one")), ("r1", Some("p1"), None), ("e2", Some("r1"), Some("two, from f")), ("t2", Some("e2"), None)]);
+        // Noted a fork, but going on from a message of another file: it
+        // cannot stand on its own, so it stays under it.
+        write_session(d, "x", "2026-11-13T16:00:00Z", &[("x4", Some("r3"), Some("four, again")), ("y4", Some("x4"), None)]);
+
+        // Before Shed notes anything, the forks are parts of `a`.
+        let listed = list_in(d);
+        let get = |l: &[SessionInfo], id: &str| l.iter().find(|s| s.id == id).unwrap().clone();
+        assert_eq!((get(&listed, "f").parent.as_deref(), get(&listed, "f").branched), (Some("a"), false));
+        assert_eq!((get(&listed, "g").parent.as_deref(), get(&listed, "g").branched), (Some("a"), true));
+
+        note_origin_in(d, "f", "a", true).unwrap();
+        note_origin_in(d, "g", "a", true).unwrap();
+        note_origin_in(d, "x", "a", true).unwrap();
+        note_origin_in(d, "fe", "f", false).unwrap();
+        assert!(note_origin_in(d, "../f", "a", true).is_err() && note_origin_in(d, "a", "a", true).is_err());
+        // Read back from the file, as every process listing sessions does.
+        let listed = list_in(d);
+        let (f, g) = (get(&listed, "f"), get(&listed, "g"));
+        assert_eq!((f.parent, f.depth, f.fork.clone()), (None, 0, Some(ForkOf { of: "a".into(), title: "Apartments".into(), after: Some(3) })));
+        assert_eq!((g.parent, g.depth, g.fork.as_ref().and_then(|f| f.after)), (None, 0, Some(2)));
+        assert_eq!((f.whole, g.whole), (4, 3), "a fork's prompts are its own");
+        assert_eq!(f.fork.as_ref().unwrap().label(), "⑂ fork of “Apartments” · after #3");
+        // What goes on from a fork is under it; the rest stays as it was.
+        assert_eq!((get(&listed, "fc").parent.as_deref(), get(&listed, "fc").branched, get(&listed, "fc").whole), (Some("f"), false, 5));
+        assert_eq!((get(&listed, "fe").parent.as_deref(), get(&listed, "fe").branched), (Some("f"), true));
+        assert_eq!((get(&listed, "c").parent.as_deref(), get(&listed, "c").branched), (Some("a"), true));
+        assert_eq!((get(&listed, "x").parent.as_deref(), get(&listed, "x").fork.clone()), (Some("a"), None));
+        // Claude Code keeps the copied messages' times: an edited copy that
+        // starts as its original does is found by what Shed noted.
+        write_session(d, "same", "2026-11-13T08:00:00Z", &[("p1", None, Some("one")), ("r1", Some("p1"), None), ("w2", Some("r1"), Some("two, once more"))]);
+        assert_eq!(get(&list_in(d), "same").parent, None);
+        note_origin_in(d, "same", "a", false).unwrap();
+        let listed = list_in(d);
+        assert_eq!((get(&listed, "same").parent.as_deref(), get(&listed, "same").from), (Some("a"), 1));
+        std::fs::remove_file(d.join("same.jsonl")).unwrap();
+        let listed = list_in(d);
+        let rows = crate::session_rows(&listed, Vec::new(), &Default::default(), "");
+        let roots: Vec<(String, usize, bool)> = rows
+            .iter()
+            .filter_map(|r| match r {
+                crate::SessionRow::Conversation { root, parts, fork, .. } => Some((root.clone(), *parts, fork.is_some())),
+                _ => None,
+            })
+            .collect();
+        let mut sorted = roots.clone();
+        sorted.sort();
+        assert_eq!(sorted, [("a".into(), 3, false), ("f".into(), 3, true), ("g".into(), 1, true)], "{roots:?}");
+
+        // Deleting `a` takes its continuations and branches, not its forks.
+        let mut later = going_on_from(&listed, "a");
+        later.sort();
+        assert_eq!(later, ["c", "x"]);
+        assert_eq!(going_on_from(&listed, "f").len(), 2);
+        assert_eq!(forks_of(&listed, &["a".to_string(), "c".to_string(), "x".to_string()]), 2);
+        // A fork reads from its own file: all of it, its prompts its own.
+        assert_eq!(conversation(d, "f"), [("f".to_string(), None)]);
+        let prompts = |id: &str| -> Vec<String> {
+            let t = load_from(d, Path::new("/tmp"), id, None).unwrap();
+            t.entries.iter().filter_map(|e| if let crate::Entry::User { text, .. } = e { Some(text.clone()) } else { None }).collect()
+        };
+        assert_eq!(prompts("f"), ["one", "two", "three", "four"]);
+        let mut gone = vec!["a".to_string()];
+        gone.extend(later);
+        keep_fork_marks_in(d, &listed, &gone).unwrap();
+        trash_sessions_in(d, &gone, &dir.path().join("trash")).unwrap();
+        // Gone, the original is still named, and the forks read whole.
+        let listed = list_in(d);
+        assert_eq!(get(&listed, "f").fork, Some(ForkOf { of: "a".into(), title: "Apartments".into(), after: Some(3) }));
+        assert_eq!(get(&listed, "g").fork.and_then(|f| f.after), Some(2));
+        assert_eq!(prompts("f"), ["one", "two", "three", "four"]);
+        assert_eq!(prompts("fc"), ["one", "two", "three", "four", "five"]);
+        // A notes file Shed cannot read is no notes.
+        std::fs::write(d.join(ORIGINS_FILE), "{ not json").unwrap();
+        assert!(list_in(d).iter().all(|s| s.fork.is_none()));
     }
 
     fn fixture(name: &str) -> PathBuf {

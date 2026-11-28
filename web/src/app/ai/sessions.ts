@@ -11,14 +11,17 @@ import { Notices } from '../../ui/notices';
 import { AgoPipe, ago, clock } from '../../ui/time';
 import { Tooltip } from '../../ui/tooltip';
 
-/** The sessions going on from `id` (continued or branched from it, and on from those). */
+/**
+ * The sessions going on from `id` (continued or branched from it, and on from those).
+ * Forks made from it are not among them: they stand on their own.
+ */
 export function laterSessions(all: readonly AiSession[], id: string): AiSession[] {
   const out: AiSession[] = [];
   const stack = [id];
   while (stack.length) {
     const at = stack.pop()!;
     for (const s of all) {
-      if (s.parent === at && s.id !== id && !out.includes(s)) {
+      if (s.parent === at && !s.fork && s.id !== id && !out.includes(s)) {
         out.push(s);
         stack.push(s.id);
       }
@@ -27,13 +30,26 @@ export function laterSessions(all: readonly AiSession[], id: string): AiSession[
   return out;
 }
 
+/** How many sessions were forked from those of `ids` (they stay when those go). */
+export function forksOf(all: readonly AiSession[], ids: readonly string[]): number {
+  return all.filter((s) => s.fork && ids.includes(s.fork.of) && !ids.includes(s.id)).length;
+}
+
+/** A fork's mark: `⑂ fork of “Title” · after #3`; none for other sessions. */
+export function forkLabel(s: AiSession): string | null {
+  const f = s.fork;
+  if (!f) return null;
+  const of = f.title ? t('ai.sessions.forkOf', { title: f.title }) : t('ai.sessions.fork');
+  return of + (f.after != null ? t('ai.sessions.forkAfter', { n: f.after }) : '');
+}
+
 /** What the confirmation says about a session to delete. */
-export function deleteBody(s: AiSession, later: number): string {
+export function deleteBody(s: AiSession, later: number, forks = 0): string {
   return t('ai.sessions.deleteBody', {
     title: s.title || t('ai.sessions.untitled'),
     date: `${clock(s.modified)} (${ago(s.modified)})`,
     prompts: t('ai.sessions.prompts', { n: s.prompts }),
-    later: later ? t('ai.sessions.deleteLater', { n: later }) : '',
+    later: (later ? t('ai.sessions.deleteLater', { n: later }) : '') + (forks ? t('ai.sessions.deleteForks', { n: forks }) : ''),
   });
 }
 
@@ -86,6 +102,9 @@ export function deleteBody(s: AiSession, later: number): string {
             @if (s.draft) {
               {{ 'ai.sessions.draft' | t: { n: s.drafts ?? 0 } }}
             } @else {
+              @if (forkLabel(s); as f) {
+                {{ f }} ·
+              }
               {{ s.modified | ago }}
               @if (s.branch) {
                 · {{ s.branch }}
@@ -182,6 +201,7 @@ export class AiSessionsPanel {
   protected readonly error = signal<string | null>(null);
   protected readonly filter = signal('');
   protected menuFor: AiSession | null = null;
+  protected readonly forkLabel = forkLabel;
 
   protected readonly shown = computed(() => {
     const q = this.filter().trim().toLowerCase();
@@ -224,10 +244,11 @@ export class AiSessionsPanel {
   /** Deletes a session and those going on from it, after asking: their files go to Shed's trash. */
   protected async remove(s: AiSession): Promise<void> {
     if (!this.canChange() || s.draft) return;
-    const later = laterSessions(this.sessions(), s.id).length;
+    const later = laterSessions(this.sessions(), s.id);
+    const forks = forksOf(this.sessions(), [s.id, ...later.map((l) => l.id)]);
     const ok = await this.dialogs.confirm({
       title: t('ai.sessions.deleteTitle'),
-      body: deleteBody(s, later),
+      body: deleteBody(s, later.length, forks),
       ok: t('ai.sessions.deleteOk'),
       danger: true,
     });

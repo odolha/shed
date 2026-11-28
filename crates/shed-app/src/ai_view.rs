@@ -1809,6 +1809,7 @@ impl AiView {
             1 => ", and 1 later session that continues it".to_string(),
             n => format!(", and {n} later sessions that continue it"),
         };
+        let more = more + &shed_ai::forks_stay(shed_ai::forks_of(&self.sessions, &ids));
         let trash = if self.remote.is_some() { "on that workspace".to_string() } else { shed_save::home_relative(&shed_model::paths::state_dir().join("ai-trash")) };
         let detail = format!(
             "“{}”\n{} ({}) · {prompts}{more}.\n\nClaude Code's files for it move to Shed's trash ({trash}), kept 30 days, then deleted.",
@@ -3264,7 +3265,7 @@ impl AiView {
             .filter_map(|n| {
                 let row = shown.get(n)?;
                 let (s, indent, toggle) = match row {
-                    SessionRow::Conversation { tip, root, parts, open } => (tip, 8.0, (*parts > 1).then(|| (root.clone(), *parts, *open))),
+                    SessionRow::Conversation { tip, root, parts, open, .. } => (tip, 8.0, (*parts > 1).then(|| (root.clone(), *parts, *open))),
                     SessionRow::Part(s) => (s, 22.0 + 14.0 * s.depth.min(4) as f32, None),
                     SessionRow::Draft(d) => return Some(self.render_draft_session(n, d, &ui, cx)),
                 };
@@ -3290,7 +3291,9 @@ impl AiView {
                 let mut meta = vec![ago(s.modified)];
                 match row {
                     SessionRow::Part(p) if p.parent.is_some() => meta.insert(0, if p.branched { format!("↳ branched after #{}", p.from) } else { "↳ continued".to_string() }),
-                    SessionRow::Part(_) => meta.insert(0, "first".to_string()),
+                    // A fork Shed made: a conversation of its own.
+                    SessionRow::Part(p) => meta.insert(0, p.fork.as_ref().map_or_else(|| "first".to_string(), shed_ai::ForkOf::label)),
+                    SessionRow::Conversation { fork: Some(f), .. } => meta.insert(1, f.label()),
                     SessionRow::Conversation { .. } | SessionRow::Draft(_) => {}
                 }
                 if let Some(b) = &s.branch {

@@ -434,12 +434,12 @@ fn tokens(n: u64) -> String {
 }
 
 /// What deleting a session asks: what it is, what goes with it, and where.
-pub fn delete_text(s: &SessionInfo, prompts: usize, later: usize) -> String {
+pub fn delete_text(s: &SessionInfo, prompts: usize, later: usize, forks: usize) -> String {
     let more = match later {
         0 => String::new(),
         1 => ", and 1 later session that continues it".into(),
         n => format!(", and {n} later sessions that continue it"),
-    };
+    } + &shed_ai::forks_stay(forks);
     format!(
         "Delete this Claude Code session?\n\n“{}”\n{} ago · {prompts} prompt{}{more}.\n\nClaude Code's files for it move to Shed's trash (~/.local/state/shed/ai-trash), kept 30 days, then deleted.",
         s.title,
@@ -1153,8 +1153,10 @@ impl App {
                     Some(SessionRow::Part(p)) => (p.id.clone(), p.clone(), p.prompts),
                     _ => return,
                 };
-                let later = shed_ai::going_on_from(&s.list, &id).len();
-                let text = delete_text(&shown, prompts, later);
+                let mut ids = shed_ai::going_on_from(&s.list, &id);
+                let later = ids.len();
+                ids.push(id.clone());
+                let text = delete_text(&shown, prompts, later, shed_ai::forks_of(&s.list, &ids));
                 self.confirm("Delete Session", text, "Delete Session", true, move |app| app.ai_delete_session(tab, id));
             }
             KeyCode::Char('r') => {
@@ -1214,10 +1216,13 @@ impl App {
         let mut lines = Vec::new();
         for (i, row) in rows.iter().enumerate().skip(top).take(h) {
             let (indent, title, meta, key) = match row {
-                SessionRow::Conversation { tip, parts, open, root } => {
+                SessionRow::Conversation { tip, parts, open, root, fork } => {
                     let fold = if *parts > 1 { if *open { "▾ " } else { "▸ " } } else { "  " };
                     let prompts = tip.whole.max(tip.prompts);
                     let mut meta = format!("{} · {prompts} prompts", ago(tip.modified));
+                    if let Some(f) = fork {
+                        meta.push_str(&format!(" · {}", f.label()));
+                    }
                     if *parts > 1 {
                         meta.push_str(&format!(" · {parts} parts"));
                     }
@@ -1228,7 +1233,7 @@ impl App {
                     (fold.to_string(), tip.title.clone(), with_away(meta, away_in(&tip.id, Some(root))), mine)
                 }
                 SessionRow::Part(p) => {
-                    let how = if p.parent.is_none() { "first".to_string() } else if p.branched { format!("↳ branched after #{}", p.from) } else { "↳ continued".to_string() };
+                    let how = if let Some(f) = &p.fork { f.label() } else if p.parent.is_none() { "first".to_string() } else if p.branched { format!("↳ branched after #{}", p.from) } else { "↳ continued".to_string() };
                     let meta = with_away(format!("{how} · {} · {} prompts", ago(p.modified), p.prompts), away_in(&p.id, None));
                     (format!("{}  ", "  ".repeat(p.depth + 1)), p.title.clone(), meta, current.as_deref() == Some(p.id.as_str()))
                 }
@@ -1334,12 +1339,14 @@ mod tests {
     #[test]
     fn deleting_a_session_says_what_goes_and_where() {
         let s = SessionInfo { id: "a".into(), title: "Plan the shelves".into(), modified: now(), ..Default::default() };
-        let text = delete_text(&s, 3, 2);
+        let text = delete_text(&s, 3, 2, 0);
         assert!(text.starts_with("Delete this Claude Code session?"), "{text}");
         assert!(text.contains("“Plan the shelves”") && text.contains("3 prompts, and 2 later sessions that continue it."), "{text}");
         assert!(text.contains("Shed's trash (~/.local/state/shed/ai-trash), kept 30 days"), "{text}");
-        assert!(!delete_text(&s, 1, 0).contains("later"));
-        assert!(delete_text(&s, 1, 1).contains("1 prompt, and 1 later session that continues it."));
+        assert!(!delete_text(&s, 1, 0, 0).contains("later"));
+        assert!(delete_text(&s, 1, 1, 0).contains("1 prompt, and 1 later session that continues it."));
+        // Forks made from it stay.
+        assert!(delete_text(&s, 1, 0, 2).contains("1 prompt; the 2 forks made from it stay."), "{}", delete_text(&s, 1, 0, 2));
     }
 
     #[test]

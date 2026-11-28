@@ -215,6 +215,17 @@ data class AiExplain (
 	val keys: List<String>
 )
 
+/// The session an `AiSession` was forked from.
+@Serializable
+data class AiFork (
+	/// Its id (it may be gone, or a private tab's: then empty).
+	val of: String,
+	/// Its title (empty when not known or private).
+	val title: String,
+	/// How many of its prompts the fork goes on after, when known.
+	val after: UInt? = null
+)
+
 @Serializable
 data class AiModel (
 	val value: String,
@@ -416,7 +427,10 @@ data class AiSession (
 	/// A draft session (drafts only, nothing sent yet).
 	val draft: Boolean? = null,
 	/// How many drafts it has.
-	val drafts: UInt? = null
+	val drafts: UInt? = null,
+	/// Forked on purpose from another session (a conversation of its own:
+	/// no `parent`, what goes on from it listed under it).
+	val fork: AiFork? = null
 )
 
 @Serializable

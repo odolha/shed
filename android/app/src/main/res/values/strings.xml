@@ -282,6 +282,13 @@
         <item quantity="one">, and %1$d later session that continues it</item>
         <item quantity="other">, and %1$d later sessions that continue it</item>
     </plurals>
+    <plurals name="ai_delete_session_forks">
+        <item quantity="one">; the fork made from it stays</item>
+        <item quantity="other">; the %1$d forks made from it stay</item>
+    </plurals>
+    <string name="ai_fork">⑂ fork</string>
+    <string name="ai_fork_of">⑂ fork of “%1$s”</string>
+    <string name="ai_fork_after">%1$s · after #%2$d</string>
     <plurals name="ai_prompts">
         <item quantity="one">%1$d prompt</item>
         <item quantity="other">%1$d prompts</item>

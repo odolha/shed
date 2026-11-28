@@ -12,8 +12,8 @@ mod summary;
 mod transcript;
 
 pub use background::{Work, WorkKind, background_count, background_work};
-pub use listing::{SessionRow, family_of, session_rows};
-pub use sessions::{SessionInfo, going_on_from, list_sessions, load_session, prune_trash, rename_session, trash_sessions};
+pub use listing::{SessionRow, family_of, forks_stay, session_rows};
+pub use sessions::{ForkOf, SessionInfo, forks_of, going_on_from, list_sessions, load_session, prune_trash, rename_session, trash_sessions};
 pub use summary::{BROWSER_TOOLS, span, summarize};
 pub use transcript::{PromptMark, Transcript, keep_picture_in, prune_files, prune_pictures};
 
