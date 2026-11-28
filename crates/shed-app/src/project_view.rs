@@ -1039,6 +1039,80 @@ impl ProjectView {
         .detach();
     }
 
+    /// Closes the open files whose places `which` picks (Close Others, to
+    /// the Right, All): those without unsaved edits at once; for those with,
+    /// one question for all of them (one alone: as Close asks).
+    fn close_files(&mut self, which: impl Fn(usize) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        let picked: Vec<usize> = (0..self.open.len()).filter(|&i| which(i)).collect();
+        // Edited files are found again by path (a file is open once as text;
+        // its diff, under the same path, never has edits).
+        let dirty: Vec<PathBuf> = picked.iter().filter(|&&i| self.is_dirty(i, cx)).map(|&i| self.open[i].path.clone()).collect();
+        let text_at = |this: &Self, path: &PathBuf| this.open.iter().position(|f| &f.path == path && f.view().is_some());
+        // The rest at once, from the right, so the places stay right.
+        let clean: Vec<usize> = picked.iter().copied().filter(|&i| !self.is_dirty(i, cx)).collect();
+        for &i in clean.iter().rev() {
+            self.drop_file(i, cx);
+        }
+        match dirty.as_slice() {
+            [] => {}
+            [one] => {
+                if let Some(i) = text_at(self, one) {
+                    self.close_file(i, window, cx);
+                }
+            }
+            many => {
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    &format!("Save changes to {} files?", many.len()),
+                    Some("Your changes are lost if you don't save them."),
+                    &["Save All", "Discard Changes", "Cancel"],
+                    cx,
+                );
+                let many = many.to_vec();
+                cx.spawn(async move |this, cx| {
+                    let answer = answer.await;
+                    this.update(cx, |this, cx| {
+                        for path in &many {
+                            let Some(i) = this.open.iter().position(|f| &f.path == path && f.view().is_some()) else { continue };
+                            match answer {
+                                Ok(0) => {
+                                    this.save(i, cx);
+                                    this.drop_file(i, cx);
+                                }
+                                Ok(1) => {
+                                    shed_project::recovery::remove(&this.recovery_key(path));
+                                    this.drop_file(i, cx);
+                                }
+                                _ => {}
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// An open file's menu (right-click on its tab): closing it, the others,
+    /// those to its right or all of them.
+    fn file_menu(&self, i: usize) -> Vec<MenuEntry<Self>> {
+        let n = self.open.len();
+        let mut entries = vec![menu::item("Close", move |this: &mut Self, window, cx| this.close_file(i, window, cx)).icon("close")];
+        if n > 1 {
+            entries.push(menu::item("Close Others", move |this: &mut Self, window, cx| this.close_files(|j| j != i, window, cx)));
+        }
+        if i + 1 < n {
+            entries.push(menu::item("Close to the Right", move |this: &mut Self, window, cx| this.close_files(|j| j > i, window, cx)));
+        }
+        entries.push(menu::item("Close All", move |this: &mut Self, window, cx| this.close_files(|_| true, window, cx)));
+        if self.open[i].view().is_some() {
+            let full = self.open[i].path.display().to_string();
+            entries.extend([MenuEntry::Separator, menu::item("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone())))]);
+        }
+        entries
+    }
+
     fn drop_file(&mut self, i: usize, cx: &mut Context<Self>) {
         if i >= self.open.len() {
             return;
@@ -1929,6 +2003,10 @@ impl ProjectView {
                 .text_color(hsla(if active { ui.text } else { ui.text_dim }))
                 .on_click(cx.listener(move |this, _, _, cx| this.activate(i, cx)))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_file(i, window, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    let entries = this.file_menu(i);
+                    this.open_menu(e.position, entries, cx);
+                }))
                 .child(match &file.content {
                     Content::Diff(d) => d.title(),
                     _ => file.name(),
@@ -2522,6 +2600,43 @@ mod tests {
             assert!(v.notice.as_deref().is_some_and(|n| n.contains("already exists")));
             v.create_entry(&root, "../outside.txt", false, cx);
             assert!(!root.parent().unwrap().join("outside.txt").exists());
+        });
+    }
+
+    /// Close Others, Close to the Right and Close All, on files without
+    /// unsaved edits (those with ask first, as Close does).
+    #[gpui::test]
+    fn closing_others_to_the_right_and_all(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let project = Project { root: root.clone(), ..Default::default() };
+        let (view, cx) = cx.add_window_view(|_, cx| ProjectView::new(BenchId::new(), TabId::new(), &project, Rgb::hex(0xFF8A57), KeeperConn::detached(), Settings::default(), None, cx));
+        let names = |v: &ProjectView| v.open.iter().map(|f| f.name()).collect::<Vec<_>>();
+        view.update_in(cx, |v, window, cx| {
+            for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+                v.open_path(root.join(name), None, cx);
+            }
+            assert_eq!(names(v), ["a.txt", "b.txt", "c.txt", "d.txt"]);
+            let labels = |v: &ProjectView, i| v.file_menu(i).iter().filter_map(|e| if let MenuEntry::Item { label, .. } = e { Some(label.to_string()) } else { None }).collect::<Vec<_>>();
+            assert_eq!(labels(v, 3), ["Close", "Close Others", "Close All", "Copy Path"], "nothing to the right of the last");
+            // To the right of b.
+            v.close_files(|j| j > 1, window, cx);
+            assert_eq!(names(v), ["a.txt", "b.txt"]);
+            // Others than b.
+            v.activate(1, cx);
+            v.close_files(|j| j != 1, window, cx);
+            assert_eq!(names(v), ["b.txt"]);
+            assert_eq!(v.active, Some(0));
+            assert_eq!(labels(v, 0), ["Close", "Close All", "Copy Path"], "one file: no others");
+            v.close_files(|_| true, window, cx);
+            assert!(v.open.is_empty() && v.active.is_none());
         });
     }
 

@@ -351,7 +351,10 @@ asking; files open with unsaved changes are skipped. Drag the panel's edge to
 make it wider.
 
 **Editing.** Open files are tabs above the editor; middle-click or **×** closes
-one (asking first if it has unsaved changes, marked with a dot). The editor
+one (asking first if it has unsaved changes, marked with a dot). Right-click
+one for **Close**, **Close Others**, **Close to the Right**, **Close All** and
+**Copy Path**; closing several with unsaved changes asks once for all of them
+(**Save All**, **Discard Changes**). The editor
 colours Rust, JavaScript, TypeScript, HTML, CSS, Java, Kotlin, JSON, XML, YAML,
 TOML, Markdown, Python, shell, Go, C and C++, and edits as editors do:
 
