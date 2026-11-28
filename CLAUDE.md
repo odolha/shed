@@ -181,7 +181,9 @@ produces replay on attach); each window runs its own emulator per visible pane
   `logbook_view.rs`: Ctrl+R history. `project_view.rs`: a project tab (file
   tree, open files, following the disk; tabs have a `TabKind`,
   project tabs no panes); `project_search.rs`: its search popup (text, file
-  names or both; Ctrl+Shift+F, Ctrl+P, double Shift) and the results panel. `text_view.rs`: the editor view over a `shed-text` buffer.
+  names or both; Ctrl+Shift+F, Ctrl+P, double Shift) and the results panel;
+  `project_files.rs`: the tree's file commands (rename, delete to the trash,
+  duplicate, cut/copy/paste, drag and drop), on `shed_project::ops`. `text_view.rs`: the editor view over a `shed-text` buffer.
   `ai_view.rs`: an AI tab (sessions, conversation, prompt). `menu.rs`: shared context menus and tooltips.
   `line_editor.rs`: the single-line text field. `actions.rs`: keybindings.
   `window_place.rs`: windows reopen at their last size, position and state.
