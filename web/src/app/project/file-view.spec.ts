@@ -111,6 +111,20 @@ describe('FileView with a Markdown file', () => {
     expect(opened).toEqual([{ path: 'docs/guide.md', anchor: 'keys' }]);
   });
 
+  it('shows a search hit’s line in the text, not yet edited', async () => {
+    TestBed.configureTestingModule({ providers: [{ provide: WorkspacesStore, useValue: new FakeStore() }] });
+    const f = TestBed.createComponent(FileView);
+    f.componentRef.setInput('workspace', 'w');
+    f.componentRef.setInput('tab', 't');
+    f.componentRef.setInput('path', 'README.md');
+    f.componentRef.setInput('line', 3);
+    await settle(f);
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('shed-md-view')).toBeNull();
+    expect(el.querySelector('textarea')).toBeNull();
+    expect(el.querySelector('.line.hit')?.textContent).toContain('Hello **world**');
+  });
+
   it('shows other files as text, with no View', async () => {
     const f = await open(new FakeStore(), 'src/main.rs');
     const el = f.nativeElement as HTMLElement;

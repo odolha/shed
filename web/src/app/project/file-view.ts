@@ -87,7 +87,7 @@ const mdModes = new Map<string, MdMode>();
         <button class="icon-btn small" (click)="copyAll()" [shedTip]="'project.copyFile' | t">
           <shed-icon name="copy" [size]="15" />
         </button>
-        @if (canEdit() && !md()) {
+        @if (canEdit()) {
           <button class="btn small ghost" (click)="startEdit()">
             <shed-icon name="pencil" [size]="13" />{{ 'common.edit' | t }}
           </button>
@@ -284,6 +284,8 @@ export class FileView {
   protected readonly saving = signal(false);
   protected readonly draft = signal('');
   protected readonly mdMode = signal<MdMode>('view');
+  /** Opened at a line: the text shows, not yet edited. */
+  private atLine = false;
   private seq = 0;
 
   protected readonly parts = computed(() => splitPath(this.path()));
@@ -311,7 +313,10 @@ export class FileView {
       untracked(() => {
         this.file.set(null);
         this.editing.set(false);
-        this.mdMode.set(this.anchor() ? 'view' : (mdModes.get(modeKey(ws, tab, path)) ?? 'view'));
+        // A heading asked for shows in View; a line (a search hit), in the text.
+        const line = this.line();
+        this.atLine = !!line && !this.anchor();
+        this.mdMode.set(this.anchor() ? 'view' : this.atLine ? 'edit' : (mdModes.get(modeKey(ws, tab, path)) ?? 'view'));
         void this.load(ws, tab, path);
       });
     });
@@ -330,7 +335,7 @@ export class FileView {
       if (!n || !lines.length) return;
       setTimeout(() => {
         const el = this.body()?.nativeElement.querySelector(`[data-line="${n}"]`);
-        el?.scrollIntoView({ block: 'center' });
+        el?.scrollIntoView?.({ block: 'center' });
       });
     });
   }
@@ -391,7 +396,7 @@ export class FileView {
       if (seq !== this.seq) return;
       this.file.set(f);
       this.error.set(null);
-      if (this.md() && this.mdMode() === 'edit' && this.canEdit() && !this.editing()) this.startEdit();
+      if (this.md() && this.mdMode() === 'edit' && this.canEdit() && !this.editing() && !this.atLine) this.startEdit();
     } catch (e) {
       if (seq !== this.seq) return;
       this.error.set(errorText(e));
