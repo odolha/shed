@@ -671,6 +671,13 @@ async function dispatch(call: Call): Promise<Reply> {
       projectTabOf(call.content.tab);
       project.filesChanged(project.createEntry(call.content.path));
       return DONE;
+    case 'RenameEntry':
+    case 'CopyEntry':
+    case 'DeleteEntry':
+    case 'UploadFile':
+      // Only Shed's desktop app renames, copies, deletes and drops files in.
+      projectTabOf(call.content.tab);
+      throw new Fail('unsupported', 'not in the pretend nexus');
 
     // ---- git
     case 'GitStatus':

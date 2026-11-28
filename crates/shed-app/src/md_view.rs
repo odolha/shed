@@ -433,6 +433,17 @@ impl MarkdownView {
         cx.notify();
     }
 
+    /// The file was renamed or moved: its links and pictures are found
+    /// from where it is now.
+    pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if path != self.path {
+            self.path = path;
+            self.pictures.clear();
+            self.version = None;
+            cx.notify();
+        }
+    }
+
     /// A file changed on disk: a picture of the document's is read again.
     pub fn file_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
         if self.pictures.remove(path).is_some() {

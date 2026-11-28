@@ -347,6 +347,10 @@ code, a name and a TOTP code) and speak to `/api` with a WebSocket client.
 `crates/shed-link/tests/link.rs` runs an in-process keeper (real bash) and a
 link against a fake nexus on a real socket (`tests/common/mod.rs`), and
 `tests/nexus.rs` the whole way through the real nexus, pairing included.
+`tests/files.rs` renames, moves, copies, deletes and drops files in through
+the link (paths kept inside the project, links never followed, view-only
+refused); its trash is a folder of the test's (`Options::trash`), never the
+real one, as `project_view`'s tests set `ProjectView::trash`.
 `tests/desktop.rs` covers the desktop's tunnel: refused without
 `desktop_clients`, the keeper's own protocol through a fake nexus, and
 `connect_remote`'s tunnel through the real nexus (signing in, the workspace

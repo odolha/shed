@@ -30,3 +30,12 @@ pub fn read(path: &Path) -> Option<String> {
 pub fn remove(path: &Path) {
     let _ = std::fs::remove_file(recovery_file(path));
 }
+
+/// `from`'s unsaved edits, kept aside, are `to`'s now (the file was renamed
+/// or moved).
+pub fn moved(from: &Path, to: &Path) {
+    if let Some(text) = read(from) {
+        write(to, &text);
+        remove(from);
+    }
+}

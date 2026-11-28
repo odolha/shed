@@ -33,6 +33,8 @@ pub(crate) struct Ctx {
     pub logbook: PathBuf,
     pub pictures: PathBuf,
     pub uploads: PathBuf,
+    /// Where `Call::DeleteEntry` puts files: `None`, the system's trash.
+    pub trash: Option<PathBuf>,
     /// Each project's files, as walked last, for quick open and search.
     files: Mutex<HashMap<PathBuf, Walked>>,
 }
@@ -53,8 +55,9 @@ pub(crate) enum Ask {
 const FILES_KEPT: Duration = Duration::from_secs(30);
 
 impl Ctx {
-    pub fn new(keeper: KeeperConn, socket: PathBuf, tree: watch::Receiver<Arc<Shed>>, ask: mpsc::UnboundedSender<Ask>, logbook: PathBuf, pictures: PathBuf, uploads: PathBuf) -> Ctx {
-        Ctx { keeper, socket, tree, ask, logbook, pictures, uploads, files: Mutex::new(HashMap::new()) }
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(keeper: KeeperConn, socket: PathBuf, tree: watch::Receiver<Arc<Shed>>, ask: mpsc::UnboundedSender<Ask>, logbook: PathBuf, pictures: PathBuf, uploads: PathBuf, trash: Option<PathBuf>) -> Ctx {
+        Ctx { keeper, socket, tree, ask, logbook, pictures, uploads, trash, files: Mutex::new(HashMap::new()) }
     }
 
     pub fn tree(&self) -> Arc<Shed> {
@@ -362,9 +365,17 @@ pub(crate) async fn call(ctx: Arc<Ctx>, call: Call) -> Result<Reply, ApiError> {
         | Call::AiStart(_) => ai::call(&ctx, &tree, call).await,
 
         // ---- projects
-        Call::ListFolder(_) | Call::QuickOpen(_) | Call::ReadFile(_) | Call::WriteFile(_) | Call::CreateEntry(_) | Call::BrowseFolders(_) | Call::Browse(_) => {
-            project::call(&ctx, &tree, call).await
-        }
+        Call::ListFolder(_)
+        | Call::QuickOpen(_)
+        | Call::ReadFile(_)
+        | Call::WriteFile(_)
+        | Call::CreateEntry(_)
+        | Call::RenameEntry(_)
+        | Call::CopyEntry(_)
+        | Call::DeleteEntry(_)
+        | Call::UploadFile(_)
+        | Call::BrowseFolders(_)
+        | Call::Browse(_) => project::call(&ctx, &tree, call).await,
 
         // ---- Git
         Call::GitStatus(_)

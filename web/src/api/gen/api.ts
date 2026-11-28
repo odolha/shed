@@ -754,6 +754,16 @@ export interface Ended {
 	error?: ApiError | null;
 }
 
+/**
+ * A file or folder and where it goes (`Call::RenameEntry`, `CopyEntry`),
+ * relative to the tab's root.
+ */
+export interface EntryMove {
+	tab: string;
+	from: string;
+	to: string;
+}
+
 export type Event =
 	| { type: "AiTranscript", content: AiTranscript }
 	| { type: "AiInfo", content: AiInfo }
@@ -1521,7 +1531,29 @@ export type Call =
 	 * Who last changed each line of a file (relative to the repository).
 	 * → `Blame`
 	 */
-	| { type: "GitBlame", content: GitFilePath };
+	| { type: "GitBlame", content: GitFilePath }
+	/**
+	 * Renames or moves a file or folder of the project (`from` and `to`
+	 * relative to its root; `to`'s folder must be there). Refused when
+	 * something is at `to` already, or for a folder into itself. → `Done`
+	 */
+	| { type: "RenameEntry", content: EntryMove }
+	/**
+	 * Copies a file, or a folder with everything in it (links copied as
+	 * links), as `RenameEntry` moves it. → `Done`
+	 */
+	| { type: "CopyEntry", content: EntryMove }
+	/**
+	 * Moves a file or folder of the project to the workspace's trash (the
+	 * system's: restored from there). Not the project's folder itself. → `Done`
+	 */
+	| { type: "DeleteEntry", content: ProjectPath }
+	/**
+	 * Makes a file from bytes (Base64, at most `MAX_UPLOAD` bytes) in the
+	 * project, as for a file dropped in from elsewhere. Refused when
+	 * something is there already; `path`'s folder must be there. → `Done`
+	 */
+	| { type: "UploadFile", content: UploadFile };
 
 /** A call on a workspace. Answered by one `Response` with the same id. */
 export interface Request {
@@ -1869,6 +1901,15 @@ export interface TunnelOpen {
 
 export interface Unsubscribe {
 	id: number;
+}
+
+/** A new file's bytes (`Call::UploadFile`). */
+export interface UploadFile {
+	tab: string;
+	/** Relative to the tab's root. */
+	path: string;
+	/** Base64. */
+	data: string;
 }
 
 /** A workspace as the nexus knows it. */

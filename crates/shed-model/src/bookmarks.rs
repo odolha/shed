@@ -129,6 +129,40 @@ impl Bookmark {
         }
     }
 
+    /// Follows a file or folder renamed or moved from `from` to `to`: a
+    /// bookmark of it, or of something in it, points to the new place, and
+    /// its label follows while it is the one it was given. Whether it changed.
+    pub fn follow_move(&mut self, from: &Path, to: &Path) -> bool {
+        let moved = |p: &Path| -> Option<PathBuf> {
+            let rest = p.strip_prefix(from).ok()?;
+            Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
+        };
+        match &mut self.kind {
+            BookmarkKind::File { path, line } => {
+                let Some(new) = moved(path) else { return false };
+                let line = *line;
+                let auto = |p: &Path| match line {
+                    Some(l) => format!("{}:{l}", name_of(p)),
+                    None => name_of(p),
+                };
+                if self.label == auto(path) {
+                    self.label = auto(&new);
+                }
+                *path = new;
+                true
+            }
+            BookmarkKind::Folder { path } => {
+                let Some(new) = moved(path) else { return false };
+                if self.label == name_of(path) {
+                    self.label = name_of(&new);
+                }
+                *path = new;
+                true
+            }
+            BookmarkKind::AiMessage { .. } => false,
+        }
+    }
+
     /// The same place as `other` (the same file and line, folder, or
     /// message), whatever their labels.
     pub fn same_place(&self, other: &Bookmark) -> bool {
@@ -210,6 +244,22 @@ pub fn grouped(bookmarks: &[Bookmark]) -> Vec<(Group, Vec<&Bookmark>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bookmarks_follow_a_move() {
+        let mut file = Bookmark::file(PathBuf::from("/p/src/a.rs"), Some(3));
+        let mut inside = Bookmark::folder(PathBuf::from("/p/src/ui"));
+        let mut named = Bookmark::file(PathBuf::from("/p/src/b.rs"), None);
+        named.label = "the b".into();
+        let mut other = Bookmark::file(PathBuf::from("/p/srcx/a.rs"), None);
+        assert!(file.follow_move(Path::new("/p/src/a.rs"), Path::new("/p/src/c.rs")));
+        assert_eq!((file.label.as_str(), &file.kind), ("c.rs:3", &BookmarkKind::File { path: PathBuf::from("/p/src/c.rs"), line: Some(3) }));
+        assert!(inside.follow_move(Path::new("/p/src"), Path::new("/p/lib")));
+        assert_eq!((inside.label.as_str(), &inside.kind), ("ui", &BookmarkKind::Folder { path: PathBuf::from("/p/lib/ui") }));
+        assert!(named.follow_move(Path::new("/p/src"), Path::new("/p/lib")));
+        assert_eq!(named.label, "the b", "a label of one's own stays");
+        assert!(!other.follow_move(Path::new("/p/src"), Path::new("/p/lib")));
+    }
 
     #[test]
     fn labels_and_details() {

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ModifiersChangedEvent, MouseButton,
+    ClipboardItem, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, PromptLevel, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
     Window, div, prelude::*, px, svg, uniform_list,
 };
@@ -27,6 +27,9 @@ use git::{DiffSource, GitState};
 mod remote;
 #[path = "project_search.rs"]
 mod find;
+#[path = "project_files.rs"]
+mod entries;
+use entries::{Clip, DraggedEntry};
 use find::{Popup, ResultsPanel, Scope, ShiftTaps};
 use remote::Remote;
 use shed_client::nexus_api::RemoteWorkspace;
@@ -89,7 +92,7 @@ enum Content {
 }
 
 /// How a file open in the editor stands against the disk.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Disk {
     Same,
     /// Changed on disk while it had unsaved edits here.
@@ -114,12 +117,20 @@ struct OpenFile {
     disk: Disk,
     /// Unsaved edits were brought back from a recovery file.
     restored: bool,
+    /// The text as last read from or written to the disk (a hash): a
+    /// change reported where the text is still this one is no change (the
+    /// file renamed or moved, touched).
+    disk_hash: Option<u64>,
     highlight: Option<Task<()>>,
     recovery: Option<Task<()>>,
     _sub: Option<Subscription>,
 }
 
 impl OpenFile {
+    fn new(path: PathBuf, content: Content, lang: Option<&'static Lang>) -> OpenFile {
+        OpenFile { path, content, md: None, lang, disk: Disk::Same, restored: false, disk_hash: None, highlight: None, recovery: None, _sub: None }
+    }
+
     fn view(&self) -> Option<&Entity<TextView>> {
         match &self.content {
             Content::Text(v) => Some(v),
@@ -197,6 +208,14 @@ pub struct ProjectView {
     new_link: Option<(Entity<LineEditor>, Subscription)>,
     /// The field naming a new file (or folder, `true`) in a folder, while open.
     new_entry: Option<(PathBuf, bool, Entity<LineEditor>, Subscription)>,
+    /// The field renaming a file or folder, in its row, while open.
+    renaming: Option<(PathBuf, Entity<LineEditor>, Subscription)>,
+    /// A file or folder cut or copied in the tree, to paste.
+    clip: Option<Clip>,
+    /// The collapsed folder a drag is over, and the wait to open it.
+    drag_hover: Option<(PathBuf, Task<()>)>,
+    /// Where deleted files go (tests: a folder of their own).
+    trash: shed_project::ops::Trash,
     /// The status bar shows who last changed the cursor's line.
     blame_on: bool,
     /// Blame for a file, while it matches the file shown.
@@ -258,6 +277,10 @@ impl ProjectView {
             git: None,
             new_link: None,
             new_entry: None,
+            renaming: None,
+            clip: None,
+            drag_hover: None,
+            trash: shed_project::ops::Trash::System,
             bars: Bars::default(),
             blame_on: false,
             blame: None,
@@ -265,6 +288,8 @@ impl ProjectView {
             merge_sides: None,
             remote: remote.map(|ws| Remote::new(ws, crate::workspace_api::tab(tab))),
         };
+        // The project's folder is the tree's first row, open.
+        view.expanded.insert(view.root.clone());
         view.rebuild();
         view.start_walk(cx);
         let settings = view.settings.clone();
@@ -365,6 +390,7 @@ impl ProjectView {
                 r.forget_folders();
             }
             self.expanded.clear();
+            self.expanded.insert(self.root.clone());
             self.selected = None;
             self.open.clear();
             self.active = None;
@@ -528,20 +554,32 @@ impl ProjectView {
             let v = view.read(cx);
             (v.buffer.is_dirty(), v.buffer.text() == text)
         };
+        let hash = text_hash(&text);
         if same {
             self.open[i].disk = Disk::Same;
+            self.open[i].disk_hash = Some(hash);
             view.update(cx, |v, _| v.buffer.mark_saved());
         } else if dirty {
-            self.open[i].disk = Disk::Changed;
+            // Still the text it had: nothing changed there (it was moved).
+            if self.open[i].disk_hash != Some(hash) {
+                self.open[i].disk = Disk::Changed;
+            }
         } else {
             self.open[i].disk = Disk::Same;
+            self.open[i].disk_hash = Some(hash);
             view.update(cx, |v, cx| v.reload(&text, cx));
         }
     }
 
+    /// The tree's rows: the project's folder first, then (while it is
+    /// open) what is in it.
     fn rebuild(&mut self) {
-        let mut rows = Vec::new();
-        self.add_children(&self.root.clone(), 0, &mut rows);
+        let root = self.root.clone();
+        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
+        let mut rows = vec![Row { path: root.clone(), name: name.into(), depth: 0, dir: true, hidden: false }];
+        if self.expanded.contains(&root) {
+            self.add_children(&root, 1, &mut rows);
+        }
         self.rows = rows;
     }
 
@@ -603,9 +641,7 @@ impl ProjectView {
     /// and selected (a bookmark's).
     pub fn reveal_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.panel = Panel::Files;
-        if path != self.root {
-            self.expanded.insert(path.clone());
-        }
+        self.expanded.insert(path.clone());
         self.reveal(&path, cx);
     }
 
@@ -617,7 +653,7 @@ impl ProjectView {
     /// Opens the folders down to `path` and selects it in the tree.
     fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
         for dir in path.ancestors().skip(1) {
-            if dir == self.root || !dir.starts_with(&self.root) {
+            if !dir.starts_with(&self.root) {
                 break;
             }
             self.expanded.insert(dir.to_path_buf());
@@ -633,6 +669,9 @@ impl ProjectView {
     fn click_row(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(index) else { return };
         let (path, dir) = (row.path.clone(), row.dir);
+        if self.renaming.as_ref().is_some_and(|(p, ..)| *p == path) {
+            return;
+        }
         self.selected = Some(path.clone());
         if dir {
             self.toggle(&path, cx);
@@ -642,7 +681,39 @@ impl ProjectView {
         cx.notify();
     }
 
-    fn tree_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn tree_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        // The selected entry's commands (not the project's folder's, but Paste).
+        let sec = m.secondary() && !m.shift && !m.alt;
+        let entry = self.selected_entry();
+        match key {
+            "c" | "x" if sec && entry.is_some() => self.clip_selected(key == "x", cx),
+            "v" if sec && self.clip.is_some() => self.paste(self.new_entry_folder(), cx),
+            "f2" if !m.modified() => match entry {
+                Some(path) => self.start_rename(path, window, cx),
+                None => return,
+            },
+            // (On macOS the Finder's Cmd+Backspace too.)
+            "delete" if !m.modified() => match entry {
+                Some(path) => self.ask_delete(path, window, cx),
+                None => return,
+            },
+            "backspace" if cfg!(target_os = "macos") && m.platform && !m.shift && !m.alt && !m.control => match entry {
+                Some(path) => self.ask_delete(path, window, cx),
+                None => return,
+            },
+            "escape" if !m.modified() && self.clip.is_some() => {
+                self.clip = None;
+                cx.notify();
+            }
+            _ => return self.tree_move_key(event, cx),
+        }
+        cx.stop_propagation();
+    }
+
+    /// The tree's arrows, Home, End and Enter.
+    fn tree_move_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &event.keystroke.modifiers;
         if m.control || m.alt || m.platform || m.function {
             return;
@@ -790,7 +861,7 @@ impl ProjectView {
             return self.remote_load(path, cx);
         }
         let lang = shed_project::detect(&path);
-        let mut file = OpenFile { path: path.clone(), content: Content::Binary, md: None, lang, disk: Disk::Same, restored: false, highlight: None, recovery: None, _sub: None };
+        let mut file = OpenFile::new(path.clone(), Content::Binary, lang);
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if crate::picture::is_picture(&path) {
             file.content = Content::Picture(crate::picture::read(&path), crate::picture::Zoom::Fit);
@@ -813,6 +884,7 @@ impl ProjectView {
     /// brought back, following its changes and keys.
     fn edit_text(&mut self, file: &mut OpenFile, text: &str, cx: &mut Context<Self>) {
         let lang = file.lang;
+        file.disk_hash = Some(text_hash(text));
         let options = TextOptions { line_numbers: true, wrap: self.settings.config.editor.wrap, comment: lang.and_then(|l| l.comment), bookmark: true, ..Default::default() };
         let settings = self.settings.clone();
         let view = cx.new(|cx| TextView::new(text, options, &settings, cx));
@@ -969,6 +1041,7 @@ impl ProjectView {
                     cx.notify();
                 });
                 file.disk = Disk::Same;
+                file.disk_hash = Some(text_hash(&text));
                 file.restored = false;
                 shed_project::recovery::remove(&file.path);
                 self.notice = None;
@@ -1124,6 +1197,7 @@ impl ProjectView {
         let Some(file) = self.open.get_mut(i) else { return };
         let Some(view) = file.view().cloned() else { return };
         if let Ok(text) = std::fs::read_to_string(&file.path) {
+            file.disk_hash = Some(text_hash(&text));
             view.update(cx, |v, cx| v.reload(&text, cx));
         }
         file.disk = Disk::Same;
@@ -1309,10 +1383,14 @@ impl ProjectView {
         }
     }
 
+    /// A row's menu: a file's or folder's, or (with less) the project's
+    /// folder's at the top.
     fn row_menu(&self, path: &Path, dir: bool) -> Vec<MenuEntry<Self>> {
+        let root = path == self.root;
         let folder = if dir { path.to_path_buf() } else { path.parent().unwrap_or(&self.root).to_path_buf() };
         let relative = path.strip_prefix(&self.root).unwrap_or(path).display().to_string();
         let (full, file, rel) = (path.display().to_string(), path.to_path_buf(), relative.clone());
+        let sec = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
         let mut entries = Vec::new();
         if !dir {
             let open = path.to_path_buf();
@@ -1329,16 +1407,45 @@ impl ProjectView {
             .tip("Keep it in the bench's bookmarks (the bookmark button on the tab bar)"),
         );
         if let Some(git) = &self.git
+            && !root
             && let Ok(rel) = path.strip_prefix(&git.session.repo.root)
         {
             let (a, b) = (rel.display().to_string(), rel.display().to_string());
             entries.push(menu::item("Show Changes", move |this: &mut Self, _, cx| this.open_diff(a.clone(), DiffSource::Unstaged, cx)).icon("branch"));
             entries.push(menu::item("History", move |this: &mut Self, _, cx| this.open_history(Some(b.clone()), cx)).icon("history"));
         }
-        let (in_file, in_dir) = (folder.clone(), folder.clone());
+        let (in_file, in_dir, into) = (folder.clone(), folder.clone(), folder.clone());
         entries.extend([
+            MenuEntry::Separator,
             menu::item("New File…", move |this: &mut Self, window, cx| this.start_new_entry(in_file.clone(), false, window, cx)).icon("plus"),
             menu::item("New Folder…", move |this: &mut Self, window, cx| this.start_new_entry(in_dir.clone(), true, window, cx)).icon("folder"),
+            MenuEntry::Separator,
+        ]);
+        if !root {
+            let (cut, copy, twin, renamed) = (path.to_path_buf(), path.to_path_buf(), path.to_path_buf(), path.to_path_buf());
+            entries.extend([
+                menu::item("Cut", move |this: &mut Self, _, cx| {
+                    this.selected = Some(cut.clone());
+                    this.clip_selected(true, cx);
+                })
+                .icon("cut")
+                .tip(format!("Paste moves it ({sec}+X)")),
+                menu::item("Copy", move |this: &mut Self, _, cx| {
+                    this.selected = Some(copy.clone());
+                    this.clip_selected(false, cx);
+                })
+                .icon("copy")
+                .tip(format!("Paste makes a copy ({sec}+C)")),
+            ]);
+            entries.extend(self.paste_item(into, sec));
+            entries.extend([
+                menu::item("Duplicate", move |this: &mut Self, _, cx| this.duplicate(twin.clone(), cx)).icon("copy").tip("A copy next to it: “name copy”"),
+                menu::item("Rename…", move |this: &mut Self, window, cx| this.start_rename(renamed.clone(), window, cx)).icon("pencil").tip("Rename it here (F2)"),
+            ]);
+        } else {
+            entries.extend(self.paste_item(into, sec));
+        }
+        entries.extend([
             MenuEntry::Separator,
             menu::item("Send to AI", move |this: &mut Self, _, cx| this.send_to_ai(Some(to_ai.clone()), cx)).icon("ai"),
             menu::item("Open Terminal Here", move |this: &mut Self, _, _| this.open_terminal(&folder)).icon("terminal"),
@@ -1347,9 +1454,12 @@ impl ProjectView {
         if self.remote.is_none() {
             entries.push(menu::item("Show in File Manager", move |_, _, cx| cx.reveal_path(&file)).icon("folder"));
         }
+        entries.extend([MenuEntry::Separator, menu::item("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone())))]);
+        if root {
+            return entries;
+        }
+        let gone = path.to_path_buf();
         entries.extend([
-            MenuEntry::Separator,
-            menu::item("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone()))),
             menu::item("Copy Relative Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(relative.clone()))),
             MenuEntry::Separator,
             menu::item("Exclude from Project", move |this: &mut Self, _, cx| {
@@ -1360,8 +1470,19 @@ impl ProjectView {
                 }
                 this.set_exclude(exclude, cx);
             }),
+            menu::danger("Delete…", move |this: &mut Self, window, cx| this.ask_delete(gone.clone(), window, cx))
+                .icon("trash")
+                .tip(if self.remote.is_some() { "To the workspace's trash, after asking (Delete)" } else { "To the trash, after asking (Delete)" }),
         ]);
         entries
+    }
+
+    /// Paste, when something was cut or copied: into `into`.
+    fn paste_item(&self, into: PathBuf, sec: &str) -> Option<MenuEntry<Self>> {
+        let clip = self.clip.as_ref()?;
+        let name = clip.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let what = if clip.cut { "moves" } else { "copies" };
+        Some(menu::item("Paste", move |this: &mut Self, _, cx| this.paste(into.clone(), cx)).icon("paste").tip(format!("{what} “{name}” here ({sec}+V)")))
     }
 
     /// The folder a new file goes in by default: the selected one, or the
@@ -1488,13 +1609,24 @@ impl ProjectView {
         let selected = self.selected_index();
         let active = self.active.and_then(|i| self.open.get(i)).map(|f| f.path.clone());
         let recent: Vec<&PathBuf> = self.recent.iter().filter(|(_, at)| at.elapsed() < RECENT).map(|(p, _)| p).collect();
+        let cut = self.clip.as_ref().filter(|c| c.cut).map(|c| c.path.clone());
+        let drop_bg = hsla_alpha(accent, 0.3);
         range
             .filter_map(|i| {
                 let row = self.rows.get(i)?;
                 let (path, dir) = (row.path.clone(), row.dir);
+                let is_root = row.path == self.root;
                 let open = dir && self.expanded.contains(&row.path);
                 let changed = recent.iter().any(|p| if dir { p.starts_with(&row.path) } else { **p == row.path });
-                let color = if row.hidden { ui.text_dim } else { ui.text };
+                let dim = row.hidden || cut.as_ref().is_some_and(|c| row.path.starts_with(c));
+                let color = if dim { ui.text_dim } else { ui.text };
+                let renaming = self.renaming.as_ref().filter(|(p, ..)| *p == row.path).map(|(_, e, _)| e.clone());
+                // Where a drop on the row goes: into a folder, else the file's folder.
+                let into = if dir { path.clone() } else { path.parent().unwrap_or(&self.root).to_path_buf() };
+                // A collapsed folder opens while a drag rests on it.
+                let opens = (dir && !open).then(|| path.clone());
+                let (into_drop, into_paths, into_style, opens_too) = (into.clone(), into.clone(), into.clone(), opens.clone());
+                let menu_path = path.clone();
                 let mut el = div()
                     .id(i)
                     .h(px(ROW_HEIGHT * self.z()))
@@ -1510,10 +1642,25 @@ impl ProjectView {
                         this.click_row(i, cx);
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                        this.selected = Some(path.clone());
-                        let entries = this.row_menu(&path, dir);
+                        this.selected = Some(menu_path.clone());
+                        let entries = this.row_menu(&menu_path, dir);
                         this.open_menu(e.position, entries, cx);
+                    }))
+                    .on_drop(cx.listener(move |this, d: &DraggedEntry, window, cx| this.drop_entry(d.path.clone(), into_drop.clone(), entries::copying(window), cx)))
+                    .on_drop(cx.listener(move |this, p: &ExternalPaths, _, cx| this.drop_paths(p.paths().to_vec(), into_paths.clone(), cx)))
+                    .on_drag_move::<DraggedEntry>(cx.listener(move |this, e: &DragMoveEvent<DraggedEntry>, _, cx| {
+                        if e.bounds.contains(&e.event.position) {
+                            this.drag_over_row(opens.clone(), cx);
+                        }
+                    }))
+                    .on_drag_move::<ExternalPaths>(cx.listener(move |this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                        if e.bounds.contains(&e.event.position) {
+                            this.drag_over_row(opens_too.clone(), cx);
+                        }
                     }));
+                if !is_root && renaming.is_none() {
+                    el = el.on_drag(DraggedEntry { path: path.clone(), name: row.name.clone(), dir }, |d, _, _, cx| cx.new(|_| d.clone()));
+                }
                 el = if selected == Some(i) {
                     el.bg(hsla_alpha(accent, 0.25))
                 } else if active.as_ref() == Some(&row.path) {
@@ -1521,13 +1668,21 @@ impl ProjectView {
                 } else {
                     el.hover(|s| s.bg(hsla(ui.tab_hover)))
                 };
+                // The row a drop would go to, while it would do something.
+                el = el
+                    .drag_over::<DraggedEntry>(move |s, d, window, _| if entries::takes(&d.path, &into_style, entries::copying(window)) { s.bg(drop_bg) } else { s })
+                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg));
                 let chevron = if !dir { "" } else if open { "▾" } else { "▸" };
                 let glyph = if dir { "folder" } else { "file" };
                 let glyph_color = if dir { ui.ink(accent) } else { ui.text_dim };
+                let name = match renaming {
+                    Some(editor) => div().flex_1().min_w_0().text_size(px(12.0 * self.z())).child(editor).into_any_element(),
+                    None => div().flex_1().min_w_0().truncate().child(row.name.clone()).into_any_element(),
+                };
                 Some(
                     el.child(div().w(px(10.0)).flex_none().text_color(hsla(ui.text_dim)).child(chevron))
                         .child(svg().path(icon(glyph)).size(px(14.0)).flex_none().text_color(hsla(glyph_color)))
-                        .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
+                        .child(name)
                         .when(changed, |el| el.child(div().flex_none().size(px(6.0)).rounded_full().bg(hsla(ui.ink(accent)))))
                         .into_any_element(),
                 )
@@ -2013,6 +2168,14 @@ pub fn syntax_color(style: Style, p: &shed_emu::Palette) -> Rgb {
     }
 }
 
+/// A hash of a file's text, to tell whether it is still what it was.
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
 /// A folder's entries as tree rows at `depth`.
 fn read_folder(dir: &Path, depth: usize) -> Vec<Row> {
     shed_project::read_folder(dir)
@@ -2028,7 +2191,7 @@ impl MenuHost for ProjectView {
 
     fn menu_closed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         // A choice may have opened a field of its own, which keeps the keyboard.
-        let field_open = self.new_link.is_some() || self.new_entry.is_some() || self.popup_shown() || self.git.as_ref().is_some_and(|g| g.has_field());
+        let field_open = self.new_link.is_some() || self.new_entry.is_some() || self.renaming.is_some() || self.popup_shown() || self.git.as_ref().is_some_and(|g| g.has_field());
         if !field_open {
             self.focus_editor = true;
         }
@@ -2113,7 +2276,22 @@ impl Render for ProjectView {
                                     .flex()
                                     .flex_col()
                                     .children(self.render_new_entry(&ui))
-                                    .child(div().flex_1().min_h_0().track_focus(&self.tree_focus).on_key_down(cx.listener(Self::tree_key)).child(tree)),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .track_focus(&self.tree_focus)
+                                            .on_key_down(cx.listener(Self::tree_key))
+                                            // F2 (bound to renaming the tab) renames the selected entry here.
+                                            .on_action(cx.listener(|this, _: &crate::actions::RenameTab, window, cx| match this.selected_entry() {
+                                                Some(path) => this.start_rename(path, window, cx),
+                                                None => cx.propagate(),
+                                            }))
+                                            // Below the rows: into the project's folder.
+                                            .on_drop(cx.listener(|this, d: &DraggedEntry, window, cx| this.drop_entry(d.path.clone(), this.root.clone(), entries::copying(window), cx)))
+                                            .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| this.drop_paths(p.paths().to_vec(), this.root.clone(), cx)))
+                                            .child(tree),
+                                    ),
                             }),
                     )
                     .child(
@@ -2206,6 +2384,261 @@ mod tests {
             assert_eq!(labels(v, 0), ["Close", "Close All", "Copy Path"], "one file: no others");
             v.close_files(|_| true, window, cx);
             assert!(v.open.is_empty() && v.active.is_none());
+        });
+    }
+
+    /// A project of a few files and folders, its view in a window; deleted
+    /// files go to a folder of the test's own, never the real trash.
+    fn files_project(cx: &mut gpui::TestAppContext) -> (tempfile::TempDir, PathBuf, Entity<ProjectView>, &mut gpui::VisualTestContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        std::fs::create_dir_all(root.join("src/inner")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn lib() {}\n").unwrap();
+        std::fs::write(root.join("src/inner/deep.rs"), "// deep\n").unwrap();
+        std::fs::write(root.join("docs/a.txt"), "a\n").unwrap();
+        std::fs::write(root.join("docs/b.txt"), "b\n").unwrap();
+        std::fs::write(root.join("a.txt"), "top\n").unwrap();
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let project = Project { root: root.clone(), ..Default::default() };
+        let trash = dir.path().join("trash");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut v = ProjectView::new(BenchId::new(), TabId::new(), &project, Rgb::hex(0xFF8A57), KeeperConn::detached(), Settings::default(), None, cx);
+            v.trash = shed_project::ops::Trash::Folder(trash);
+            v
+        });
+        cx.run_until_parked();
+        (dir, root, view, cx)
+    }
+
+    fn row_names(v: &ProjectView) -> Vec<String> {
+        v.rows.iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.name)).collect()
+    }
+
+    fn menu_labels(entries: &[MenuEntry<ProjectView>]) -> Vec<String> {
+        entries.iter().filter_map(|e| if let MenuEntry::Item { label, .. } = e { Some(label.to_string()) } else { None }).collect()
+    }
+
+    /// The tree starts at the project's folder: its menu makes new files
+    /// there, and the keys reach it.
+    #[gpui::test]
+    fn the_tree_starts_at_the_projects_folder(cx: &mut gpui::TestAppContext) {
+        let (_dir, root, view, cx) = files_project(cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(row_names(v), ["app", "  docs", "  src", "  a.txt"]);
+            let labels = menu_labels(&v.row_menu(&root, true));
+            for wanted in ["New File…", "New Folder…", "Open Terminal Here", "Show in File Manager", "Copy Path"] {
+                assert!(labels.iter().any(|l| l == wanted), "{wanted} in {labels:?}");
+            }
+            for not in ["Rename…", "Delete…", "Exclude from Project", "Cut", "Copy", "Duplicate", "Paste", "Copy Relative Path"] {
+                assert!(!labels.iter().any(|l| l == not), "no {not} in {labels:?}");
+            }
+            let labels = menu_labels(&v.row_menu(&root.join("a.txt"), false));
+            for wanted in ["Cut", "Copy", "Duplicate", "Rename…", "Delete…", "Copy Path", "Copy Relative Path"] {
+                assert!(labels.iter().any(|l| l == wanted), "{wanted} in {labels:?}");
+            }
+            assert!(!labels.iter().any(|l| l == "Paste"), "nothing to paste yet");
+        });
+        // Home goes to it; Left from a top-level entry too.
+        view.update_in(cx, |v, window, cx| window.focus(&v.tree_focus, cx));
+        cx.simulate_keystrokes("end");
+        assert_eq!(view.read_with(cx, |v, _| v.selected.clone()), Some(root.join("a.txt")));
+        cx.simulate_keystrokes("left");
+        assert_eq!(view.read_with(cx, |v, _| v.selected.clone()), Some(root.clone()));
+        cx.simulate_keystrokes("down home");
+        assert_eq!(view.read_with(cx, |v, _| v.selected.clone()), Some(root.clone()));
+        // New File… from its menu: in the project's folder.
+        view.update_in(cx, |v, window, cx| v.start_new_entry(v.new_entry_folder(), false, window, cx));
+        cx.simulate_input("notes.md");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(root.join("notes.md").is_file());
+        // F2 and Delete leave the project's folder alone.
+        view.update_in(cx, |v, window, cx| {
+            v.selected = Some(root.clone());
+            window.focus(&v.tree_focus, cx);
+        });
+        cx.simulate_keystrokes("f2 delete");
+        assert!(view.read_with(cx, |v, _| v.renaming.is_none()) && cx.pending_prompt().is_none());
+        // Enter collapses it, and opens it again.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.read_with(cx, |v, _| row_names(v)), ["app"]);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.read_with(cx, |v, _| v.rows.len()), 5);
+    }
+
+    /// F2 renames in the row, the name before its extension selected; an
+    /// open file follows with its unsaved edits; a name taken or with a
+    /// slash is refused.
+    #[gpui::test]
+    fn renaming_in_the_tree(cx: &mut gpui::TestAppContext) {
+        let (_dir, root, view, cx) = files_project(cx);
+        view.update(cx, |v, cx| {
+            v.toggle(&root.join("src"), cx);
+            v.open_path(root.join("src/main.rs"), None, cx);
+            v.open[0].view().unwrap().update(cx, |e, _| e.buffer.insert("// mine\n"));
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.selected = Some(root.join("src/main.rs"));
+            window.focus(&v.tree_focus, cx);
+        });
+        cx.simulate_keystrokes("f2");
+        assert!(view.read_with(cx, |v, _| v.renaming.as_ref().is_some_and(|(p, ..)| *p == root.join("src/main.rs"))));
+        // Typing replaces "main", keeping ".rs".
+        cx.simulate_input("app");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(root.join("src/app.rs").is_file() && !root.join("src/main.rs").exists());
+        view.read_with(cx, |v, cx| {
+            assert!(v.renaming.is_none());
+            assert_eq!(v.selected, Some(root.join("src/app.rs")));
+            assert!(v.expanded.contains(&root.join("src")));
+            let file = &v.open[0];
+            assert_eq!(file.path, root.join("src/app.rs"));
+            let b = &file.view().unwrap().read(cx).buffer;
+            assert!(b.is_dirty());
+            assert_eq!(b.text(), "// mine\nfn main() {}\n");
+            assert!(v.files.contains(&PathBuf::from("src/app.rs")) && !v.files.contains(&PathBuf::from("src/main.rs")));
+        });
+        // The move reported by the disk is no change to the edited file.
+        view.update(cx, |v, cx| v.on_disk_change(vec![root.join("src/app.rs")], cx));
+        assert!(view.read_with(cx, |v, _| v.open[0].disk == Disk::Same));
+        // Taken, or with a slash: refused, nothing changes.
+        view.update(cx, |v, cx| {
+            v.rename(&root.join("src/lib.rs"), "app.rs", cx);
+            assert!(v.notice.as_deref().is_some_and(|n| n.contains("there already")), "{:?}", v.notice);
+            v.rename(&root.join("src/lib.rs"), "x/y.rs", cx);
+            assert!(v.notice.as_deref().is_some_and(|n| n.contains("slashes")), "{:?}", v.notice);
+        });
+        assert_eq!(std::fs::read_to_string(root.join("src/lib.rs")).unwrap(), "pub fn lib() {}\n");
+        assert_eq!(std::fs::read_to_string(root.join("src/app.rs")).unwrap(), "fn main() {}\n");
+        // A folder renamed: what was open in it stays open.
+        view.update(cx, |v, cx| {
+            v.toggle(&root.join("src/inner"), cx);
+            v.rename(&root.join("src"), "code", cx);
+            assert!(v.expanded.contains(&root.join("code/inner")), "{:?}", v.expanded);
+            assert_eq!(v.open[0].path, root.join("code/app.rs"));
+        });
+        assert!(root.join("code/inner/deep.rs").is_file());
+    }
+
+    /// Delete asks, then moves to the trash: open files of it close, those
+    /// with unsaved edits stay, marked deleted.
+    #[gpui::test]
+    fn deleting_moves_to_the_trash(cx: &mut gpui::TestAppContext) {
+        let (dir, root, view, cx) = files_project(cx);
+        view.update(cx, |v, cx| {
+            v.open_path(root.join("docs/a.txt"), None, cx);
+            v.open_path(root.join("docs/b.txt"), None, cx);
+            v.open[1].view().unwrap().update(cx, |e, _| e.buffer.insert("edit "));
+        });
+        view.update_in(cx, |v, window, cx| v.ask_delete(root.join("docs"), window, cx));
+        let (message, _) = cx.pending_prompt().expect("asks first");
+        assert_eq!(message, "Move the folder “docs” and everything in it to the trash?");
+        cx.simulate_prompt_answer("Move to Trash");
+        cx.run_until_parked();
+        assert!(!root.join("docs").exists());
+        let trashed: Vec<PathBuf> = std::fs::read_dir(dir.path().join("trash")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(trashed.len(), 1);
+        assert!(trashed[0].join("b.txt").is_file(), "kept in the trash");
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.open.len(), 1);
+            assert_eq!((v.open[0].path.clone(), v.open[0].disk), (root.join("docs/b.txt"), Disk::Deleted));
+            assert_eq!(row_names(v), ["app", "  src", "  a.txt"]);
+        });
+        // The Delete key, Cancel: nothing.
+        view.update_in(cx, |v, window, cx| {
+            v.selected = Some(root.join("a.txt"));
+            window.focus(&v.tree_focus, cx);
+        });
+        cx.simulate_keystrokes("delete");
+        assert_eq!(cx.pending_prompt().map(|p| p.0).as_deref(), Some("Move “a.txt” to the trash?"));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(root.join("a.txt").is_file());
+    }
+
+    /// Duplicate, Cut, Copy and Paste: copies named as copies, never into
+    /// itself.
+    #[gpui::test]
+    fn duplicating_cutting_copying_and_pasting(cx: &mut gpui::TestAppContext) {
+        let (_dir, root, view, cx) = files_project(cx);
+        view.update(cx, |v, cx| {
+            v.duplicate(root.join("a.txt"), cx);
+            v.duplicate(root.join("a.txt"), cx);
+            v.duplicate(root.join("src"), cx);
+        });
+        assert_eq!(std::fs::read_to_string(root.join("a copy.txt")).unwrap(), "top\n");
+        assert!(root.join("a copy 2.txt").is_file());
+        assert!(root.join("src copy/inner/deep.rs").is_file());
+        // Ctrl+C on a file, Ctrl+V on a folder: in it; again: a copy's name.
+        view.update_in(cx, |v, window, cx| {
+            v.selected = Some(root.join("a.txt"));
+            window.focus(&v.tree_focus, cx);
+        });
+        cx.simulate_keystrokes("secondary-c");
+        view.update(cx, |v, _| v.selected = Some(root.join("docs")));
+        cx.simulate_keystrokes("secondary-v");
+        view.update(cx, |v, _| v.selected = Some(root.join("docs/a.txt")));
+        cx.simulate_keystrokes("secondary-v");
+        assert!(root.join("docs/a.txt").is_file() && root.join("docs/a copy.txt").is_file());
+        assert!(root.join("a.txt").is_file(), "copied, not moved");
+        // A folder pasted into itself: refused.
+        view.update(cx, |v, _| v.selected = Some(root.join("src")));
+        cx.simulate_keystrokes("secondary-c");
+        view.update(cx, |v, _| v.selected = Some(root.join("src/inner")));
+        cx.simulate_keystrokes("secondary-v");
+        assert!(!root.join("src/inner/src").exists());
+        assert!(view.read_with(cx, |v, _| v.notice.as_deref().is_some_and(|n| n.contains("into itself"))));
+        // Ctrl+X moves on paste, and is pasted once.
+        view.update(cx, |v, _| v.selected = Some(root.join("src/lib.rs")));
+        cx.simulate_keystrokes("secondary-x");
+        assert!(view.read_with(cx, |v, _| v.clip.as_ref().is_some_and(|c| c.cut)));
+        view.update(cx, |v, _| v.selected = Some(root.join("docs")));
+        cx.simulate_keystrokes("secondary-v");
+        assert!(root.join("docs/lib.rs").is_file() && !root.join("src/lib.rs").exists());
+        assert!(view.read_with(cx, |v, _| v.clip.is_none()));
+    }
+
+    /// Dropping a tree entry on a folder moves it (copies it, with the
+    /// modifier); never into itself; files from elsewhere are copied in.
+    #[gpui::test]
+    fn dropping_moves_and_copies(cx: &mut gpui::TestAppContext) {
+        let (dir, root, view, cx) = files_project(cx);
+        let outside = dir.path().join("elsewhere.txt");
+        std::fs::write(&outside, "from the file manager").unwrap();
+        view.update(cx, |v, cx| {
+            v.toggle(&root.join("src"), cx);
+            v.toggle(&root.join("src/inner"), cx);
+            v.open_path(root.join("src/inner/deep.rs"), None, cx);
+            // A folder into a folder of its own: refused.
+            v.drop_entry(root.join("src"), root.join("src/inner"), false, cx);
+            assert!(v.notice.as_deref().is_some_and(|n| n.contains("into itself")));
+            assert!(!entries::takes(&root.join("src"), &root.join("src/inner"), false));
+            // Where it is already: nothing.
+            assert!(!entries::takes(&root.join("src/main.rs"), &root.join("src"), false));
+            v.drop_entry(root.join("src/main.rs"), root.join("src"), false, cx);
+            assert!(root.join("src/main.rs").is_file());
+            // Moved, with what is open and expanded in it.
+            v.drop_entry(root.join("src"), root.join("docs"), false, cx);
+            assert!(root.join("docs/src/inner/deep.rs").is_file() && !root.join("src").exists());
+            assert!(v.expanded.contains(&root.join("docs/src/inner")));
+            assert_eq!(v.open[0].path, root.join("docs/src/inner/deep.rs"));
+            // Copied (the modifier held), a name taken: kept both.
+            v.drop_entry(root.join("a.txt"), root.join("docs"), true, cx);
+            v.drop_entry(root.join("docs/a.txt"), root.join("docs"), true, cx);
+            assert!(root.join("a.txt").is_file() && root.join("docs/a copy.txt").is_file());
+            // Moved onto a name taken: kept both too.
+            v.drop_entry(root.join("a.txt"), root.join("docs"), false, cx);
+            assert!(!root.join("a.txt").exists() && root.join("docs/a copy 2.txt").is_file());
+            // From the file manager: copied in.
+            v.drop_paths(vec![outside.clone()], root.clone(), cx);
+            assert_eq!(std::fs::read_to_string(root.join("elsewhere.txt")).unwrap(), "from the file manager");
+            assert!(outside.is_file());
         });
     }
 
@@ -2504,7 +2937,7 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |v, cx| {
             let names: Vec<String> = v.rows.iter().map(|r| r.name.to_string()).collect();
-            assert_eq!(names, ["src", "README.md"]);
+            assert_eq!(names, ["app", "src", "README.md"]);
             // The file it had open, read from there.
             let text = v.open[0].view().expect("an editor").read(cx).buffer.text();
             assert_eq!(text, "text of README.md\n");
@@ -2520,7 +2953,7 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |v, cx| {
             let names: Vec<String> = v.rows.iter().map(|r| r.name.to_string()).collect();
-            assert_eq!(names, ["src", "main.rs", "README.md"]);
+            assert_eq!(names, ["app", "src", "main.rs", "README.md"]);
             // Saving writes the file there, whole.
             let editor = v.open[0].view().unwrap().clone();
             editor.update(cx, |e, _| e.buffer.insert("more "));
@@ -2529,9 +2962,9 @@ mod tests {
             v.git_op("Staging…", git::GitOp::Stage(vec!["README.md".into()]), cx);
         });
         cx.run_until_parked();
-        let calls = calls.lock().unwrap().clone();
-        assert!(calls.iter().any(|c| matches!(c, Call::WriteFile(w) if w.path == "README.md" && w.text == "more text of README.md\n")), "{calls:?}");
-        assert!(calls.iter().any(|c| matches!(c, Call::GitStage(g) if g.paths == ["README.md"])), "{calls:?}");
+        let seen = calls_seen(&calls);
+        assert!(seen.iter().any(|c| matches!(c, Call::WriteFile(w) if w.path == "README.md" && w.text == "more text of README.md\n")), "{seen:?}");
+        assert!(seen.iter().any(|c| matches!(c, Call::GitStage(g) if g.paths == ["README.md"])), "{seen:?}");
         view.update(cx, |v, cx| {
             assert!(!v.is_dirty(0, cx), "saved");
             // Merging is not among the calls: said so, not done.
@@ -2569,5 +3002,32 @@ mod tests {
             assert_eq!(file.path, root.join("src/main.rs"));
             assert_eq!(file.view().expect("read from there").read(cx).buffer.selected_text(), "main");
         });
+        // Renaming, duplicating, deleting and dropping files in: the
+        // workspace's calls; the open file follows its new name.
+        let dropped = tempfile::tempdir().unwrap();
+        std::fs::write(dropped.path().join("blob.bin"), [0u8, 1, 2, 255]).unwrap();
+        let before = calls_seen(&calls).len();
+        view.update(cx, |v, cx| {
+            v.rename(&root.join("README.md"), "READ.md", cx);
+            v.duplicate(root.join("src/main.rs"), cx);
+            v.delete(root.join("src/main.rs"), cx);
+            v.drop_paths(vec![dropped.path().join("blob.bin")], root.join("src"), cx);
+        });
+        cx.run_until_parked();
+        let new: Vec<Call> = calls_seen(&calls)[before..].to_vec();
+        let tab = crate::workspace_api::tab(view.read_with(cx, |v, _| v.tab));
+        let mv = |from: &str, to: &str| api::EntryMove { tab: tab.clone(), from: from.into(), to: to.into() };
+        assert!(new.contains(&Call::RenameEntry(mv("README.md", "READ.md"))), "{new:?}");
+        assert!(new.contains(&Call::CopyEntry(mv("src/main.rs", "src/main copy.rs"))), "{new:?}");
+        assert!(new.iter().any(|c| matches!(c, Call::DeleteEntry(p) if p.path == "src/main.rs")), "{new:?}");
+        assert!(new.iter().any(|c| matches!(c, Call::UploadFile(u) if u.path == "src/blob.bin" && crate::workspace_api::decode(&u.data) == Some(vec![0, 1, 2, 255]))), "{new:?}");
+        view.read_with(cx, |v, _| {
+            assert!(v.open.iter().any(|f| f.path == root.join("READ.md")));
+            assert!(!v.open.iter().any(|f| f.path == root.join("src/main.rs")), "deleted: closed");
+        });
+    }
+
+    fn calls_seen(calls: &std::sync::Mutex<Vec<shed_api::calls::Call>>) -> Vec<shed_api::calls::Call> {
+        calls.lock().unwrap().clone()
     }
 }

@@ -328,20 +328,47 @@ To open one:
 - run `shed project` in a terminal of the bench (the same), or `shed project DIR`;
 - in Shed, **New Project Tab…** in a bench's menu, running or closed.
 
-**Files.** The folder's files are a tree on the left: click a folder (or press
-Right and Left) to open and close it, a file to open it. **Ctrl+P** (or **Open
-File**) opens a file by typing part of its name: `pv` finds `project_view.rs`
-(the search popup, in File Names; see below). The
-list leaves out what Git ignores (`.gitignore`) and what you exclude: right-click
-a file or folder and choose **Exclude from Project**; the **⋯** menu brings
-excluded ones back. Right-click also opens a terminal there, shows it in the file
-manager, or copies its path. **New File…** and **New Folder…** (right-click
-a folder or file, the **+** at the right of the Files panel, or the **⋯** menu)
-ask for a name in that folder (by default the one selected); a name with slashes,
-`ui/button.rs`, makes the folders on the way. A new file opens at once, a new
-folder opens in the tree. Above the tree, **Terminal** opens a terminal tab in
-the project's folder, **File Manager** opens the folder, and **Refresh** reads
-everything again.
+**Files.** The folder's files are a tree on the left, under the project's
+folder itself, its first row: click a folder (or press Right and Left) to open
+and close it, a file to open it. **Ctrl+P** (or **Open File**) opens a file by
+typing part of its name: `pv` finds `project_view.rs` (the search popup, in File
+Names; see below). The list leaves out what Git ignores (`.gitignore`) and what
+you exclude: right-click a file or folder and choose **Exclude from Project**;
+the **⋯** menu brings excluded ones back. Right-click also opens a terminal
+there, shows it in the file manager, or copies its path (**Copy Path**, **Copy
+Relative Path**). **New File…** and **New Folder…** (right-click a folder or
+file, the project's folder at the top for its own, the **+** at the right of the
+Files panel, or the **⋯** menu) ask for a name in that folder (by default the
+one selected); a name with slashes, `ui/button.rs`, makes the folders on the
+way. A new file opens at once, a new folder opens in the tree. Above the tree,
+**Terminal** opens a terminal tab in the project's folder, **File Manager**
+opens the folder, and **Refresh** reads everything again.
+
+Files and folders are changed from their menu, or with keys while the tree has
+the keyboard (click it first):
+
+| Keys | Does |
+| --- | --- |
+| F2 | **Rename…**: in the row, the name before its extension selected; Enter keeps it, Escape leaves it. A name with a slash, or one already in the folder, is refused |
+| Delete | **Delete…**: asks, then moves it to the trash (restore it from there) |
+| Ctrl+X, Ctrl+C | **Cut**, **Copy** (a cut entry shows dimmed; Escape forgets it) |
+| Ctrl+V | **Paste** into the selected folder (or the selected file's): a cut entry moves there, a copied one is copied |
+| | **Duplicate**: a copy next to it, `name copy.txt` |
+
+**Drag** a file or folder onto a folder (or onto a file, for its folder; below
+the rows, for the project's folder) to move it there; hold **Ctrl** while
+dropping to copy it instead. The row it would go to lights up; resting on a
+closed folder for a moment opens it. Files and folders dragged in from the file
+manager are copied in. Nothing is ever written over: where the name is taken,
+what arrives is named as a copy (`a copy.txt`, `a copy 2.txt`), and a folder
+never goes into itself. Open files follow a rename or a move, unsaved changes
+and all; open files deleted close, those with unsaved changes stay, marked as
+deleted (saving writes them again). Bookmarks of what moved follow it. These are
+plain file operations: Git sees a moved file as one deleted and one added until
+you stage both. On macOS, Cmd takes Ctrl's place, Cmd+Backspace deletes too and
+Option held while dropping copies. A project on another workspace does the same
+there (deleted files go to that computer's trash; files dropped in are sent, up
+to 16 MB each).
 
 **Search.** A large popup over the tab searches the project as you type: the
 files' **Text**, their **File Names** (fuzzily, as Ctrl+P), or **Both** (a few
@@ -1145,7 +1172,7 @@ and switches with it. The switch at the top right of the Shed window sets **Auto
 | Ctrl+1 … Ctrl+9 | Go to tab 1 … 9 |
 | Ctrl+Shift+E / Ctrl+Shift+O | Split right / split down |
 | Alt+arrows | Move between panes |
-| F2 / Shift+F2 | Rename tab / bench |
+| F2 / Shift+F2 | Rename tab / bench (in a project tab's file tree, F2 renames the selected file) |
 | Shift+F10 | The shown tab's menu ([Menus](#menus)) |
 | Ctrl+Shift+S | Setup panel |
 | Ctrl+Shift+M | The bench's [bookmarks](#bookmarks) |
@@ -1165,7 +1192,9 @@ and switches with it. The switch at the top right of the Shed window sets **Auto
 
 In a **project tab**: Ctrl+P opens a file by name, Ctrl+Shift+F (Ctrl+F outside
 the editor, Shift twice anywhere) opens the search popup, Ctrl+Shift+A sends the selection (or the file) to the AI tab, Ctrl+W closes
-the file, Ctrl+Shift+V switches a Markdown file between View and Edit, and the
+the file, Ctrl+Shift+V switches a Markdown file between View and Edit; in its
+file tree F2 renames, Delete deletes (to the trash), Ctrl+X, Ctrl+C and Ctrl+V
+cut, copy and paste files and folders; and the
 editor's own keys are listed under [Project tabs](#project-tabs).
 In an **AI tab**: Ctrl+Shift+R opens the review, Ctrl+Enter sends (or queues while Claude works), Enter breaks the line, Ctrl+Up and Ctrl+Down
 go through earlier prompts, Escape stops a turn, Ctrl+F finds in the conversation.
@@ -1990,6 +2019,7 @@ change in Shed are in `~/.config/shed/shell-aliases.sh`.
 | Claude Code's own sessions (Claude Code keeps them; AI tabs read them) | `~/.claude/projects/` |
 | Claude Code sessions deleted in AI tabs (30 days, each with a `restore.txt`) | `~/.local/state/shed/ai-trash/` |
 | Unsaved edits of open files, kept aside until saved | `~/.local/state/shed/recovery/` |
+| Files and folders deleted in a project tab | The system's trash: `~/.local/share/Trash/` (or the drive's `.Trash-<uid>`), the Trash on macOS |
 | Browser extension and its native host | `~/.local/share/shed/browser-extension/`, `browser-host/` |
 | Launchers and icons for Shed and each bench (Linux) | `~/.local/share/applications/`, `~/.local/share/icons/` |
 | Backups of your setup | `~/.local/share/shed/backups/` |

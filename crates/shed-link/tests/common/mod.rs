@@ -92,6 +92,8 @@ pub fn options(env: &Env, url: String, token: &str, policy: Policy, desktop_clie
         logbook: env.logbook.clone(),
         pictures: env.dir.join("state/ai-pictures"),
         uploads: env.dir.join("state/ai-files"),
+        // Never the real trash.
+        trash: Some(env.dir.join("state/trash")),
         status_file: Some(env.dir.join("link.json")),
         config_file: None,
         desktop_clients,

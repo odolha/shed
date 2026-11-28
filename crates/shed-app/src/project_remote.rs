@@ -97,6 +97,20 @@ impl Remote {
         self.folders.clear();
     }
 
+    /// Whether something is at `path`, as listed.
+    pub fn has(&self, path: &Path) -> bool {
+        path.parent().and_then(|p| self.folders.get(p)).is_some_and(|es| es.iter().any(|e| path.file_name().is_some_and(|n| n.to_string_lossy() == e.name)))
+    }
+
+    /// Forgets the listing of `path`'s folder and of every folder in `path`
+    /// (it moved, came or went), to list them again as the tree shows them.
+    pub fn forget_around(&mut self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            self.folders.remove(parent);
+        }
+        self.folders.retain(|dir, _| !dir.starts_with(path));
+    }
+
     /// Whether `path` is a folder, as listed.
     pub fn is_dir(&self, path: &Path) -> bool {
         path.parent().and_then(|p| self.folders.get(p)).is_some_and(|es| es.iter().any(|e| e.dir && path.file_name().is_some_and(|n| n.to_string_lossy() == e.name)))
@@ -334,7 +348,7 @@ impl ProjectView {
     /// until it comes); `at` and `select` apply once it is there.
     pub(super) fn remote_load(&mut self, path: PathBuf, cx: &mut Context<Self>) -> OpenFile {
         let lang = shed_project::detect(&path);
-        let file = OpenFile { path: path.clone(), content: Content::Loading, md: None, lang, disk: Disk::Same, restored: false, highlight: None, recovery: None, _sub: None };
+        let file = OpenFile::new(path.clone(), Content::Loading, lang);
         if let Some((ws, tab)) = self.remote_call() {
             let reply = ws.call(Call::ReadFile(api::ProjectPath { tab, path: self.rel(&path) }));
             cx.spawn(async move |this, cx| {
@@ -353,7 +367,7 @@ impl ProjectView {
         let content = match reply {
             Ok(Reply::File(f)) => match f.kind {
                 api::FileKind::Text => {
-                    let mut file = std::mem::replace(&mut self.open[i], OpenFile { path: path.clone(), content: Content::Loading, md: None, lang: None, disk: Disk::Same, restored: false, highlight: None, recovery: None, _sub: None });
+                    let mut file = std::mem::replace(&mut self.open[i], OpenFile::new(path.clone(), Content::Loading, None));
                     self.edit_text(&mut file, &f.text, cx);
                     self.open[i] = file;
                     self.rehighlight(i, cx);
@@ -422,6 +436,7 @@ impl ProjectView {
                         if let Some(f) = this.open.iter_mut().find(|f| f.path == path && f.view() == Some(&view)) {
                             f.disk = Disk::Same;
                             f.restored = false;
+                            f.disk_hash = Some(super::text_hash(&text));
                         }
                         this.notice = None;
                     }
@@ -444,10 +459,16 @@ impl ProjectView {
         shed_project::recovery::remove(&self.recovery_key(&path));
         let Some((ws, tab)) = self.remote_call() else { return };
         let reply = ws.call(Call::ReadFile(api::ProjectPath { tab, path: self.rel(&path) }));
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             if let Ok(Reply::File(f)) = reply.await
                 && f.kind == api::FileKind::Text
             {
+                this.update(cx, |this, _| {
+                    if let Some(file) = this.open.iter_mut().find(|o| o.view() == Some(&view)) {
+                        file.disk_hash = Some(super::text_hash(&f.text));
+                    }
+                })
+                .ok();
                 view.update(cx, |v, cx| v.reload(&f.text, cx));
             }
         })
@@ -562,6 +583,115 @@ impl ProjectView {
         .detach();
     }
 
+    /// Moves (renames) or copies an entry on the workspace, then follows it.
+    pub(super) fn remote_transfer(&mut self, from: PathBuf, to: PathBuf, copy: bool, cx: &mut Context<Self>) {
+        let Some((ws, tab)) = self.remote_call() else { return };
+        let m = api::EntryMove { tab, from: self.rel(&from), to: self.rel(&to) };
+        let reply = ws.call(if copy { Call::CopyEntry(m) } else { Call::RenameEntry(m) });
+        let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let reply = reply.await;
+            this.update(cx, |this, cx| match reply {
+                Ok(_) if copy => this.copied(&to, cx),
+                Ok(_) => this.moved(&from, &to, cx),
+                Err(e) => {
+                    this.notice = Some(format!("Cannot {} {name}: {}", if copy { "copy" } else { "move" }, says(&e)));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Moves an entry to the workspace's trash.
+    pub(super) fn remote_delete(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some((ws, tab)) = self.remote_call() else { return };
+        let reply = ws.call(Call::DeleteEntry(api::ProjectPath { tab, path: self.rel(&path) }));
+        cx.spawn(async move |this, cx| {
+            let reply = reply.await;
+            this.update(cx, |this, cx| match reply {
+                Ok(_) => this.deleted(&path, cx),
+                Err(e) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    this.notice = Some(format!("Cannot move {name} to the trash: {}", says(&e)));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Files and folders dropped from this machine onto a folder of the
+    /// workspace's project: sent there (folders made, files written from
+    /// their bytes, each at most `MAX_UPLOAD`), under free names.
+    pub(super) fn remote_upload(&mut self, paths: Vec<PathBuf>, into: PathBuf, cx: &mut Context<Self>) {
+        let Some((ws, tab)) = self.remote_call() else { return };
+        let tops: Vec<(PathBuf, PathBuf)> = paths
+            .into_iter()
+            .map(|p| {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let free = shed_project::ops::free_name(&name, p.is_dir(), |n| self.entry_exists(&into.join(n)));
+                (p, into.join(free))
+            })
+            .collect();
+        let rels: Vec<(PathBuf, String)> = tops.iter().map(|(p, to)| (p.clone(), self.rel(to))).collect();
+        cx.spawn(async move |this, cx| {
+            let todo = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut out = Vec::new();
+                    for (from, rel) in rels {
+                        uploads(&from, rel, &mut out);
+                    }
+                    out
+                })
+                .await;
+            let mut failed = Vec::new();
+            for up in todo {
+                let reply = match &up.from {
+                    None => ws.call(Call::CreateEntry(api::ProjectPath { tab: tab.clone(), path: format!("{}/", up.rel) })).await,
+                    Some(from) => {
+                        let from = from.clone();
+                        let data = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let bytes = std::fs::read(&from).map_err(|e| e.to_string())?;
+                                if bytes.len() as u64 > api::MAX_UPLOAD as u64 {
+                                    return Err(format!("larger than {} MB", api::MAX_UPLOAD / (1024 * 1024)));
+                                }
+                                Ok(wa::encode(&bytes))
+                            })
+                            .await;
+                        match data {
+                            Ok(data) => ws.call(Call::UploadFile(api::UploadFile { tab: tab.clone(), path: up.rel.clone(), data })).await,
+                            Err(why) => {
+                                failed.push(format!("{} ({why})", up.rel));
+                                continue;
+                            }
+                        }
+                    }
+                };
+                if let Err(e) = reply {
+                    failed.push(format!("{} ({})", up.rel, says(&e)));
+                }
+            }
+            this.update(cx, |this, cx| {
+                if !failed.is_empty() {
+                    this.notice = Some(format!("Could not send {}", failed.join(", ")));
+                }
+                let added: Vec<&Path> = tops.iter().map(|(_, to)| to.as_path()).collect();
+                this.entries_changed(&[], &added, cx);
+                if let Some((_, first)) = tops.first() {
+                    this.reveal(first, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Makes a file (empty) or folder on the workspace, then shows it.
     pub(super) fn remote_create(&mut self, path: PathBuf, name: String, dir: bool, cx: &mut Context<Self>) {
         let Some((ws, tab)) = self.remote_call() else { return };
@@ -594,6 +724,30 @@ impl ProjectView {
             .ok();
         })
         .detach();
+    }
+}
+
+/// A file dropped in from this machine, to send: its place in the project
+/// (relative to its folder) and where it is here; `None` for a folder.
+struct Upload {
+    rel: String,
+    from: Option<PathBuf>,
+}
+
+/// What dropping `from` at `rel` sends: folders before what is in them.
+/// Links are left out (there is nothing to send of them).
+fn uploads(from: &Path, rel: String, out: &mut Vec<Upload>) {
+    let Ok(meta) = from.symlink_metadata() else { return };
+    if meta.is_dir() {
+        out.push(Upload { rel: rel.clone(), from: None });
+        let Ok(entries) = std::fs::read_dir(from) else { return };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            uploads(&e.path(), format!("{rel}/{}", e.file_name().to_string_lossy()), out);
+        }
+    } else if meta.is_file() {
+        out.push(Upload { rel, from: Some(from.to_path_buf()) });
     }
 }
 

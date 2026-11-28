@@ -45,7 +45,7 @@ pub async fn run(opts: Options) -> anyhow::Result<Exit> {
     let url = crate::tls::link_url(&opts.url)?;
     let (tree_tx, tree_rx) = watch::channel(Arc::new(Shed::default()));
     let (ask_tx, mut ask_rx) = mpsc::unbounded_channel();
-    let ctx = Arc::new(Ctx::new(keeper.clone(), opts.socket.clone(), tree_rx, ask_tx, opts.logbook.clone(), opts.pictures.clone(), opts.uploads.clone()));
+    let ctx = Arc::new(Ctx::new(keeper.clone(), opts.socket.clone(), tree_rx, ask_tx, opts.logbook.clone(), opts.pictures.clone(), opts.uploads.clone(), opts.trash.clone()));
     // Unbounded in frames; tunnels' data in it is bounded in bytes (`Backlog`).
     let (nexus_tx, mut nexus_rx) = mpsc::unbounded_channel();
     let backlog = crate::nexus::Backlog::default();

@@ -1,8 +1,10 @@
 //! Projects' files: a folder's entries, quick open, reading (with colours),
-//! light writing; and folders on the machine to choose from.
+//! light writing, renaming, moving, copying and deleting (to the trash), files
+//! dropped in; and folders on the machine to choose from.
 
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
 use shed_api::calls::{self as api, Call, FileKind, Reply};
 use shed_api::topics::Highlight;
 use shed_api::{ApiError, ErrorCode};
@@ -115,6 +117,45 @@ pub(super) async fn call(ctx: &std::sync::Arc<Ctx>, tree: &Shed, call: Call) -> 
             })
             .await
         }
+        Call::RenameEntry(a) => move_or_copy(ctx, tree, a, false).await,
+        Call::CopyEntry(a) => move_or_copy(ctx, tree, a, true).await,
+        Call::DeleteEntry(a) => {
+            let (root, _) = root_of(tree, &a.tab)?;
+            let path = entry_inside(&root, &a.path)?;
+            let trash = match &ctx.trash {
+                Some(dir) => shed_project::ops::Trash::Folder(dir.clone()),
+                None => shed_project::ops::Trash::System,
+            };
+            let ctx = ctx.clone();
+            blocking(move || {
+                shed_project::ops::trash(&path, &trash).map_err(io_error)?;
+                ctx.forget_files(&root);
+                Ok(Reply::Done)
+            })
+            .await
+        }
+        Call::UploadFile(a) => {
+            let (root, _) = root_of(tree, &a.tab)?;
+            let path = entry_inside(&root, &a.path)?;
+            if a.data.len() as u64 > (api::MAX_UPLOAD as u64).div_ceil(3) * 4 + 4 {
+                return Err(invalid("the file is too large"));
+            }
+            let data = base64::engine::general_purpose::STANDARD.decode(a.data.as_bytes()).map_err(|_| invalid("the file is not base64"))?;
+            if data.len() as u64 > api::MAX_UPLOAD as u64 {
+                return Err(invalid("the file is too large"));
+            }
+            let ctx = ctx.clone();
+            blocking(move || {
+                if !path.parent().is_some_and(Path::is_dir) {
+                    return Err(not_found("no such folder"));
+                }
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(io_error)?;
+                std::io::Write::write_all(&mut file, &data).map_err(io_error)?;
+                ctx.forget_files(&root);
+                Ok(Reply::Done)
+            })
+            .await
+        }
         Call::BrowseFolders(a) => {
             let dir = crate::paths::expand(&a.path)?;
             blocking(move || Ok(Reply::Folder(folders_in(&dir)?))).await
@@ -134,6 +175,46 @@ pub(super) async fn call(ctx: &std::sync::Arc<Ctx>, tree: &Shed, call: Call) -> 
             .await
         }
         _ => Err(ApiError::new(ErrorCode::Unsupported, "not a project call")),
+    }
+}
+
+/// Moves (or copies) a file or folder of a project within it.
+async fn move_or_copy(ctx: &std::sync::Arc<Ctx>, tree: &Shed, a: api::EntryMove, copy: bool) -> Result<Reply, ApiError> {
+    let (root, _) = root_of(tree, &a.tab)?;
+    let (from, to) = (entry_inside(&root, &a.from)?, entry_inside(&root, &a.to)?);
+    let ctx = ctx.clone();
+    blocking(move || {
+        let done = if copy { shed_project::ops::copy_entry(&from, &to) } else { shed_project::ops::move_entry(&from, &to) };
+        done.map_err(io_error)?;
+        ctx.forget_files(&root);
+        Ok(Reply::Done)
+    })
+    .await
+}
+
+/// A file or folder of the project that a call moves, copies, deletes or
+/// makes: `rel` names it (not the project's folder itself), in plain parts
+/// (no `.`, `..`, nor an absolute path). Its folder is kept inside the
+/// project as `paths::inside` keeps a path (links followed); the entry
+/// itself may be a link, which is moved, copied or deleted as a link, never
+/// followed.
+fn entry_inside(root: &Path, rel: &str) -> Result<PathBuf, ApiError> {
+    let rel = rel.trim_end_matches('/');
+    let p = Path::new(rel);
+    if rel.is_empty() || p.is_absolute() || rel.starts_with('~') || !p.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return Err(invalid(format!("{rel:?} is not a file or folder in the project")));
+    }
+    let name = p.file_name().ok_or_else(|| invalid("no name given"))?;
+    let parent = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(crate::paths::inside(root, &parent)?.join(name))
+}
+
+/// A file operation's failure, as calls say it.
+fn io_error(e: std::io::Error) -> ApiError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => not_found(e.to_string()),
+        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::InvalidInput => invalid(e.to_string()),
+        _ => keeper::failed(e.to_string()),
     }
 }
 

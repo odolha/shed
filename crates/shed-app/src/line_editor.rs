@@ -13,8 +13,9 @@ pub enum EditorEvent {
 
 pub struct LineEditor {
     text: String,
-    /// All the text is selected: typing replaces it.
-    all_selected: bool,
+    /// The selected characters (all of them, or a file's name without its
+    /// extension): typing replaces them.
+    sel: Option<(usize, usize)>,
     /// Cursor position in characters.
     cursor: usize,
     focus: FocusHandle,
@@ -36,7 +37,7 @@ impl Focusable for LineEditor {
 impl LineEditor {
     pub fn new(text: String, cx: &mut Context<Self>) -> Self {
         let cursor = text.chars().count();
-        Self { text, all_selected: false, cursor, focus: cx.focus_handle(), hint: None, secret: false, _blur: None }
+        Self { text, sel: None, cursor, focus: cx.focus_handle(), hint: None, secret: false, _blur: None }
     }
 
     /// Shows the text as dots, as for a password.
@@ -61,7 +62,16 @@ impl LineEditor {
 
     /// With the text selected, as for renaming: typing replaces it.
     pub fn selected(text: String, cx: &mut Context<Self>) -> Self {
-        Self { all_selected: !text.is_empty(), ..Self::new(text, cx) }
+        let len = text.chars().count();
+        Self::selecting(text, 0..len, cx)
+    }
+
+    /// With some of the text selected (by character), the cursor after it:
+    /// a file's name without its extension.
+    pub fn selecting(text: String, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Self {
+        let len = text.chars().count();
+        let (a, b) = (range.start.min(len), range.end.min(len));
+        Self { sel: (a < b).then_some((a, b)), cursor: b, ..Self::new(text, cx) }
     }
 
     pub fn text(&self) -> &str {
@@ -71,15 +81,16 @@ impl LineEditor {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.text.clear();
         self.cursor = 0;
-        self.all_selected = false;
+        self.sel = None;
         cx.notify();
     }
 
-    /// Typing or deleting over a selection takes it all away first.
+    /// Typing or deleting over a selection takes it away first.
     fn replace_selection(&mut self) {
-        if std::mem::take(&mut self.all_selected) {
-            self.text.clear();
-            self.cursor = 0;
+        if let Some((a, b)) = self.sel.take() {
+            let (x, y) = (self.byte(a), self.byte(b));
+            self.text.replace_range(x..y, "");
+            self.cursor = a;
         }
     }
 
@@ -93,8 +104,11 @@ impl LineEditor {
         match ks.key.as_str() {
             "enter" => cx.emit(EditorEvent::Submit(self.text.trim().to_string())),
             "escape" => cx.emit(EditorEvent::Cancel),
-            "a" if ks.modifiers.control => self.all_selected = !self.text.is_empty(),
-            "backspace" | "delete" if self.all_selected => self.replace_selection(),
+            "a" if ks.modifiers.control => {
+                self.sel = (len > 0).then_some((0, len));
+                self.cursor = len;
+            }
+            "backspace" | "delete" if self.sel.is_some() => self.replace_selection(),
             "backspace" if self.cursor > 0 => {
                 let (a, b) = (self.byte(self.cursor - 1), self.byte(self.cursor));
                 self.text.replace_range(a..b, "");
@@ -104,12 +118,18 @@ impl LineEditor {
                 let (a, b) = (self.byte(self.cursor), self.byte(self.cursor + 1));
                 self.text.replace_range(a..b, "");
             }
-            "left" | "home" if std::mem::take(&mut self.all_selected) => self.cursor = 0,
-            "right" | "end" if std::mem::take(&mut self.all_selected) => self.cursor = len,
+            "left" if self.sel.is_some() => self.cursor = self.sel.take().map_or(0, |(a, _)| a),
+            "right" if self.sel.is_some() => self.cursor = self.sel.take().map_or(len, |(_, b)| b),
             "left" => self.cursor = self.cursor.saturating_sub(1),
             "right" => self.cursor = (self.cursor + 1).min(len),
-            "home" => self.cursor = 0,
-            "end" => self.cursor = len,
+            "home" => {
+                self.sel = None;
+                self.cursor = 0;
+            }
+            "end" => {
+                self.sel = None;
+                self.cursor = len;
+            }
             "v" if ks.modifiers.control => {
                 let Some(pasted) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
                 let pasted = pasted.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
@@ -137,11 +157,12 @@ impl Render for LineEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = crate::theme::current_ui(cx);
         let focused = self.focus.is_focused(window);
-        let at = self.byte(self.cursor);
-        let (before, after) = self.text.split_at(at);
         let dots = |s: &str| if self.secret { "•".repeat(s.chars().count()) } else { s.to_string() };
-        let selection = self.all_selected.then(|| div().rounded_sm().bg(crate::theme::hsla_alpha(ui.accent, 0.3)).child(dots(&self.text)));
-        let (before, after) = if self.all_selected { (String::new(), String::new()) } else { (dots(before), dots(after)) };
+        // Before the cursor, the selection (ending at the cursor), after it.
+        let (a, b) = self.sel.unwrap_or((self.cursor, self.cursor));
+        let (x, y) = (self.byte(a), self.byte(b));
+        let (before, picked, after) = (dots(&self.text[..x]), &self.text[x..y], dots(&self.text[y..]));
+        let selection = self.sel.map(|_| div().rounded_sm().bg(crate::theme::hsla_alpha(ui.accent, 0.3)).child(dots(picked)));
         let field = div()
             .flex()
             .flex_1()
@@ -154,8 +175,8 @@ impl Render for LineEditor {
             .rounded_sm()
             .cursor_text()
             .text_color(hsla(ui.text))
-            .children(selection)
             .child(before)
+            .children(selection)
             .when(focused, |d| d.child(div().w(px(1.5)).h(px(14.0)).bg(hsla(ui.text))))
             .child(after);
         div()

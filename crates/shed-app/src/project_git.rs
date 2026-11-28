@@ -499,17 +499,7 @@ impl ProjectView {
             Some(i) => i,
             None => {
                 let view = DiffView { path, source, hunks: Vec::new(), rows: Vec::new(), side: false, scroll: UniformListScrollHandle::new(), untracked: false, pictures: None, headers: Vec::new() };
-                self.open.push(OpenFile {
-                    path: full,
-                    content: Content::Diff(Box::new(view)),
-                    md: None,
-                    lang: None,
-                    disk: super::Disk::Same,
-                    restored: false,
-                    highlight: None,
-                    recovery: None,
-                    _sub: None,
-                });
+                self.open.push(OpenFile::new(full, Content::Diff(Box::new(view)), None));
                 self.open.len() - 1
             }
         };

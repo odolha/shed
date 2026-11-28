@@ -49,6 +49,9 @@ pub struct Options {
     pub pictures: PathBuf,
     /// Where files uploaded for AI prompts are kept (`Call::AiUpload`).
     pub uploads: PathBuf,
+    /// Where project files deleted through `Call::DeleteEntry` go: `None`,
+    /// the system's trash (tests give a folder of their own).
+    pub trash: Option<PathBuf>,
     /// Where to say how the link is doing (`shed nexus status`).
     pub status_file: Option<PathBuf>,
     /// `shed.toml`: the link stops when its `[nexus]` table changes, so the
@@ -110,6 +113,7 @@ pub fn main() -> i32 {
         logbook: shed_logbook::default_path(),
         pictures: shed_model::paths::state_dir().join("ai-pictures"),
         uploads: shed_model::paths::state_dir().join("ai-files"),
+        trash: None,
         status_file: Some(shed_model::paths::link_status_path()),
         config_file: Some(shed_model::config::Config::path()),
         desktop_clients: config.nexus.desktop_clients,

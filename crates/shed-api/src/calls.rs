@@ -176,6 +176,20 @@ pub enum Call {
     /// Who last changed each line of a file (relative to the repository).
     /// → `Blame`
     GitBlame(GitFilePath),
+    /// Renames or moves a file or folder of the project (`from` and `to`
+    /// relative to its root; `to`'s folder must be there). Refused when
+    /// something is at `to` already, or for a folder into itself. → `Done`
+    RenameEntry(EntryMove),
+    /// Copies a file, or a folder with everything in it (links copied as
+    /// links), as `RenameEntry` moves it. → `Done`
+    CopyEntry(EntryMove),
+    /// Moves a file or folder of the project to the workspace's trash (the
+    /// system's: restored from there). Not the project's folder itself. → `Done`
+    DeleteEntry(ProjectPath),
+    /// Makes a file from bytes (Base64, at most `MAX_UPLOAD` bytes) in the
+    /// project, as for a file dropped in from elsewhere. Refused when
+    /// something is there already; `path`'s folder must be there. → `Done`
+    UploadFile(UploadFile),
 }
 
 impl Call {
@@ -949,6 +963,29 @@ pub struct WriteFile {
     pub tab: String,
     pub path: String,
     pub text: String,
+}
+
+/// A file or folder and where it goes (`Call::RenameEntry`, `CopyEntry`),
+/// relative to the tab's root.
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryMove {
+    pub tab: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// A new file's bytes (`Call::UploadFile`).
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadFile {
+    pub tab: String,
+    /// Relative to the tab's root.
+    pub path: String,
+    /// Base64.
+    pub data: String,
 }
 
 #[typeshare]

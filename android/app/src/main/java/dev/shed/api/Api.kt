@@ -906,6 +906,15 @@ data class Ended (
 	val error: ApiError? = null
 )
 
+/// A file or folder and where it goes (`Call::RenameEntry`, `CopyEntry`),
+/// relative to the tab's root.
+@Serializable
+data class EntryMove (
+	val tab: String,
+	val from: String,
+	val to: String
+)
+
 @Serializable
 sealed class Event {
 	@Serializable
@@ -1920,6 +1929,28 @@ sealed class Call {
 	@Serializable
 	@SerialName("GitBlame")
 	data class GitBlame(val content: GitFilePath): Call()
+	/// Renames or moves a file or folder of the project (`from` and `to`
+	/// relative to its root; `to`'s folder must be there). Refused when
+	/// something is at `to` already, or for a folder into itself. → `Done`
+	@Serializable
+	@SerialName("RenameEntry")
+	data class RenameEntry(val content: EntryMove): Call()
+	/// Copies a file, or a folder with everything in it (links copied as
+	/// links), as `RenameEntry` moves it. → `Done`
+	@Serializable
+	@SerialName("CopyEntry")
+	data class CopyEntry(val content: EntryMove): Call()
+	/// Moves a file or folder of the project to the workspace's trash (the
+	/// system's: restored from there). Not the project's folder itself. → `Done`
+	@Serializable
+	@SerialName("DeleteEntry")
+	data class DeleteEntry(val content: ProjectPath): Call()
+	/// Makes a file from bytes (Base64, at most `MAX_UPLOAD` bytes) in the
+	/// project, as for a file dropped in from elsewhere. Refused when
+	/// something is there already; `path`'s folder must be there. → `Done`
+	@Serializable
+	@SerialName("UploadFile")
+	data class UploadFile(val content: dev.shed.api.UploadFile): Call()
 }
 
 /// A call on a workspace. Answered by one `Response` with the same id.
@@ -2340,6 +2371,16 @@ data class TunnelOpen (
 @Serializable
 data class Unsubscribe (
 	val id: UInt
+)
+
+/// A new file's bytes (`Call::UploadFile`).
+@Serializable
+data class UploadFile (
+	val tab: String,
+	/// Relative to the tab's root.
+	val path: String,
+	/// Base64.
+	val data: String
 )
 
 /// A workspace as the nexus knows it.

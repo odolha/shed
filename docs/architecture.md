@@ -281,6 +281,35 @@ by a GPUI binding: `[keys]` `"shift shift"` only turns it off, or another key
 is bound to the `search_everywhere` action in the `Project` context. Ctrl+F
 reaches the view only when the editor has not taken it for its own find.
 
+The tree's first row is the project's folder (`rebuild`; it is in
+`expanded` like any folder, so it can close). File commands are
+`project_files.rs`, a child module of `project_view.rs`: rename (a
+`LineEditor` in the row, `LineEditor::selecting` the name before its
+extension), delete (asked with a prompt, then `shed_project::ops::trash`: the
+`trash` crate, the freedesktop trash on Linux, `NSFileManager`'s on macOS;
+`ProjectView::trash` is a folder of their own for tests), duplicate,
+cut/copy/paste (`Clip`, the view's own, not the system clipboard), and drag and
+drop: each row is a drop target for a `DraggedEntry` (moved, or copied with
+Ctrl, Option on macOS, read from `window.modifiers()` at the drop) and for
+`ExternalPaths` (copied in), into the row's folder or a file's folder; the
+tree below the rows drops into the project's folder. A row's `drag_over` style
+shows only where the drop would do something (`takes`: never into itself,
+nor a move into the folder it is in); `on_drag_move` sees which collapsed
+folder the drag rests on and opens it after 600 ms. Every row keeps its
+handlers and no layer is added, so a drag frame costs what a hover does.
+`shed_project::ops` moves (`rename`, copy then remove across file systems),
+copies (links as links) and never writes over: a name taken where something is
+pasted or dropped is given to a copy (`free_name`: `a copy.txt`,
+`a copy 2.txt`). Afterwards `moved` maps `expanded`, the selection and the
+clip, retargets open files (`OpenFile::path`; their recovery file moves with
+`recovery::moved`, the language is detected again, a Markdown View's base
+follows), sends `MoveBookmarks`, and `entries_changed` updates the file list,
+tree and Git at once (a folder that came walks the project again, which also
+watches it). `deleted` closes open files of what went, keeping those with
+unsaved edits as `Disk::Deleted`. `OpenFile::disk_hash` is a hash of the text
+last read from or written to the disk: a change reported where the text is
+still that one (a rename or move seen by the watch) is no conflict.
+
 Following the disk: watch batches reach `ProjectView::on_disk_change`, which
 updates the file list and tree and, for an open file, reloads it if it has no
 unsaved edits or flags the conflict if it has. Saving writes the file; the watch
@@ -810,7 +839,10 @@ setup, aliases or bookmarks, on rename, when closing a bench, and when it stops.
 the tab, Claude Code's session, the message's uuid when known, its role, and
 its first 120 characters as an excerpt). Windows add them with `AddBookmark`
 (the keeper skips one to the same place, `Bookmark::same_place`), and change
-them with `RenameBookmark` and `RemoveBookmark`; the keeper saves soon after.
+them with `RenameBookmark` and `RemoveBookmark`; a project tab that renames
+or moves a file or folder sends `MoveBookmarks { from, to }`, and the
+bookmarks of it or of what is in it follow (`Bookmark::follow_move`, the label
+too while it is the one it was given). The keeper saves soon after.
 Saved, they are `[[bookmarks]]` tables with a `kind` (`file`, `folder`,
 `message`) and paths `~/`-relative (`SavedBookmark`). Prompts and answers
 carry Claude Code's uuid (`Entry::User`/`Entry::Assistant`, `uuid`; a prompt's
@@ -1310,7 +1342,14 @@ dialled again after a drop (1 s, doubling up to a minute). After `Hello` and
   tab or pane) is found in the tree as it changes (`keeper.rs`). Files, Git
   (`shed_git::session`), the logbook (read only), AI sessions and the review
   (`shed-review`) run on blocking tasks. Paths are relative to the tab's
-  folder and must stay in it, through links too (`paths.rs`). Git's paths are
+  folder and must stay in it, through links too (`paths.rs`). The calls that
+  change entries (`RenameEntry`, `CopyEntry`, `DeleteEntry`, `UploadFile`)
+  name plain parts only (no `.`, `..`, absolute or `~` paths, never the
+  folder itself); the entry's folder is kept inside as any path is, and the
+  entry itself may be a link, moved, copied or deleted as a link, never
+  followed (`entry_inside`). They never write over something, deleting goes
+  to the workspace's trash (`Options::trash`: the system's, or a folder for
+  tests), and a view-only workspace refuses them as every change. Git's paths are
   relative to the repository, whose root may be above the tab's folder: each
   must still lead into the folder (`GitScope`, links followed, never into
   `.git`), and the status lists only the folder's files.
@@ -1477,7 +1516,11 @@ tab's `ProjectView` has `remote: Option<Remote>` (`project_remote.rs`):
 listed; the next render asks for them with `ListFolder`), reads files as they
 open (`Content::Loading` until `ReadFile` answers; the cursor or a search
 hit's selection waits in `Pending`), saves with `WriteFile` (marked saved if
-the text did not change meanwhile), asks `QuickOpen` for the search popup's
+the text did not change meanwhile), renames, moves, copies and deletes with
+`RenameEntry`, `CopyEntry` and `DeleteEntry` (`remote_transfer`,
+`remote_delete`), sends files dropped from this machine as `CreateEntry` for
+folders and `UploadFile` (Base64, at most `MAX_UPLOAD`) for files
+(`remote_upload`; links left out), asks `QuickOpen` for the search popup's
 file names (`remote_names`), searches text with the `Search` topic
 (`remote_search`, into the popup or the results panel), reads a preview's
 file with `ReadFile`, and follows the `Project` topic (`FilesChanged`:

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use shed_model::{AiTab, Aliases, Bench, BenchColor, BenchId, PaneId, PaneNode, PaneSetup, Project, Shed, SplitDir, TabId, Tag, WindowPlace};
 
 /// Bumped on any incompatible change; a window refuses a keeper with another version.
-pub const PROTOCOL_VERSION: u32 = 62;
+pub const PROTOCOL_VERSION: u32 = 63;
 
 /// Frames larger than this are a protocol error, not a reason to allocate.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -250,6 +250,9 @@ pub enum ClientMsg {
     /// tab has the same settings and forks the conversation shown; a
     /// remote tab is a new shell on the same host.
     DuplicateTab { tab: TabId, after: bool },
+    /// A file or folder was renamed or moved (in a project tab): the
+    /// running bench's bookmarks of it, or of what is in it, follow.
+    MoveBookmarks { bench: BenchId, from: PathBuf, to: PathBuf },
 }
 
 /// A kind of tab to open, and where it works.

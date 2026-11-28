@@ -1107,6 +1107,17 @@ impl Keeper {
                 self.edit_bench(bench, |b| b.bookmarks.retain(|k| k.id != id));
                 self.save_soon.notify_one();
             }
+            ClientMsg::MoveBookmarks { bench, from, to } => {
+                let mut changed = false;
+                self.edit_bench(bench, |b| {
+                    for k in &mut b.bookmarks {
+                        changed |= k.follow_move(&from, &to);
+                    }
+                });
+                if changed {
+                    self.save_soon.notify_one();
+                }
+            }
             ClientMsg::RenameBookmark { bench, id, label } => {
                 let label = label.trim().to_string();
                 if label.is_empty() {
