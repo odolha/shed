@@ -6,6 +6,7 @@
 mod ai;
 mod git;
 mod project;
+mod render;
 
 pub(crate) use project::{root_of, slash, utf16_at};
 
@@ -37,6 +38,8 @@ pub(crate) struct Ctx {
     pub trash: Option<PathBuf>,
     /// Each project's files, as walked last, for quick open and search.
     files: Mutex<HashMap<PathBuf, Walked>>,
+    /// Markdown files' diagrams and math, drawn for the apps.
+    drawings: render::Drawings,
 }
 
 /// A project's files, and when they were walked.
@@ -57,7 +60,7 @@ const FILES_KEPT: Duration = Duration::from_secs(30);
 impl Ctx {
     #[allow(clippy::too_many_arguments)]
     pub fn new(keeper: KeeperConn, socket: PathBuf, tree: watch::Receiver<Arc<Shed>>, ask: mpsc::UnboundedSender<Ask>, logbook: PathBuf, pictures: PathBuf, uploads: PathBuf, trash: Option<PathBuf>) -> Ctx {
-        Ctx { keeper, socket, tree, ask, logbook, pictures, uploads, trash, files: Mutex::new(HashMap::new()) }
+        Ctx { keeper, socket, tree, ask, logbook, pictures, uploads, trash, files: Mutex::new(HashMap::new()), drawings: render::Drawings::default() }
     }
 
     pub fn tree(&self) -> Arc<Shed> {
@@ -394,6 +397,16 @@ pub(crate) async fn call(ctx: Arc<Ctx>, call: Call) -> Result<Reply, ApiError> {
         | Call::GitPull(_)
         | Call::GitPush(_)
         | Call::GitBlame(_) => git::call(&tree, call).await,
+
+        // ---- Markdown files (a project or AI tab's, not a private one's)
+        Call::RenderMarkdownPicture(a) => {
+            root_of(&tree, &a.tab)?;
+            ctx.drawings.draw(a).await
+        }
+        Call::HighlightCode(a) => {
+            root_of(&tree, &a.tab)?;
+            render::highlight(a).await
+        }
     }
 }
 

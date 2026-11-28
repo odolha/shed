@@ -193,6 +193,39 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
 
 /// SVG as pixels: at its own size, or narrowed to `max_width`, times `scale`.
 pub fn rasterize(svg: &str, max_width: f32, scale: f32) -> Result<Raster, String> {
+    let (pixmap, size) = draw(svg, max_width, scale, MAX_SIDE)?;
+    let (pw, ph) = (pixmap.width(), pixmap.height());
+    let mut rgba = Vec::with_capacity((pw * ph * 4) as usize);
+    for p in pixmap.pixels() {
+        let c = p.demultiply();
+        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    Ok(Raster { width: pw, height: ph, rgba, size })
+}
+
+/// A picture as a PNG file, for showing elsewhere (the web and Android
+/// apps, through the link).
+#[derive(Clone, Debug)]
+pub struct Png {
+    pub bytes: Vec<u8>,
+    /// In pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The size it is drawn at, in logical pixels.
+    pub size: (f32, f32),
+}
+
+/// `source` as a PNG, as `picture` draws it, its longest side at most
+/// `max_side` pixels.
+pub fn png(source: Source, colors: &Colors, font_px: f32, max_width: f32, scale: f32, max_side: f32) -> Result<Png, String> {
+    let svg = svg(source, colors, font_px)?;
+    let (pixmap, size) = draw(&svg, max_width, scale, max_side.min(MAX_SIDE))?;
+    let bytes = pixmap.encode_png().map_err(brief)?;
+    Ok(Png { bytes, width: pixmap.width(), height: pixmap.height(), size })
+}
+
+/// SVG drawn into pixels, and the size it is shown at.
+fn draw(svg: &str, max_width: f32, scale: f32, max_side: f32) -> Result<(tiny_skia::Pixmap, (f32, f32)), String> {
     let options = usvg::Options { fontdb: fonts(), ..Default::default() };
     let tree = usvg::Tree::from_str(svg, &options).map_err(brief)?;
     let natural = tree.size();
@@ -204,8 +237,8 @@ pub fn rasterize(svg: &str, max_width: f32, scale: f32) -> Result<Raster, String
     let size = (w * fit, h * fit);
     let mut px_scale = fit * scale.max(0.5);
     let longest = w.max(h) * px_scale;
-    if longest > MAX_SIDE {
-        px_scale *= MAX_SIDE / longest;
+    if longest > max_side {
+        px_scale *= max_side / longest;
     }
     let (pw, ph) = ((w * px_scale).ceil().max(1.0) as u32, (h * px_scale).ceil().max(1.0) as u32);
     let mut pixmap = tiny_skia::Pixmap::new(pw, ph).ok_or("the picture is too large")?;
@@ -215,12 +248,7 @@ pub fn rasterize(svg: &str, max_width: f32, scale: f32) -> Result<Raster, String
     if drawn.is_err() {
         return Err("could not be drawn".into());
     }
-    let mut rgba = Vec::with_capacity((pw * ph * 4) as usize);
-    for p in pixmap.pixels() {
-        let c = p.demultiply();
-        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-    }
-    Ok(Raster { width: pw, height: ph, rgba, size })
+    Ok((pixmap, size))
 }
 
 #[cfg(test)]
@@ -303,6 +331,17 @@ mod tests {
         draws(Source::Math(r"\begin{aligned} a &= b + c \\ d &= \sum_{i=1}^n x_i^2 \end{aligned}"), &DARK);
         // Math is drawn at about the text's size: a line or two high.
         assert!(m.size.1 > 14.0 && m.size.1 < 80.0, "{:?}", m.size);
+    }
+
+    #[test]
+    fn pngs_are_pngs_within_their_side() {
+        scratch_cache();
+        let p = png(Source::Diagram(DiagramKind::Dot, "digraph { a -> b -> c }"), &LIGHT, 14.0, 600.0, 2.0, 4096.0).unwrap();
+        assert_eq!(&p.bytes[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(p.width > 10 && p.height > 10 && p.size.0 <= 600.0);
+        let p = png(Source::Diagram(DiagramKind::Dot, "digraph { a -> b -> c }"), &LIGHT, 14.0, 600.0, 4.0, 64.0).unwrap();
+        assert!(p.width.max(p.height) <= 64, "{}×{}", p.width, p.height);
+        assert!(png(Source::Math(r"\frac{1}{"), &LIGHT, 14.0, 600.0, 1.0, 4096.0).is_err());
     }
 
     #[test]

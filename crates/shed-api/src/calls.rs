@@ -190,6 +190,15 @@ pub enum Call {
     /// project, as for a file dropped in from elsewhere. Refused when
     /// something is there already; `path`'s folder must be there. → `Done`
     UploadFile(UploadFile),
+    /// A Markdown file's diagram (Mermaid, Graphviz's dot) or math (TeX)
+    /// drawn by the workspace, as Shed's desktop draws it, so the apps need
+    /// no renderer of their own. Changes nothing (a view-only workspace
+    /// draws too). A source that cannot be drawn is `Invalid`, with why in
+    /// one line. → `MarkdownPicture`
+    RenderMarkdownPicture(RenderMarkdownPicture),
+    /// Code blocks of a Markdown file coloured as the workspace colours
+    /// files, each by the language its fence names. → `CodeHighlights`
+    HighlightCode(HighlightCode),
 }
 
 impl Call {
@@ -215,6 +224,8 @@ impl Call {
                 | Call::BrowseFolders(_)
                 | Call::Browse(_)
                 | Call::GitBlame(_)
+                | Call::RenderMarkdownPicture(_)
+                | Call::HighlightCode(_)
         )
     }
 }
@@ -249,6 +260,10 @@ pub enum Reply {
     Browsed(Browsed),
     /// Per line of the file, from the first.
     Blame(Vec<BlameLine>),
+    MarkdownPicture(MarkdownPicture),
+    /// Per code block asked for, in order: per line, its coloured ranges
+    /// (none for a language not known).
+    CodeHighlights(Vec<Vec<Vec<Highlight>>>),
 }
 
 // ---------------------------------------------------------------- arguments
@@ -1250,4 +1265,111 @@ pub struct Browsed {
     pub parent: Option<String>,
     /// Its folders (hidden ones left out), by name.
     pub entries: Vec<FolderEntry>,
+}
+
+/// What `Call::RenderMarkdownPicture` draws.
+#[typeshare]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkdownPictureKind {
+    /// A ```mermaid block.
+    Mermaid,
+    /// A ```dot or ```graphviz block.
+    Dot,
+    /// `$$…$$` or a ```math block.
+    Math,
+}
+
+/// A diagram or math to draw (`Call::RenderMarkdownPicture`).
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderMarkdownPicture {
+    /// The project or AI tab the file is in.
+    pub tab: String,
+    pub kind: MarkdownPictureKind,
+    /// As written in the block, at most `MAX_MARKDOWN_SOURCE` bytes.
+    pub source: String,
+    /// The app's theme is dark (the colours when `colors` is not given).
+    pub dark: bool,
+    /// The colours to draw in, from the app's theme.
+    #[serde(default)]
+    pub colors: Option<MarkdownColors>,
+    /// The widest it may be, in logical pixels (CSS pixels, dp); never
+    /// enlarged. Rounded up to a step of 160, at most 2048.
+    pub width: u32,
+    /// Pixels per logical pixel (`devicePixelRatio`, the screen's density),
+    /// 1 to 4, rounded to a half.
+    pub scale: f32,
+}
+
+/// A theme's colours for drawing, as `#rrggbb`.
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownColors {
+    pub text: String,
+    /// What the picture sits on (its ground is drawn in it).
+    pub background: String,
+    pub accent: String,
+}
+
+/// The longest source `Call::RenderMarkdownPicture` draws, in bytes.
+#[typeshare]
+pub const MAX_MARKDOWN_SOURCE: u32 = 65_536;
+
+/// A drawn diagram or math (`Reply::MarkdownPicture`).
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownPicture {
+    /// A PNG (`image/png`), its longest side at most 4096 pixels.
+    pub picture: Picture,
+    /// The size to show it at, in logical pixels (its pixels are this
+    /// times about `scale`).
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Code blocks to colour (`Call::HighlightCode`).
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HighlightCode {
+    /// The project or AI tab the file is in.
+    pub tab: String,
+    /// At most 200 blocks and 1 MB of code in all.
+    pub blocks: Vec<CodeBlock>,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeBlock {
+    /// As the fence names it (`rust`, `py`, `sh`…).
+    pub lang: String,
+    pub code: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawing_and_colouring_markdown_change_nothing_and_read_as_json() {
+        let call: Call = serde_json::from_str(
+            r##"{"type":"RenderMarkdownPicture","content":{"tab":"t","kind":"mermaid","source":"graph TD; A-->B","dark":true,"width":600,"scale":2}}"##,
+        )
+        .unwrap();
+        let Call::RenderMarkdownPicture(r) = &call else { panic!("{call:?}") };
+        assert_eq!((r.kind, r.colors.as_ref(), r.width), (MarkdownPictureKind::Mermaid, None, 600));
+        assert!(!call.changes());
+        let code = Call::HighlightCode(HighlightCode { tab: "t".into(), blocks: vec![CodeBlock { lang: "rust".into(), code: "fn main() {}".into() }] });
+        assert!(!code.changes());
+        let json = serde_json::to_string(&code).unwrap();
+        assert!(json.contains(r#""blocks":[{"lang":"rust","code":"fn main() {}"}]"#), "{json}");
+        let reply = Reply::MarkdownPicture(MarkdownPicture { picture: Picture { media_type: "image/png".into(), data: "AA==".into() }, width: 10.0, height: 5.5 });
+        let back: Reply = serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap();
+        assert_eq!(back, reply);
+    }
 }

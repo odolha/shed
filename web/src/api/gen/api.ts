@@ -648,6 +648,12 @@ export interface ClosedName {
 	name: string;
 }
 
+export interface CodeBlock {
+	/** As the fence names it (`rust`, `py`, `sh`…). */
+	lang: string;
+	code: string;
+}
+
 export interface CommandTab {
 	folder: string;
 	command: string;
@@ -948,6 +954,14 @@ export interface GitStatus {
 	head?: string | null;
 }
 
+/** Code blocks to colour (`Call::HighlightCode`). */
+export interface HighlightCode {
+	/** The project or AI tab the file is in. */
+	tab: string;
+	/** At most 200 blocks and 1 MB of code in all. */
+	blocks: CodeBlock[];
+}
+
 export type InputItem =
 	/** Typed text (each character as a key press without modifiers). */
 	| { type: "Text", content: string }
@@ -1065,6 +1079,26 @@ export interface Login {
 	/** A code from the authenticator, or a recovery code. */
 	totp: string;
 	device: DeviceHello;
+}
+
+/** A theme's colours for drawing, as `#rrggbb`. */
+export interface MarkdownColors {
+	text: string;
+	/** What the picture sits on (its ground is drawn in it). */
+	background: string;
+	accent: string;
+}
+
+/** A drawn diagram or math (`Reply::MarkdownPicture`). */
+export interface MarkdownPicture {
+	/** A PNG (`image/png`), its longest side at most 4096 pixels. */
+	picture: Picture;
+	/**
+	 * The size to show it at, in logical pixels (its pixels are this
+	 * times about `scale`).
+	 */
+	width: number;
+	height: number;
 }
 
 export type MouseKind =
@@ -1369,6 +1403,38 @@ export interface RenameTab {
 	name?: string | null;
 }
 
+/** What `Call::RenderMarkdownPicture` draws. */
+export type MarkdownPictureKind =
+	/** A ```mermaid block. */
+	| "mermaid"
+	/** A ```dot or ```graphviz block. */
+	| "dot"
+	/** `$$…$$` or a ```math block. */
+	| "math";
+
+/** A diagram or math to draw (`Call::RenderMarkdownPicture`). */
+export interface RenderMarkdownPicture {
+	/** The project or AI tab the file is in. */
+	tab: string;
+	kind: MarkdownPictureKind;
+	/** As written in the block, at most `MAX_MARKDOWN_SOURCE` bytes. */
+	source: string;
+	/** The app's theme is dark (the colours when `colors` is not given). */
+	dark: boolean;
+	/** The colours to draw in, from the app's theme. */
+	colors?: MarkdownColors | null;
+	/**
+	 * The widest it may be, in logical pixels (CSS pixels, dp); never
+	 * enlarged. Rounded up to a step of 160, at most 2048.
+	 */
+	width: number;
+	/**
+	 * Pixels per logical pixel (`devicePixelRatio`, the screen's density),
+	 * 1 to 4, rounded to a half.
+	 */
+	scale: number;
+}
+
 export type Call =
 	/** A new running bench. → `Bench` */
 	| { type: "NewBench", content: NewBench }
@@ -1553,7 +1619,20 @@ export type Call =
 	 * project, as for a file dropped in from elsewhere. Refused when
 	 * something is there already; `path`'s folder must be there. → `Done`
 	 */
-	| { type: "UploadFile", content: UploadFile };
+	| { type: "UploadFile", content: UploadFile }
+	/**
+	 * A Markdown file's diagram (Mermaid, Graphviz's dot) or math (TeX)
+	 * drawn by the workspace, as Shed's desktop draws it, so the apps need
+	 * no renderer of their own. Changes nothing (a view-only workspace
+	 * draws too). A source that cannot be drawn is `Invalid`, with why in
+	 * one line. → `MarkdownPicture`
+	 */
+	| { type: "RenderMarkdownPicture", content: RenderMarkdownPicture }
+	/**
+	 * Code blocks of a Markdown file coloured as the workspace colours
+	 * files, each by the language its fence names. → `CodeHighlights`
+	 */
+	| { type: "HighlightCode", content: HighlightCode };
 
 /** A call on a workspace. Answered by one `Response` with the same id. */
 export interface Request {
@@ -1590,7 +1669,13 @@ export type Reply =
 	| { type: "Text", content: string }
 	| { type: "Browsed", content: Browsed }
 	/** Per line of the file, from the first. */
-	| { type: "Blame", content: BlameLine[] };
+	| { type: "Blame", content: BlameLine[] }
+	| { type: "MarkdownPicture", content: MarkdownPicture }
+	/**
+	 * Per code block asked for, in order: per line, its coloured ranges
+	 * (none for a language not known).
+	 */
+	| { type: "CodeHighlights", content: Highlight[][][] };
 
 export interface Response {
 	id: number;
@@ -2034,3 +2119,4 @@ export type ServerFrame =
 	| { type: "TunnelClosed", content: TunnelClosed };
 
 export const MAX_UPLOAD: number = 16777216;
+export const MAX_MARKDOWN_SOURCE: number = 65536;

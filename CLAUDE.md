@@ -127,7 +127,7 @@ Crates (`crates/`), lowest first:
   client (`ClientKind::Link`) and WSS client; `run.rs` (the task owning tree,
   subscriptions, watched terminals), `state.rs` (tree → `shed_api` state,
   private tabs scrubbed), `calls/` (calls → `ClientMsg`s, files, Git, logbook,
-  AI), `screen.rs` (terminals as styled text, key encoding), `topics.rs`,
+  AI; `render.rs` Markdown diagrams and math as PNGs for the apps), `screen.rs` (terminals as styled text, key encoding), `topics.rs`,
   `notify.rs`, `pairing.rs` (`shed nexus join/status/leave`). The keeper starts
   it (`link_loop` in `server.rs`). Tests: `crates/shed-link/tests/` (fake nexus;
   one with the real one).

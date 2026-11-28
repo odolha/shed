@@ -786,6 +786,13 @@ data class ClosedName (
 )
 
 @Serializable
+data class CodeBlock (
+	/// As the fence names it (`rust`, `py`, `sh`…).
+	val lang: String,
+	val code: String
+)
+
+@Serializable
 data class CommandTab (
 	val folder: String,
 	val command: String
@@ -1144,6 +1151,15 @@ data class GitStatus (
 	val head: String? = null
 )
 
+/// Code blocks to colour (`Call::HighlightCode`).
+@Serializable
+data class HighlightCode (
+	/// The project or AI tab the file is in.
+	val tab: String,
+	/// At most 200 blocks and 1 MB of code in all.
+	val blocks: List<CodeBlock>
+)
+
 @Serializable
 sealed class InputItem {
 	/// Typed text (each character as a key press without modifiers).
@@ -1288,6 +1304,26 @@ data class Login (
 	/// A code from the authenticator, or a recovery code.
 	val totp: String,
 	val device: DeviceHello
+)
+
+/// A theme's colours for drawing, as `#rrggbb`.
+@Serializable
+data class MarkdownColors (
+	val text: String,
+	/// What the picture sits on (its ground is drawn in it).
+	val background: String,
+	val accent: String
+)
+
+/// A drawn diagram or math (`Reply::MarkdownPicture`).
+@Serializable
+data class MarkdownPicture (
+	/// A PNG (`image/png`), its longest side at most 4096 pixels.
+	val picture: Picture,
+	/// The size to show it at, in logical pixels (its pixels are this
+	/// times about `scale`).
+	val width: Float,
+	val height: Float
 )
 
 @Serializable
@@ -1639,6 +1675,40 @@ data class RenameTab (
 	val name: String? = null
 )
 
+/// What `Call::RenderMarkdownPicture` draws.
+@Serializable
+enum class MarkdownPictureKind(val string: String) {
+	/// A ```mermaid block.
+	@SerialName("mermaid")
+	Mermaid("mermaid"),
+	/// A ```dot or ```graphviz block.
+	@SerialName("dot")
+	Dot("dot"),
+	/// `$$…$$` or a ```math block.
+	@SerialName("math")
+	Math("math"),
+}
+
+/// A diagram or math to draw (`Call::RenderMarkdownPicture`).
+@Serializable
+data class RenderMarkdownPicture (
+	/// The project or AI tab the file is in.
+	val tab: String,
+	val kind: MarkdownPictureKind,
+	/// As written in the block, at most `MAX_MARKDOWN_SOURCE` bytes.
+	val source: String,
+	/// The app's theme is dark (the colours when `colors` is not given).
+	val dark: Boolean,
+	/// The colours to draw in, from the app's theme.
+	val colors: MarkdownColors? = null,
+	/// The widest it may be, in logical pixels (CSS pixels, dp); never
+	/// enlarged. Rounded up to a step of 160, at most 2048.
+	val width: UInt,
+	/// Pixels per logical pixel (`devicePixelRatio`, the screen's density),
+	/// 1 to 4, rounded to a half.
+	val scale: Float
+)
+
 @Serializable
 sealed class Call {
 	/// A new running bench. → `Bench`
@@ -1951,6 +2021,19 @@ sealed class Call {
 	@Serializable
 	@SerialName("UploadFile")
 	data class UploadFile(val content: dev.shed.api.UploadFile): Call()
+	/// A Markdown file's diagram (Mermaid, Graphviz's dot) or math (TeX)
+	/// drawn by the workspace, as Shed's desktop draws it, so the apps need
+	/// no renderer of their own. Changes nothing (a view-only workspace
+	/// draws too). A source that cannot be drawn is `Invalid`, with why in
+	/// one line. → `MarkdownPicture`
+	@Serializable
+	@SerialName("RenderMarkdownPicture")
+	data class RenderMarkdownPicture(val content: dev.shed.api.RenderMarkdownPicture): Call()
+	/// Code blocks of a Markdown file coloured as the workspace colours
+	/// files, each by the language its fence names. → `CodeHighlights`
+	@Serializable
+	@SerialName("HighlightCode")
+	data class HighlightCode(val content: dev.shed.api.HighlightCode): Call()
 }
 
 /// A call on a workspace. Answered by one `Response` with the same id.
@@ -2035,6 +2118,14 @@ sealed class Reply {
 	@Serializable
 	@SerialName("Blame")
 	data class Blame(val content: List<BlameLine>): Reply()
+	@Serializable
+	@SerialName("MarkdownPicture")
+	data class MarkdownPicture(val content: dev.shed.api.MarkdownPicture): Reply()
+	/// Per code block asked for, in order: per line, its coloured ranges
+	/// (none for a language not known).
+	@Serializable
+	@SerialName("CodeHighlights")
+	data class CodeHighlights(val content: List<List<List<Highlight>>>): Reply()
 }
 
 @Serializable
@@ -2578,6 +2669,8 @@ sealed class ServerFrame {
 }
 
 const val MAX_UPLOAD: UInt = 16777216u
+
+const val MAX_MARKDOWN_SOURCE: UInt = 65536u
 
 const val API_VERSION: UInt = 1u
 const val MIN_API_VERSION: UInt = 1u

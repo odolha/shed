@@ -18,6 +18,8 @@ shed-git.workspace = true
 shed-review.workspace = true
 shed-logbook.workspace = true
 shed-project.workspace = true
+# Diagrams and math drawn for the apps, as the desktop draws them.
+shed-markdown = { workspace = true, features = ["render"] }
 anyhow.workspace = true
 async-channel.workspace = true
 base64.workspace = true

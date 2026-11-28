@@ -7789,6 +7789,7 @@ dependencies = [
  "shed-git",
  "shed-keeper",
  "shed-logbook",
+ "shed-markdown",
  "shed-model",
  "shed-nexus",
  "shed-project",

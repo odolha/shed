@@ -1373,6 +1373,33 @@ dialled again after a drop (1 s, doubling up to a minute). After `Hello` and
   the folders they leave empty (`shed_ai::prune_files`, hourly with the
   pictures).
 
+- **Markdown files' diagrams and math** (`Call::RenderMarkdownPicture`,
+  `calls/render.rs`): the apps parse a Markdown file themselves (to show
+  unsaved edits at once) but draw no diagrams: a ```mermaid or ```dot block,
+  `$$` or ```math goes to the workspace as its source, kind, the app's
+  theme colours (or just dark or light), the width it may take and the
+  screen's scale, and comes back as a PNG (Base64) with the size to show
+  it at. The link draws it with `shed_markdown::render` (built in with its
+  `render` feature: pure Rust, so the TUI-only and server builds have it
+  too), the same code and colours as the desktop's View, so the three
+  look alike and the apps ship no mermaid.js, KaTeX or Graphviz. Sources
+  over `MAX_MARKDOWN_SOURCE` (64 KB) are refused; widths are rounded up to
+  steps of 160 (at most 2048) and the scale to a half (1 to 4), so a little
+  resizing draws nothing again; pictures are at most 4096 pixels a side
+  and 8 MB. At most two drawings run at once, on blocking threads; a call
+  waits 20 s, and a drawing still going after that keeps its permit until
+  it ends, so a pathological source cannot take every thread; the
+  libraries' panics are caught (`render`). Results, and why a source cannot
+  be drawn (`Invalid`, one line, which the apps show under the source), are
+  kept by kind, source, colours, width step and scale (the newest 256, up
+  to 48 MB). It changes nothing, so view-only workspaces draw too; it
+  needs a project or AI tab that is not private. `mermaid-rs-renderer`
+  keeps a copy of the font it measures with under `$XDG_CACHE_HOME/mmdr` on
+  the workspace (the tests point it at a scratch folder).
+  `Call::HighlightCode` colours a file's code blocks (at most 200, 1 MB in
+  all) by their fences' languages (`shed_project::by_name`), as files are
+  coloured, for the apps' own code colours.
+
 Connectors must outlive newer workspaces: `AiEntry` and `Event` have an
 `Unknown` variant that is never sent, which the apps read any variant they
 do not know as (an unknown entry keeps its place, so indices stay right, and
