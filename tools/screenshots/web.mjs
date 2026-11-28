@@ -1,6 +1,7 @@
 // Takes the web app's screenshots for the docs (docs/images/web), against
 // the mock nexus, in a headless Chrome of its own (tools/e2e/cdp.mjs): the
-// overview, an AI tab and a terminal on a computer, and the AI tab on a phone.
+// overview, an AI tab and a terminal on a computer, and the AI tab and a
+// README in its View on a phone.
 // Mock data only. Start the mock and the app first, from web/:
 //   npm run mock & npm start
 //   node ../tools/screenshots/web.mjs        (from the repository root: node tools/screenshots/web.mjs)
@@ -60,6 +61,18 @@ try {
   await phone.waitFor(`document.querySelector('shed-ai-tab')`, 'the AI tab');
   await sleep(4000);
   await phone.screenshot(`${OUT}/phone-ai.png`);
+  // A README in its View: the project tab ("shed"), README.md.
+  const tabs = await phone.eval(`[...document.querySelectorAll('a[href*="/t/"]')].map((a) => [a.getAttribute('href'), a.innerText.split(String.fromCharCode(10))[0]])`);
+  const project = tabs.find(([, name]) => name === 'shed');
+  if (project) {
+    await phone.goto(`${APP}${project[0]}`);
+    await phone.click('shed-file-tree *', 'README.md', 'README.md in the tree');
+    await phone.waitFor(`document.querySelector('shed-md-view figure.drawn img')`, 'the README with its diagram');
+    await sleep(1500);
+    await phone.eval(`document.querySelector('shed-file-view .body').scrollTop = 160`);
+    await sleep(500);
+    await phone.screenshot(`${OUT}/phone-markdown.png`);
+  }
 } finally {
   await done(phone);
 }

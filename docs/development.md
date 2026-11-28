@@ -248,8 +248,8 @@ for a reason (clocks and timings in them differ on every run).
 The web app's (`docs/images/web/`): start the mock and the app (`npm run mock`
 and `npm start` in `web/`), then `node tools/screenshots/web.mjs` signs in to
 the mock in a headless Chrome of its own (`tools/e2e/cdp.mjs`) and takes the
-overview, an AI tab and a terminal at 1280×800, and the AI tab at a phone's
-size. The Android app's (`docs/images/android/`) come from its screen tests
+overview, an AI tab and a terminal at 1280×800, and the AI tab and the
+project's README in its View at a phone's size. The Android app's (`docs/images/android/`) come from its screen tests
 (`-Pshed.screenshots=DIR`, see [The Android app](#the-android-app)): `ai`,
 `ai-agent`, `ai-settings` and `terminal` are `ai-open-dark`,
 `ai-agent-sheet-dark`, `ai-settings-dark` and `terminal-select-dark` (and
@@ -394,7 +394,8 @@ pairs the keeper with `shed nexus join`, waits for the link, makes a bench
 with a terminal, a project and an AI tab through the API, and drives the web
 app in a headless Chrome over the DevTools protocol (`tools/e2e/cdp.mjs`, no
 packages): signing in, the overview, a reload, typing in the terminal, the
-logbook, a diff, a file, a prompt and its answer. Screenshots go to
+logbook, a diff, a file, the README in its View with a Mermaid diagram
+drawn by the workspace, a prompt and its answer. Screenshots go to
 `$E2E_DIR/shots`; everything else is removed after a run that passed
 (`E2E_KEEP=1` keeps the logs), and only the processes it started are stopped
 (the keeper with `shed stop` in its own environment). Needs Node 24.15+ (or

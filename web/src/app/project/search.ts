@@ -26,6 +26,8 @@ import { type Segment, rangeMarks, safeCut, segment, splitPath } from './highlig
 export interface OpenAt {
   path: string;
   line: number | null;
+  /** A Markdown file's heading (`#usage`), from a link in another. */
+  anchor?: string | null;
 }
 
 interface FileHits {

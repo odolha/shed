@@ -22,7 +22,7 @@ npm start        # the app on http://localhost:4200, /api proxied to the mock
 Sign in as `you` with the password `shed`; any six-digit code works but
 `000000`. The mock has a workspace `devbox` (two benches: terminals with a tiny
 fake shell, an AI tab with a scripted conversation, a sub-agent at work, Claude Code's notes and timers, files attached kept at a pretend path, a project tab with files and
-Git; a closed bench) and an offline `laptop`. A workspace `buildbox` asks to
+Git, whose README shows Markdown's View; a closed bench) and an offline `laptop`. A workspace `buildbox` asks to
 pair: approve it under Devices by typing its code `K7QF-2M9D`, or reject it
 from its row. Its switches:
 
@@ -34,6 +34,12 @@ from its row. Its switches:
 | `MOCK_LATENCY=300` | every answer comes that many ms late |
 | `MOCK_NO_REVIEW=1` | the AI review answers `unsupported` |
 | `MOCK_NTFY_TOPIC=https://ntfy.example.com/alerts-shed` | the nexus has a ntfy topic for phones (`PushInfo.ntfyTopic`) |
+
+The mock answers `RenderMarkdownPicture` with a pretend diagram (two boxes
+and an arrow) or formula in the colours asked for, as a PNG, and refuses a
+source starting with `oops` or `not a diagram` (to see how a diagram that
+cannot be drawn shows); `HighlightCode` colours Rust, TOML, JSON and Markdown
+blocks with its own rules.
 
 Notifications follow the nexus's rule: an AI tab that starts waiting or
 finishes a turn is sent live (a toast) while the page is in view; otherwise the
@@ -75,7 +81,7 @@ year and revalidates the rest. See
 | `src/app/bench/` | A bench's page: tab bar, new tabs, folder picker, bench actions |
 | `src/app/ai/` | AI tabs: conversation (following its end, `follow.ts`), Markdown, permissions and questions, sub-agents and what waits, prompt, the settings sheet, sessions, review |
 | `src/app/terminal/` | Terminals from the screen's text: re-wrapping, keys, key bar |
-| `src/app/logbook/`, `project/`, `git/` | The logbook; project tabs; Git |
+| `src/app/logbook/`, `project/`, `git/` | The logbook; project tabs (a Markdown file's View: `md-doc.ts` reads it into blocks, `md-view.ts` draws them, diagrams and math drawn by the workspace); Git |
 | `src/app/setup/`, `login/`, `devices/`, `settings/` | The account, devices (with when a sign-in ends) and pairing, push |
 | `public/` | Service worker (push, notification clicks), manifest, icons |
 | `mock/` | The pretend nexus |
@@ -85,8 +91,10 @@ year and revalidates the rest. See
 - Signals for state, `OnPush` everywhere, the built-in control flow, no
   NgModules.
 - Every string goes through `t()`; keys are flat and dotted by feature.
-- No `innerHTML` except Markdown, and that only through DOMPurify
-  (`src/app/ai/markdown.ts`). No inline scripts or styles in `index.html`, so a
+- No `innerHTML` except Claude's Markdown, and that only through DOMPurify
+  (`src/app/ai/markdown.ts`). Markdown files are read into data
+  (`project/md-doc.ts`) and their View is built by templates: nothing of a
+  file is set as HTML, and only `http(s)`/`mailto` links leave the app. No inline scripts or styles in `index.html`, so a
   strict Content-Security-Policy works: `default-src 'self'; img-src 'self' data:;
   style-src 'self' 'unsafe-inline'; connect-src 'self'` (Angular sets styles
   on elements, hence `unsafe-inline` for styles only).

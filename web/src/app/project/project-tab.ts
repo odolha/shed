@@ -26,6 +26,7 @@ import { tildify } from '../shared/tabs';
 import { type DiskChange, FileTree } from './file-tree';
 import { FileView } from './file-view';
 import { splitPath } from './highlight';
+import { isMarkdown } from './md-doc';
 import { QuickOpen, type QuickOpenData } from './quick-open';
 import { type OpenAt, ProjectSearch } from './search';
 
@@ -92,7 +93,9 @@ const memory = new Map<string, { mode: Mode; file: OpenAt | null }>();
               [line]="f.line"
               [changed]="fileTick()"
               [showBack]="narrow()"
+              [anchor]="f.anchor ?? null"
               (back)="file.set(null)"
+              (openLink)="openLink($event)"
             />
           } @else {
             <div class="placeholder">
@@ -280,6 +283,13 @@ export class ProjectTab {
     const view = this.fileView();
     if (view && this.file()?.path !== at.path && !(await view.mayLeave())) return;
     this.file.set({ ...at });
+  }
+
+  /** A link in a Markdown file: another file, at a heading, or a line (`#L12`). */
+  protected openLink(to: { path: string; anchor: string | null }): void {
+    const line = /^L(\d+)/.exec(to.anchor ?? '');
+    if (line && !isMarkdown(to.path)) void this.openFile({ path: to.path, line: Number(line[1]) });
+    else void this.openFile({ path: to.path, line: null, anchor: to.anchor });
   }
 
   protected async quickOpen(): Promise<void> {

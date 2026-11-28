@@ -23,6 +23,7 @@ import type {
 import { AiRuntime } from './ai.ts';
 import { logSearch, type Place } from './logbook.ts';
 import * as project from './project.ts';
+import { sketchPng } from './png.ts';
 import { Shell } from './terminal.ts';
 import { Fail, HOME, env, now, uid } from './util.ts';
 
@@ -48,6 +49,8 @@ const LOOKING = new Set<Call['type']>([
   'GitBranches',
   'BrowseFolders',
   'Browse',
+  'RenderMarkdownPicture',
+  'HighlightCode',
 ]);
 
 const NAMED_COLORS: Record<string, string> = {
@@ -678,6 +681,24 @@ async function dispatch(call: Call): Promise<Reply> {
       // Only Shed's desktop app renames, copies, deletes and drops files in.
       projectTabOf(call.content.tab);
       throw new Fail('unsupported', 'not in the pretend nexus');
+
+    // ---- Markdown files: drawings and code colours, as the workspace makes them
+    case 'RenderMarkdownPicture': {
+      projectTabOf(call.content.tab);
+      const c = call.content;
+      if (/^\s*(oops|not a diagram)/i.test(c.source)) throw new Fail('invalid', 'not a diagram: it starts with neither graph, flowchart nor sequenceDiagram');
+      const ground = c.colors?.background ?? (c.dark ? '#0e1116' : '#eceef2');
+      const ink = c.colors?.text ?? (c.dark ? '#dde1e8' : '#24292f');
+      const accent = c.colors?.accent ?? (c.dark ? '#ff8a57' : '#d45a28');
+      const math = c.kind === 'math';
+      const [w, h] = math ? [Math.min(260, 40 + c.source.length * 6), 34] : [Math.min(c.width || 420, 420), 140];
+      const scale = Math.min(4, Math.max(1, Math.round((c.scale || 1) * 2) / 2));
+      const data = sketchPng(w, h, scale, ground, ink, accent, math);
+      return { type: 'MarkdownPicture', content: { picture: { mediaType: 'image/png', data }, width: w, height: h } };
+    }
+    case 'HighlightCode':
+      projectTabOf(call.content.tab);
+      return { type: 'CodeHighlights', content: call.content.blocks.map((b) => project.highlight(b.code, project.langOfFence(b.lang))) };
 
     // ---- git
     case 'GitStatus':

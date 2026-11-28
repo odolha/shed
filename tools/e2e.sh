@@ -4,6 +4,7 @@
 # a keeper of its own (with a stand-in claude) and its link, pairs them with
 # `shed nexus join`, then drives the web app in a headless Chrome: signing in
 # with TOTP, the overview, a terminal, the logbook, a project's diff and file,
+# a README in its View (its diagram drawn by the workspace),
 # an AI tab (and a file uploaded for it). Screenshots go to $E2E_DIR/shots. Cleans up after itself,
 # stopping only what it started.
 #
@@ -53,7 +54,7 @@ printf '[user]\n\tname = you\n\temail = you@example.com\n[init]\n\tdefaultBranch
 # A project with Git history and a change.
 project=$HOME/projects/demo
 mkdir -p "$project/src" "$project/docs"
-printf '# Demo\n\nA project for the end-to-end test.\n' > "$project/README.md"
+printf '# Demo\n\nA project for the end-to-end test.\n\n```mermaid\nflowchart LR\n  A[web app] --> B[workspace]\n```\n' > "$project/README.md"
 printf 'fn main() {\n    println!("hello");\n}\n' > "$project/src/main.rs"
 printf 'crabs\n' > "$project/docs/🦀-emoji.md"
 printf 'one\ntwo\n' > "$project/notes.txt"

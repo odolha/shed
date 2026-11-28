@@ -107,7 +107,10 @@ toml = "0.8"
 const README = `# Shed
 
 A workbench for Linux and macOS: per project a **bench** with its own window,
-colour and tabs.
+colour and tabs[^tabs].
+
+> [!NOTE]
+> Benches keep running in the keeper while their windows are closed.
 
 ## Building
 
@@ -115,7 +118,27 @@ colour and tabs.
 cargo build
 \`\`\`
 
-See [the guide](docs/guide.md).
+| Binary | What | Size |
+|:-------|:-----|-----:|
+| \`shed\` | the windows and the CLI | 98 MB |
+| \`shedd\` | the keeper | 21 MB |
+
+## How it fits
+
+\`\`\`mermaid
+flowchart LR
+  shed[shed: windows] --> shedd[shedd: the keeper]
+  shedd --> pty[shells and Claude]
+\`\`\`
+
+![The logo](assets/logo.png)
+
+- [x] Benches and tabs
+- [ ] Windows on WSL
+
+See [the guide](docs/guide.md#keys), and $e^{i\\pi} + 1 = 0$ for good luck.
+
+[^tabs]: Terminals, projects, AI tabs and remote shells.
 `;
 
 const GUIDE = `# Guide
@@ -212,6 +235,11 @@ export function quickOpen(query: string, limit: number): FileMatch[] {
     .sort((a, b) => b.score - a.score)
     .slice(0, limit || 50)
     .map(({ path, hits }) => ({ path, hits }));
+}
+
+/** A code block's language by its fence's word (rust, toml…). */
+export function langOfFence(word: string): string | null {
+  return ({ rust: 'Rust', rs: 'Rust', toml: 'TOML', json: 'JSON', md: 'Markdown', markdown: 'Markdown' } as Record<string, string>)[word.toLowerCase()] ?? null;
 }
 
 function langOf(path: string): string | null {

@@ -1672,6 +1672,18 @@ What the web app shows:
   (Ctrl+P), search in files, and **Changes**: stage, unstage or discard files
   and hunks (discarding asks), commit (or amend), branches, history, Fetch,
   Pull and Push. Files are read only, apart from small text files.
+  **Markdown files** (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mdx`) open in
+  **View**, drawn as on the desktop: headings, lists and tasks, tables
+  (sideways scrolling when wide), code with its colours and **Copy**,
+  GitHub's alerts (`> [!NOTE]`), footnotes, front matter, the project's own
+  pictures, and diagrams (```mermaid, ```dot) and math (`$$`) drawn by the
+  workspace in the app's colours (one that cannot be drawn shows its source
+  and why). Tap a picture or diagram for its full size. Links to the web open
+  in a new tab, `#anchors` go to their heading, links to the project's files
+  open them (at the heading they name); others are not links. **Edit** shows
+  the text (to change and save it where small files can be changed); what
+  you type shows in View before it is saved (marked **Unsaved**). Each
+  file stays in the mode you left it in while the app is open.
 - **Logbook** (on each workspace, and in a bench's menu): commands with their
   exit status, folder and time; search a tab, its bench, or everything, and
   `tag:label`.
@@ -1718,7 +1730,7 @@ On a phone (a screen narrower than 700 pixels) the web app makes room:
   home bar. A long press opens what a right-click does on a computer (a tab's
   menu, a session's), on iPhone too.
 
-<img src="images/web/phone-ai.png" alt="The web app's AI tab on a phone" width="300">
+<img src="images/web/phone-ai.png" alt="The web app's AI tab on a phone" width="300"> <img src="images/web/phone-markdown.png" alt="A README in its View on a phone: an alert, code, a table and a diagram drawn by the workspace" width="300">
 
 **Add to Home Screen** installs it as an app (on iPhone, needed for
 notifications). Private tabs are listed, never shown: what is in them stays on

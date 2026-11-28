@@ -306,6 +306,12 @@ async function main() {
     await browser.waitFor(`document.querySelector('shed-file-view')?.innerText.includes('fn main')`, 'the file');
     await browser.screenshot(`${SHOTS}/06-file.png`);
 
+    say('the project: a README in its View, its diagram drawn by the workspace');
+    await browser.click('shed-file-tree *', 'README.md', 'README.md in the tree');
+    await browser.waitFor(`document.querySelector('shed-md-view h1')?.innerText.includes('Demo')`, 'the README in its View');
+    await browser.waitFor(`document.querySelector('shed-md-view figure.drawn img')?.naturalWidth > 0`, 'the diagram, drawn', 30000);
+    await browser.screenshot(`${SHOTS}/06-readme.png`);
+
     say('the AI tab: a prompt and the conversation (a stand-in claude)');
     await browser.goto(`${URL_}/w/${ws.id}/b/${bench}/t/${aiTab}`);
     await browser.type('shed-ai-prompt textarea', 'count the lines');

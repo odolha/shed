@@ -1,7 +1,9 @@
 /**
  * A file of the project, read only: text with line numbers, coloured by the
  * workspace's highlights; pictures; a word on binary or too large files. A
- * small text file can be changed whole (`WriteFile`).
+ * small text file can be changed whole (`WriteFile`). A Markdown file opens
+ * in its View (`MdView`), with Edit beside it: the mode is kept per file for
+ * the session, and the View shows what is being edited, unsaved.
  */
 
 import {
@@ -29,6 +31,8 @@ import { Notices } from '../../ui/notices';
 import { Tooltip } from '../../ui/tooltip';
 import { pictureUrl } from '../shared/diff-view';
 import { type Segment, fileSize, highlightLine, splitPath } from './highlight';
+import { isMarkdown } from './md-doc';
+import { type MdOpen, MdView } from './md-view';
 
 interface Line {
   n: number;
@@ -38,10 +42,14 @@ interface Line {
 /** Files up to this size can be edited here. */
 const EDITABLE = 256 * 1024;
 
+type MdMode = 'view' | 'edit';
+/** Each Markdown file's mode, while the app runs. */
+const mdModes = new Map<string, MdMode>();
+
 @Component({
   selector: 'shed-file-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Icon, TPipe, Tooltip, FormsModule],
+  imports: [Icon, TPipe, Tooltip, FormsModule, MdView],
   template: `
     <div class="head">
       @if (showBack()) {
@@ -59,14 +67,27 @@ const EDITABLE = 256 * 1024;
         }
       }
       <span class="grow"></span>
-      @if (file()?.kind === 'text' && !editing()) {
+      @if (md()) {
+        @if (mdMode() === 'view' && unsaved()) {
+          <span class="chip small nowrap">{{ 'md.unsaved' | t }}</span>
+        }
+        <div class="seg" role="group" [attr.aria-label]="'md.mode' | t">
+          <button class="btn small" [class.on]="mdMode() === 'view'" [attr.aria-pressed]="mdMode() === 'view'" (click)="setMode('view')" [shedTip]="'md.view.tip' | t">
+            <shed-icon name="eye" [size]="13" /><span class="label">{{ 'md.view' | t }}</span>
+          </button>
+          <button class="btn small" [class.on]="mdMode() === 'edit'" [attr.aria-pressed]="mdMode() === 'edit'" (click)="setMode('edit')" [shedTip]="'md.edit.tip' | t">
+            <shed-icon name="pencil" [size]="13" /><span class="label">{{ 'common.edit' | t }}</span>
+          </button>
+        </div>
+      }
+      @if (file()?.kind === 'text' && !editing() && !(md() && mdMode() === 'view')) {
         <button class="icon-btn small" [class.on]="wrap()" (click)="wrap.set(!wrap())" [shedTip]="'project.wrap' | t">
           <shed-icon name="view-list" [size]="15" />
         </button>
         <button class="icon-btn small" (click)="copyAll()" [shedTip]="'project.copyFile' | t">
           <shed-icon name="copy" [size]="15" />
         </button>
-        @if (canEdit()) {
+        @if (canEdit() && !md()) {
           <button class="btn small ghost" (click)="startEdit()">
             <shed-icon name="pencil" [size]="13" />{{ 'common.edit' | t }}
           </button>
@@ -90,12 +111,22 @@ const EDITABLE = 256 * 1024;
         @let f = file()!;
         @switch (f.kind) {
           @case ('text') {
-            @if (editing()) {
+            @if (md() && mdMode() === 'view') {
+              <shed-md-view
+                [workspace]="workspace()"
+                [tab]="tab()"
+                [path]="path()"
+                [text]="editing() ? draft() : (f.text ?? '')"
+                [changed]="changed()"
+                [anchor]="anchor()"
+                (open)="openLink.emit($event)"
+              />
+            } @else if (editing()) {
               <div class="edit">
-                <textarea class="textarea mono" [(ngModel)]="draft" spellcheck="false" [attr.aria-label]="path()"></textarea>
+                <textarea class="textarea mono" [ngModel]="draft()" (ngModelChange)="draft.set($event)" spellcheck="false" [attr.aria-label]="path()"></textarea>
                 <div class="row">
                   <span class="grow"></span>
-                  <button class="btn ghost" (click)="editing.set(false)" [disabled]="saving()">{{ 'common.cancel' | t }}</button>
+                  <button class="btn ghost" (click)="cancel()" [disabled]="saving()">{{ 'common.cancel' | t }}</button>
                   <button class="btn primary" (click)="save()" [disabled]="saving()">{{ 'common.save' | t }}</button>
                 </div>
               </div>
@@ -148,6 +179,15 @@ const EDITABLE = 256 * 1024;
     }
     .nowrap {
       white-space: nowrap;
+    }
+    .seg {
+      display: inline-flex;
+      gap: 2px;
+    }
+    @media (max-width: 640px) {
+      .seg .label {
+        display: none;
+      }
     }
     .body {
       flex: 1 1 auto;
@@ -224,7 +264,11 @@ export class FileView {
   /** Bumped when the file may have changed on disk. */
   readonly changed = input(0);
   readonly showBack = input(false);
+  /** A Markdown file's anchor to show (`#usage`). */
+  readonly anchor = input<string | null>(null);
   readonly back = output<void>();
+  /** A link in a Markdown file's View to another file of the project. */
+  readonly openLink = output<MdOpen>();
 
   private readonly store = inject(WorkspacesStore);
   private readonly notices = inject(Notices);
@@ -238,11 +282,14 @@ export class FileView {
   protected readonly actual = signal(false);
   protected readonly editing = signal(false);
   protected readonly saving = signal(false);
-  protected draft = '';
+  protected readonly draft = signal('');
+  protected readonly mdMode = signal<MdMode>('view');
   private seq = 0;
 
   protected readonly parts = computed(() => splitPath(this.path()));
   protected readonly pic = computed(() => pictureUrl(this.file()?.picture));
+  protected readonly md = computed(() => isMarkdown(this.path()) && this.file()?.kind === 'text');
+  protected readonly unsaved = computed(() => this.editing() && this.draft() !== (this.file()?.text ?? ''));
   protected readonly canEdit = computed(() => {
     const f = this.file();
     return !!f && f.kind === 'text' && f.size <= EDITABLE && this.store.canChange(this.workspace());
@@ -264,6 +311,7 @@ export class FileView {
       untracked(() => {
         this.file.set(null);
         this.editing.set(false);
+        this.mdMode.set(this.anchor() ? 'view' : (mdModes.get(modeKey(ws, tab, path)) ?? 'view'));
         void this.load(ws, tab, path);
       });
     });
@@ -301,8 +349,20 @@ export class FileView {
   }
 
   protected startEdit(): void {
-    this.draft = this.file()?.text ?? '';
+    this.draft.set(this.file()?.text ?? '');
     this.editing.set(true);
+  }
+
+  /** View or Edit, for a Markdown file; Edit edits at once where it can. */
+  protected setMode(mode: MdMode): void {
+    this.mdMode.set(mode);
+    mdModes.set(modeKey(this.workspace(), this.tab(), this.path()), mode);
+    if (mode === 'edit' && this.canEdit() && !this.editing()) this.startEdit();
+  }
+
+  protected cancel(): void {
+    this.editing.set(false);
+    if (this.md()) this.setMode('view');
   }
 
   protected async save(): Promise<void> {
@@ -311,13 +371,16 @@ export class FileView {
     const path = this.path();
     this.saving.set(true);
     const ok = await this.notices.run(
-      this.store.call(ws, { type: 'WriteFile', content: { tab, path, text: this.draft } }, 'Done'),
+      this.store.call(ws, { type: 'WriteFile', content: { tab, path, text: this.draft() } }, 'Done'),
     );
     this.saving.set(false);
     if (ok === undefined) return;
-    this.editing.set(false);
     this.notices.info(t('project.saved'));
+    // A Markdown file in Edit goes on being edited, from what was saved.
+    const keepEditing = this.md() && this.mdMode() === 'edit';
+    if (!keepEditing) this.editing.set(false);
     await this.load(ws, tab, path, true);
+    if (keepEditing && this.editing()) this.draft.set(this.file()?.text ?? this.draft());
   }
 
   private async load(ws: string, tab: string, path: string, quiet = false): Promise<void> {
@@ -328,6 +391,7 @@ export class FileView {
       if (seq !== this.seq) return;
       this.file.set(f);
       this.error.set(null);
+      if (this.md() && this.mdMode() === 'edit' && this.canEdit() && !this.editing()) this.startEdit();
     } catch (e) {
       if (seq !== this.seq) return;
       this.error.set(errorText(e));
@@ -336,7 +400,11 @@ export class FileView {
 
   /** Asks before leaving unsaved edits (the project tab calls it). */
   async mayLeave(): Promise<boolean> {
-    if (!this.editing() || this.draft === this.file()?.text) return true;
+    if (!this.editing() || this.draft() === this.file()?.text) return true;
     return this.dialogs.confirm({ title: t('project.unsaved'), ok: t('project.discardEdits'), danger: true });
   }
+}
+
+function modeKey(ws: string, tab: string, path: string): string {
+  return `${ws}\n${tab}\n${path}`;
 }
