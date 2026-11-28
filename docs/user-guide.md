@@ -1760,7 +1760,7 @@ still work.
 
 <img src="images/android/lock.png" alt="Shed locked on the phone" width="200"> <img src="images/android/settings-lock.png" alt="Settings: security alerts always on, and when the app locks" width="200"> <img src="images/android/devices.png" alt="Devices, with when each sign-in ends" width="200">
 
-<img src="images/android/ai.png" alt="An AI tab on the phone" width="200"> <img src="images/android/ai-agent.png" alt="A sub-agent's sheet: what it was asked, its steps" width="200"> <img src="images/android/ai-settings.png" alt="The AI tab's settings sheet: model, effort, mode, follow, browser, folders" width="200"> <img src="images/android/terminal.png" alt="A terminal on the phone, re-wrapped, with text selected" width="200">
+<img src="images/android/markdown.png" alt="A README in its View: an alert, coloured code, a table and a diagram" width="200"> <img src="images/android/markdown-light.png" alt="The same in the light theme" width="200"> <img src="images/android/ai.png" alt="An AI tab on the phone" width="200"> <img src="images/android/ai-agent.png" alt="A sub-agent's sheet: what it was asked, its steps" width="200"> <img src="images/android/ai-settings.png" alt="The AI tab's settings sheet: model, effort, mode, follow, browser, folders" width="200"> <img src="images/android/terminal.png" alt="A terminal on the phone, re-wrapped, with text selected" width="200">
 
 - **Workspaces**: each linked computer, online or when it was last seen, with
   its benches (in their colours), how many AI tabs work or wait for you, and
@@ -1824,7 +1824,13 @@ still work.
   Copy Folder and **Run in a New Terminal…**, which asks, then opens a tab in
   its folder that runs it), **project files** (tree, Quick Open, search, a
   file viewer with colours; a long press on a file or folder offers Open,
-  Copy Path and Copy Relative Path) and **Git** (stage, unstage or discard by hunk, commit, history,
+  Copy Path and Copy Relative Path; Markdown files open in **View**, drawn
+  as in the web app and on the desktop: alerts, coloured code with Copy,
+  tables that scroll sideways, tasks, footnotes, the project's pictures, and
+  diagrams and math drawn by the workspace in the app's colours; tap a
+  picture or diagram for its full size; links to the project's files open
+  them, `#anchors` scroll, the web's open in the browser; **Text** shows the
+  file as text, and each file keeps its choice while the app runs) and **Git** (stage, unstage or discard by hunk, commit, history,
   branches, fetch, pull, push; pull down to look again, as in **Devices**).
 - **Devices**: everything signed in or paired (with when a phone's or
   desktop's sign-in ends), revoking (with a code), and

@@ -254,7 +254,8 @@ project's README in its View at a phone's size. The Android app's (`docs/images/
 `ai-agent`, `ai-settings` and `terminal` are `ai-open-dark`,
 `ai-agent-sheet-dark`, `ai-settings-dark` and `terminal-select-dark` (and
 `lock`, `settings-lock` and `devices`: `lock-dark`, `settings-lock-dark` and
-`devices-dark`) scaled to 480 pixels wide, and `phone.png` three of them side by side, reduced to 256
+`devices-dark`, and `markdown` and `markdown-light`: `markdown-readme-dark`
+and `markdown-readme-light`) scaled to 480 pixels wide, and `phone.png` three of them side by side, reduced to 256
 colours to keep them small.
 
 `cargo run -p shed-desktop --example icon_preview -- sheet.png [template.svg]` draws a

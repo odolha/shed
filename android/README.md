@@ -4,8 +4,9 @@ The Android app reaches your Shed workspaces through your nexus (see
 [Reaching Shed from elsewhere](../docs/user-guide.md#reaching-shed-from-elsewhere)):
 benches and tabs, AI tabs (the conversation, sub-agents and background tasks,
 Claude Code's notes and timers, permissions, questions, prompts with photos and
-files, sessions, drafts, review), terminals, the logbook, project files,
-search and Git. Native Kotlin with Jetpack Compose; no Google Play Services, so
+files, sessions, drafts, review), terminals, the logbook, project files
+(Markdown files drawn in a View, their diagrams and math drawn by the
+workspace), search and Git. Native Kotlin with Jetpack Compose; no Google Play Services, so
 it builds from source and suits F-Droid.
 
 ![An AI tab, a sub-agent's steps and a terminal on the phone (drawn by the screen tests)](../docs/images/android/phone.png)
@@ -133,12 +134,13 @@ nexus push, in one of two ways, never through Google:
 | `data/` | The account (token sealed with a Keystore AES-GCM key, one that needs an unlock while the lock is on; older tokens moved under it at the first unlock) and the app's settings |
 | `lock/` | The app lock: when it locks (`AppLock`, `LockAfter`) |
 | `push/` | How pushes come (`pushMode`: a ntfy topic or UnifiedPush), UnifiedPush registering, the endpoint to the nexus, notifications |
-| `ui/` | Compose screens: `Nav.kt` (routes, `shed://` links, live notifications as a snackbar; `LiveNotice.kt` their text), `workspaces/`, `bench/`, `ai/` (transcript, Markdown, prompt, sessions, drafts, review), `terminal/` (screen model, re-wrapping, selecting), `logbook/`, `project/`, `git/`, `devices/`, `settings/`, `common/` (scaffold, long-press menus, the lists' scrollbar) |
+| `ui/` | Compose screens: `Nav.kt` (routes, `shed://` links, live notifications as a snackbar; `LiveNotice.kt` their text), `workspaces/`, `bench/`, `ai/` (transcript, Markdown, prompt, sessions, drafts, review), `terminal/` (screen model, re-wrapping, selecting), `logbook/`, `project/` (`MarkdownFile.kt`: a Markdown file's View, drawn from `ai/Markdown.kt`'s `parseDoc`, its pictures, diagrams and code colours asked of the workspace and kept for the run), `git/`, `devices/`, `settings/`, `common/` (scaffold, long-press menus, the lists' scrollbar) |
 | `ShedApp.kt`, `MainActivity.kt` | The session (connects in the foreground and unlocked, rests a minute after), the lock (`ui/lock/LockScreen.kt`), hiding from the task switcher |
 
 Tests (`app/src/test`) run on the JVM: JSON round-trips (and what a newer
 workspace may send), the socket against a fake nexus (MockWebServer), sub-agent
-and timer wording, terminal re-wrapping and selecting, the Markdown reader, text
+and timer wording, terminal re-wrapping and selecting, the Markdown reader (and Markdown files
+as their View reads them: anchors, links, pictures, alerts, footnotes), text
 ranges from the API (UTF-16 positions, used as Kotlin strings index them),
 the AI tab's following and jumps (`ui/ai/Follow.kt`) and its settings sheet,
 the scrollbar's estimate (`ui/common/Scrollbar.kt`), the long-press menus,
@@ -149,5 +151,5 @@ dark and light (the AI tab: opened, scrolled up, typing, limits, settings,
 agents, the scrollbar, your message's menu; against a pretend nexus,
 `FakeNexus.kt`, which also answers HTTP routes: the menus of benches, the
 logbook and files, selecting in a terminal, the Devices with when sign-ins
-end; and the lock screen and the lock's settings), as pictures to look at; nothing is compared, so they never fail
+end; a README in its View with a diagram, and its text; and the lock screen and the lock's settings), as pictures to look at; nothing is compared, so they never fail
 on a pixel.

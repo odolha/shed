@@ -111,6 +111,15 @@ import dev.shed.ui.theme.LocalShed
 import dev.shed.ui.theme.Mono
 import dev.shed.ui.theme.ShedColors
 import dev.shed.ui.workspaceState
+import dev.shed.ui.ai.Markdown
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 
 /** A project tab: its files as a tree, quick open, a file viewer, search in files; Git from the top bar. */
@@ -119,6 +128,7 @@ fun ProjectScreen(nav: NavController, ws: String, bench: Bench, tab: ApiTab, pro
     var page by rememberSaveable { mutableIntStateOf(0) }
     var file by rememberSaveable { mutableStateOf<String?>(null) }
     var line by rememberSaveable { mutableIntStateOf(0) }
+    var anchor by rememberSaveable { mutableStateOf<String?>(null) }
     var quickOpen by rememberSaveable { mutableStateOf(false) }
     val home = workspaceState(ws)?.home.orEmpty()
     BackHandler(enabled = file != null) { file = null }
@@ -143,22 +153,33 @@ fun ProjectScreen(nav: NavController, ws: String, bench: Bench, tab: ApiTab, pro
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
             val open = file
             if (open != null) {
-                FileViewer(ws, tab.id, open, line, refresh.intValue)
+                FileViewer(ws, tab.id, open, line, refresh.intValue, anchor) { path, at ->
+                    // A link in a Markdown file: another file, at a heading or a line (`#L12`).
+                    val lineAt = at?.let { Regex("^L(\\d+)").find(it) }?.groupValues?.get(1)?.toIntOrNull()
+                    file = path
+                    if (lineAt != null && !Markdown.isMarkdown(path)) {
+                        line = lineAt
+                        anchor = null
+                    } else {
+                        line = 0
+                        anchor = at
+                    }
+                }
             } else {
                 PrimaryTabRow(selectedTabIndex = page) {
                     Tab(page == 0, { page = 0 }, text = { Text(stringResource(R.string.project_files)) })
                     Tab(page == 1, { page = 1 }, text = { Text(stringResource(R.string.project_search)) })
                 }
                 if (page == 0) {
-                    FileTree(ws, tab.id, project.root, refresh.intValue) { file = it; line = 0 }
+                    FileTree(ws, tab.id, project.root, refresh.intValue) { file = it; line = 0; anchor = null }
                 } else {
-                    SearchPage(ws, tab.id) { path, at -> file = path; line = at }
+                    SearchPage(ws, tab.id) { path, at -> file = path; line = at; anchor = null }
                 }
             }
         }
     }
     if (quickOpen) {
-        QuickOpenDialog(ws, tab.id, onPick = { file = it; line = 0 }, onDismiss = { quickOpen = false })
+        QuickOpenDialog(ws, tab.id, onPick = { file = it; line = 0; anchor = null }, onDismiss = { quickOpen = false })
     }
 }
 
@@ -308,7 +329,7 @@ fun highlightLine(text: String, highlights: List<Highlight>, shed: ShedColors): 
 }
 
 @Composable
-private fun FileViewer(ws: String, tab: String, path: String, line: Int, version: Int) {
+private fun FileViewer(ws: String, tab: String, path: String, line: Int, version: Int, anchor: String?, onOpen: (String, String?) -> Unit) {
     val session = LocalSession.current
     val context = LocalContext.current
     val shed = LocalShed.current
@@ -327,7 +348,29 @@ private fun FileViewer(ws: String, tab: String, path: String, line: Int, version
         FileKind.Picture -> c.picture?.let { PictureView(it, Modifier.fillMaxWidth().padding(8.dp)) }
         FileKind.Binary -> EmptyNote(stringResource(R.string.project_binary))
         FileKind.TooLarge -> EmptyNote(stringResource(R.string.project_too_large))
-        FileKind.Text -> {
+        FileKind.Text -> Column(Modifier.fillMaxSize()) {
+            val markdown = Markdown.isMarkdown(path)
+            // A Markdown file: View (drawn) or its text, kept per file; a heading asked for shows in View.
+            LaunchedEffect(path, anchor, line) {
+                if (markdown && anchor != null) MdModes.setText(ws, tab, path, false)
+                // A search hit's line shows in the text.
+                else if (markdown && line > 0) MdModes.setText(ws, tab, path, true)
+            }
+            val asText = !markdown || MdModes.text(ws, tab, path)
+            if (markdown) {
+                SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).semantics { contentDescription = context.getString(R.string.md_mode) }) {
+                    SegmentedButton(!asText, { MdModes.setText(ws, tab, path, false) }, SegmentedButtonDefaults.itemShape(0, 2), colors = SegmentedButtonDefaults.colors(activeContainerColor = shed.accent.copy(alpha = 0.18f), activeContentColor = shed.text, activeBorderColor = shed.divider, inactiveBorderColor = shed.divider), icon = {
+                        Icon(Icons.Outlined.Visibility, null, Modifier.size(SegmentedButtonDefaults.IconSize))
+                    }) { Text(stringResource(R.string.md_view)) }
+                    SegmentedButton(asText, { MdModes.setText(ws, tab, path, true) }, SegmentedButtonDefaults.itemShape(1, 2), colors = SegmentedButtonDefaults.colors(activeContainerColor = shed.accent.copy(alpha = 0.18f), activeContentColor = shed.text, activeBorderColor = shed.divider, inactiveBorderColor = shed.divider), icon = {
+                        Icon(Icons.Outlined.Code, null, Modifier.size(SegmentedButtonDefaults.IconSize))
+                    }) { Text(stringResource(R.string.md_text)) }
+                }
+            }
+            if (!asText) {
+                MarkdownFileView(ws, tab, path, c.text.orEmpty(), version, anchor, onOpen)
+                return@Column
+            }
             val text = c.text.orEmpty()
             val highlights = c.highlights.orEmpty()
             val lines = remember(text, highlights, shed) {
