@@ -1800,6 +1800,7 @@ impl Keeper {
     ) -> Result<(), String> {
         let store = self.cfg.store.as_ref().ok_or("saving is turned off")?;
         let remote = tab.remote_info().is_some();
+        self.refresh_remote_command(tab);
         for pane in &mut tab.panes {
             let sp = panes.iter().find(|(id, _)| *id == pane.id).map(|(_, p)| p.clone());
             let restore = store.scrollback(&saved.name, pane.id).map(|text| shed_save::restored_scrollback(&text, &saved.saved));
@@ -2581,6 +2582,9 @@ impl Keeper {
     fn reconnect_remote(&self, tab: TabId) {
         use nix::sys::signal::{Signal, kill};
         let mut st = self.lock();
+        if let Some(t) = st.tree.tab_mut(tab) {
+            self.refresh_remote_command(t);
+        }
         let Some(t) = st.tree.tab(tab).filter(|t| t.remote_info().is_some()) else { return };
         let panes: Vec<(PaneId, Option<String>)> =
             t.panes.iter().map(|p| (p.id, p.setup.startup.first().filter(|c| c.contains(" remote connect ")).cloned())).collect();
@@ -2604,6 +2608,23 @@ impl Keeper {
                     rt.after_prompt.push_back((command, true));
                     self.send_after_prompt(&mut st, pane);
                 }
+            }
+        }
+    }
+
+    /// A remote tab's `shed remote connect` names the `shed` it was made
+    /// with, by its full path: written again with this keeper's own, so a
+    /// tab saved by a build since moved or deleted still connects.
+    fn refresh_remote_command(&self, tab: &mut Tab) {
+        let (Some(shed), TabKind::Remote(r)) = (&self.cfg.shed_bin, &tab.kind) else { return };
+        let command = remote_command(shed, &r.host, &r.id);
+        for pane in &mut tab.panes {
+            if let Some(first) = pane.setup.startup.first_mut()
+                && first.contains(" remote connect ")
+                && *first != command
+            {
+                info!(pane = ?pane.id, "a remote tab's connect command points at another shed: rewritten");
+                *first = command.clone();
             }
         }
     }

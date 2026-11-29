@@ -351,6 +351,9 @@ into a `PushReview` the Changes panel shows until confirmed.
 
 A remote tab (`TabKind::Remote { host, id }`) is a terminal tab whose pane runs
 `shed remote connect HOST ID`, again whenever the bench loads (the pane's startup).
+That command names `shed` by its full path; loading the tab and reconnecting it
+write it again with the keeper's own (`refresh_remote_command`), so a tab saved
+by a build since moved or deleted still connects.
 Each connect notes the host first in `~/.local/state/shed/remote-hosts`; the
 hosts offered for a new remote tab (`shed_client::remote::known_hosts`) are those,
 then the running benches' remote tabs', then the saved benches' (latest saved

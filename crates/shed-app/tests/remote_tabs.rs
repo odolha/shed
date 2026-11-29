@@ -198,6 +198,37 @@ fn two_tabs_share_a_remote_shell() {
     tree_until(&mut c, "the duplicate gone", |t| t.tab(dup.id).is_none());
     server.shells_until("ended the duplicate's shell", |s| s == [(id.clone(), 1)]);
 
+    // Saved by a `shed` since moved or deleted (its full path is in the
+    // saved command): loaded again, it connects with this keeper's own.
+    c.msg(ClientMsg::CloseBench { bench });
+    tree_until(&mut c, "the bench closed", |t| t.bench(bench).is_none());
+    let file = dir.path().join("benches/work.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let shed = PathBuf::from(env!("CARGO_BIN_EXE_shed"));
+    assert!(text.contains(&shed.display().to_string()), "{text}");
+    std::fs::write(&file, text.replace(&shed.display().to_string(), "/gone/target/release/shed")).unwrap();
+    let joins = attaches();
+    c.msg(ClientMsg::Show(ShowTarget::Load { name: "work".into() }));
+    let bench = c.until("loaded", |f, _| match f {
+        Frame::Keeper(KeeperMsg::Show { bench }) => Some(*bench),
+        _ => None,
+    });
+    c.msg(ClientMsg::Attach { bench: Some(bench) });
+    let tree = tree_until(&mut c, "the remote tab back", |t| t.bench(bench).is_some_and(|b| b.tabs.iter().any(|t| t.remote_info().is_some_and(|r| r.id == id))));
+    let back = tree.bench(bench).unwrap().tabs.iter().find(|t| t.remote_info().is_some_and(|r| r.id == id)).unwrap().clone();
+    let startup = back.panes[0].setup.startup.first().cloned().unwrap_or_default();
+    assert!(startup.contains(&shed.display().to_string()) && !startup.contains("/gone/"), "{startup}");
+    let pane = back.panes[0].id;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while attaches() == joins {
+        assert!(Instant::now() < deadline, "never joined again: {startup}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    c.output_until(pane, "\x1bc");
+    c.input(pane, "echo back-$((2*21))\r");
+    c.output_until(pane, "back-42");
+    let first_tab = back.id;
+
     // Ending it ends it on the server, and the tab goes.
     c.msg(ClientMsg::EndRemoteTab { tab: first_tab });
     tree_until(&mut c, "the first tab gone", |t| t.tab(first_tab).is_none());
