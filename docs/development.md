@@ -262,7 +262,8 @@ colours to keep them small.
 sheet of the bench icon in every colour, at launcher and Dock sizes, on dark and
 light, beside Shed's icon (with a template, that one instead of the built-in);
 `--example app_icons -- <dir>` writes the app icon's hicolor tree, as the packages
-do.
+do. `--example icon_marks -- docs/images/icon-marks.png` redraws the docs'
+picture of the icon marks (plain, at work, parked, both).
 
 ## macOS
 

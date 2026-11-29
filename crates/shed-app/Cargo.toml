@@ -13,7 +13,7 @@ path = "src/main.rs"
 default = ["gui", "tui"]
 # The windows (GPUI). Without it, `shed` is the CLI and the terminal
 # interface: a server build, with no display libraries.
-gui = ["dep:gpui", "dep:gpui_platform", "dep:image", "dep:raw-window-handle", "dep:x11rb", "shed-markdown/render"]
+gui = ["dep:gpui", "dep:gpui_platform", "dep:image", "dep:raw-window-handle", "dep:x11rb", "shed-markdown/render", "shed-desktop/launcher-entry"]
 # `shed tui`, Shed in a terminal (ratatui).
 tui = ["dep:shed-tui"]
 

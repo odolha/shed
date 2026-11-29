@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext, AsyncApp, Context, Entity, FocusHandle, TitlebarOptions, WeakEntity, WindowHandle, WindowOptions, px, size};
 use shed_model::config::{Config, FileWatch};
-use shed_desktop::{BenchIdentity, Desktop};
+use shed_desktop::marks::MarkTracker;
+use shed_desktop::{BenchIdentity, Desktop, Marks};
 use shed_model::{Bench, BenchColor, BenchId, PaneId, Shed, Tab, TabId};
 use shed_client::nexus_api::RemoteWorkspace;
 use shed_proto::{BenchRef, ClientKind, ClientMsg, Frame, KeeperMsg, ShowTarget};
@@ -133,7 +134,38 @@ pub struct AppState {
     pins_running: Vec<BenchId>,
     pins_wanted: Option<(String, Vec<String>)>,
     pins_due: u64,
+    /// Which benches are at work or parked, for their icons' marks
+    /// (`[desktop] icon_marks`), and the count of the timer that looks again.
+    marks: MarkTracker,
+    marks_due: u64,
+    /// The look each open bench window's icon was last given.
+    window_icons: HashMap<BenchId, IconLook>,
+    /// Rendered window icons, by look, so a mark coming and going renders nothing.
+    icon_cache: HashMap<IconLook, std::sync::Arc<image::RgbaImage>>,
+    /// Window icons set since start (tests count them).
+    icons_set: usize,
+    /// The marks and count each bench's launcher was last given
+    /// (`[desktop] icon_marks_launchers`), and when.
+    launcher_marks: HashMap<BenchId, (Marks, u32, Instant)>,
 }
+
+/// A bench window icon's look: what it is rendered from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct IconLook {
+    color: BenchColor,
+    badge: Option<String>,
+    marks: Marks,
+}
+
+impl IconLook {
+    fn svg(&self) -> String {
+        shed_desktop::marked_icon_svg(self.color, self.badge.as_deref(), self.marks)
+    }
+}
+
+/// A launcher's marks are written at most this often (panels reload their
+/// apps on each change), whatever the marks do meanwhile.
+const LAUNCHER_EVERY: Duration = Duration::from_secs(10);
 
 /// How long synced pins wait for changes to settle before the panel is
 /// written (Cinnamon redraws its window list on each write).
@@ -148,13 +180,23 @@ struct Identity {
     name: String,
     color: BenchColor,
     badge: Option<String>,
+    /// The launcher's marks (`icon_marks_launchers`); none otherwise.
+    marks: Marks,
 }
 
 impl Identity {
-    fn of(bench: &Bench, badges: bool) -> Self {
-        let badge = badges.then(|| bench.badge.clone().unwrap_or_else(|| initials(&bench.name)));
-        Self { launcher: bench.launcher.clone(), name: bench.name.clone(), color: bench.color, badge }
+    fn of(bench: &Bench, badges: bool, marks: Marks) -> Self {
+        Self { launcher: bench.launcher.clone(), name: bench.name.clone(), color: bench.color, badge: badge_of(bench, badges), marks }
     }
+
+    fn desktop<'a>(&'a self, shed: &'a std::path::Path, workspace: Option<shed_desktop::WorkspaceRef<'a>>) -> BenchIdentity<'a> {
+        BenchIdentity { launcher: &self.launcher, name: &self.name, color: self.color, badge: self.badge.as_deref(), shed, workspace, marks: self.marks }
+    }
+}
+
+/// The letters on a bench's icon, with badges on.
+fn badge_of(bench: &Bench, badges: bool) -> Option<String> {
+    badges.then(|| bench.badge.clone().unwrap_or_else(|| initials(&bench.name)))
 }
 
 /// One or two letters for a bench's badge: `web-site` → `WS`, `backend` → `B`.
@@ -198,6 +240,12 @@ impl AppState {
             taskbar_for: None,
             pins_heard: (false, false),
             pins_running: Vec::new(),
+            marks: MarkTracker::default(),
+            marks_due: 0,
+            window_icons: HashMap::new(),
+            icon_cache: HashMap::new(),
+            icons_set: 0,
+            launcher_marks: HashMap::new(),
             pins_wanted: None,
             pins_due: 0,
         }
@@ -417,6 +465,7 @@ impl AppState {
     /// its keeper keeps the benches as they are (the connection is closed,
     /// as when the window process quits, so they stay shown there).
     fn leave_workspace(&mut self, cx: &mut Context<Self>) {
+        self.reset_launchers(None);
         let open: Vec<BenchId> = self.windows.keys().chain(&self.pending).copied().collect();
         self.shown_before.insert(self.workspace.clone(), open);
         for (_, handle) in self.windows.drain() {
@@ -585,7 +634,12 @@ impl AppState {
             .collect();
         let wanted = shed_desktop::taskbar::wanted_pins(&pins);
         let badges = self.settings.icon_badges;
-        let identities = listed.iter().zip(&pins).filter(|(_, p)| wanted.contains(&p.pin)).map(|(e, _)| Identity::of(&e.bench, badges)).collect();
+        let identities = listed
+            .iter()
+            .zip(&pins)
+            .filter(|(_, p)| wanted.contains(&p.pin))
+            .map(|(e, _)| Identity::of(&e.bench, badges, self.launcher_marks.get(&e.bench.id).map(|m| m.0).unwrap_or_default()))
+            .collect();
         (wanted, identities)
     }
 
@@ -652,14 +706,7 @@ impl AppState {
             let _one = PANEL.lock().unwrap_or_else(|e| e.into_inner());
             let desktop = Desktop::new(data_home);
             for identity in &identities {
-                let written = desktop.install(&BenchIdentity {
-                    launcher: &identity.launcher,
-                    name: &identity.name,
-                    color: identity.color,
-                    badge: identity.badge.as_deref(),
-                    shed: &shed,
-                    workspace: workspace.as_ref().map(|(id, name)| shed_desktop::WorkspaceRef { id, name }),
-                });
+                let written = desktop.install(&identity.desktop(&shed, workspace.as_ref().map(|(id, name)| shed_desktop::WorkspaceRef { id, name })));
                 if let Err(e) = written {
                     warn!("cannot write the desktop entry for {}: {e}", identity.name);
                 }
@@ -698,6 +745,7 @@ impl AppState {
     /// workspace's keeper is only let go of).
     pub fn quit_shed(&mut self, cx: &mut Context<Self>) {
         self.quitting = true;
+        self.reset_launchers(None);
         if self.is_remote() {
             if self.standby.is_none() {
                 cx.quit();
@@ -880,6 +928,7 @@ impl AppState {
 
         self.sync_projects(cx);
         self.sync_ai(cx);
+        self.sync_marks(cx);
         self.sync_identities(cx);
         let benches: Vec<BenchId> = self.windows.keys().copied().collect();
         for bench in benches {
@@ -1184,6 +1233,157 @@ impl AppState {
         Some((Focus::Pane(tab.active_pane), view.read(cx).focus_handle().clone()))
     }
 
+    /// A bench window icon's look now: its colour, badge and marks.
+    fn icon_look(&self, bench: &Bench) -> IconLook {
+        let marks = if self.settings.config.desktop.icon_marks { self.marks.marks(bench.id) } else { Marks::NONE };
+        IconLook { color: bench.color, badge: badge_of(bench, self.settings.icon_badges), marks }
+    }
+
+    /// Keeps bench icons' marks with the tree (`MarkTracker`: at work,
+    /// parked): an open window's icon changes when its look does, and with
+    /// `icon_marks_launchers` the launchers' icons and counts follow, at most
+    /// every `LAUNCHER_EVERY`. Looks again when the tracker or a launcher
+    /// waits on time. Nothing here draws.
+    fn sync_marks(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let mut again = self.marks.update(&self.tree, now).again_in;
+
+        // (A Mac app has one Dock icon: windows have none of their own.)
+        self.window_icons.retain(|id, _| self.windows.contains_key(id));
+        let open: Vec<BenchId> = if cfg!(target_os = "linux") { self.windows.keys().copied().collect() } else { Vec::new() };
+        for id in open {
+            let Some(bench) = self.tree.bench(id) else { continue };
+            let look = self.icon_look(bench);
+            if self.window_icons.get(&id) != Some(&look) {
+                self.window_icons.insert(id, look.clone());
+                self.set_window_icon(id, look, cx);
+            }
+        }
+
+        let desktop = &self.settings.config.desktop;
+        let launchers = cfg!(target_os = "linux") && desktop.icon_marks && desktop.icon_marks_launchers;
+        let mut counts = Vec::new();
+        let mut written = false;
+        for bench in &self.tree.benches {
+            let want = if launchers { (self.marks.marks(bench.id), self.marks.busy_count(&self.tree, bench.id, now)) } else { (Marks::NONE, 0) };
+            let had = self.launcher_marks.get(&bench.id);
+            if had.map_or((Marks::NONE, 0), |h| (h.0, h.1)) == want {
+                continue;
+            }
+            if let Some(&(_, _, at)) = had {
+                let since = now.saturating_duration_since(at);
+                if since < LAUNCHER_EVERY {
+                    again = Some(again.map_or(LAUNCHER_EVERY - since, |a| a.min(LAUNCHER_EVERY - since)));
+                    continue;
+                }
+            }
+            if had.is_some_and(|h| h.1 != want.1) || want.1 > 0 {
+                counts.push((self.app_id(&bench.launcher), want.1));
+            }
+            self.launcher_marks.insert(bench.id, (want.0, want.1, now));
+            written = true;
+        }
+        let gone: Vec<BenchId> = self.launcher_marks.keys().filter(|id| self.tree.bench(**id).is_none()).copied().collect();
+        self.reset_launchers(Some(&gone));
+        // (Not from tests: that would reach the desktop's real dock.)
+        if !counts.is_empty() && !cfg!(test) {
+            std::thread::spawn(move || {
+                for (app_id, busy) in counts {
+                    shed_desktop::launcher_entry::update(&app_id, busy);
+                }
+            });
+        }
+        if written {
+            self.sync_identities(cx);
+        }
+
+        if let Some(wait) = again {
+            self.marks_due += 1;
+            let due = self.marks_due;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |state, cx| {
+                    if state.marks_due == due {
+                        state.sync_marks(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Gives an open bench window an icon of this look: rendered off the UI
+    /// thread the first time, from the cache after.
+    fn set_window_icon(&mut self, bench: BenchId, look: IconLook, cx: &mut Context<Self>) {
+        self.icons_set += 1;
+        if let Some(icon) = self.icon_cache.get(&look).cloned() {
+            self.apply_window_icon(bench, icon, cx);
+            return;
+        }
+        let svg = look.svg();
+        let render = cx.background_spawn(async move { rasterize(&svg) });
+        cx.spawn(async move |this, cx| {
+            let Some(icon) = render.await else { return };
+            this.update(cx, |state, cx| {
+                state.icon_cache.insert(look.clone(), icon.clone());
+                // (Unless the look changed again meanwhile.)
+                if state.window_icons.get(&bench) == Some(&look) {
+                    state.apply_window_icon(bench, icon, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_window_icon(&self, bench: BenchId, icon: std::sync::Arc<image::RgbaImage>, cx: &mut Context<Self>) {
+        let Some(handle) = self.windows.get(&bench) else { return };
+        let Ok(Some(id)) = handle.update(cx, |_, window, _| x11_window(window)) else { return };
+        cx.background_spawn(async move { set_x11_icon(id, &icon) }).detach();
+    }
+
+    /// Puts launchers given marks back to plain (with no count): the
+    /// benches given, gone from the tree, or (`None`) all of them, as the
+    /// workspace is left or Shed quits.
+    fn reset_launchers(&mut self, benches: Option<&[BenchId]>) {
+        let ids: Vec<BenchId> = match benches {
+            Some(ids) => ids.to_vec(),
+            None => self.launcher_marks.keys().copied().collect(),
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let shed = std::env::current_exe().unwrap_or_else(|_| "shed".into());
+        let workspace = match &self.workspace {
+            Workspace::Local => None,
+            Workspace::Remote { id, name } => Some((id.clone(), name.clone())),
+        };
+        let mut counts = Vec::new();
+        for id in ids {
+            let Some((marks, busy, _)) = self.launcher_marks.remove(&id) else { continue };
+            let Some(identity) = self.identities.get(&id).cloned() else { continue };
+            if busy > 0 {
+                counts.push((self.app_id(&identity.launcher), 0));
+            }
+            if !marks.is_empty() {
+                let identity = Identity { marks: Marks::NONE, ..identity };
+                if let Err(e) = self.desktop.install(&identity.desktop(&shed, workspace.as_ref().map(|(id, name)| shed_desktop::WorkspaceRef { id, name }))) {
+                    warn!("cannot write the desktop entry for {}: {e}", identity.name);
+                }
+                self.identities.insert(id, identity);
+            }
+        }
+        // (Not from tests: that would reach the desktop's real dock.)
+        if !counts.is_empty() && !cfg!(test) {
+            std::thread::spawn(move || {
+                for (app_id, busy) in counts {
+                    shed_desktop::launcher_entry::update(&app_id, busy);
+                }
+            });
+        }
+    }
+
     /// Keeps every bench's desktop entry, icon and window app ID current.
     /// Another workspace's benches get launchers named by it, which switch
     /// Shed to it (`shed load --workspace`).
@@ -1195,7 +1395,7 @@ impl AppState {
         };
         let badges = self.settings.icon_badges;
         for bench in &self.tree.benches {
-            let identity = Identity::of(bench, badges);
+            let identity = Identity::of(bench, badges, self.launcher_marks.get(&bench.id).map(|m| m.0).unwrap_or_default());
             let previous = self.identities.get(&bench.id);
             if previous == Some(&identity) {
                 continue;
@@ -1208,21 +1408,8 @@ impl AppState {
                     handle.update(cx, |_, window, _| window.set_app_id(&id)).ok();
                 }
             }
-            // GPUI sets a window's icon only as it opens; X11 can change it.
-            if previous.is_some_and(|old| (old.color, &old.badge) != (identity.color, &identity.badge))
-                && let Some(handle) = self.windows.get(&bench.id)
-                && let Some(icon) = window_icon(&identity)
-            {
-                handle.update(cx, |_, window, _| set_window_icon(window, &icon)).ok();
-            }
-            let written = self.desktop.install(&BenchIdentity {
-                launcher: &identity.launcher,
-                name: &identity.name,
-                color: identity.color,
-                badge: identity.badge.as_deref(),
-                shed: &shed,
-                workspace: workspace.as_ref().map(|(id, name)| shed_desktop::WorkspaceRef { id, name }),
-            });
+            // (The window's icon follows in `sync_marks`.)
+            let written = self.desktop.install(&identity.desktop(&shed, workspace.as_ref().map(|(id, name)| shed_desktop::WorkspaceRef { id, name })));
             if let Err(e) = written {
                 warn!("cannot write the desktop entry for {}: {e}", identity.name);
             }
@@ -1294,6 +1481,7 @@ impl AppState {
             self.pins_wanted = None;
         }
         self.settings = settings;
+        self.sync_marks(cx);
         self.sync_identities(cx);
         self.follow_taskbar();
         self.sync_pins(false, cx);
@@ -1417,9 +1605,19 @@ impl AppState {
             titlebar: Some(TitlebarOptions { title: Some(self.bench_title(&bench.name).into()), ..Default::default() }),
             window_bounds: Some(bounds),
             app_id: Some(self.app_id(&bench.launcher)),
-            icon: window_icon(&Identity::of(bench, self.settings.icon_badges)),
+            icon: None,
             ..Default::default()
         };
+        // Its icon with the marks it has now; `sync_marks` follows them.
+        let look = self.icon_look(bench);
+        let icon = match self.icon_cache.get(&look) {
+            Some(icon) => Some(icon.clone()),
+            None => rasterize(&look.svg()),
+        };
+        if let Some(icon) = &icon {
+            self.icon_cache.insert(look.clone(), icon.clone());
+        }
+        let options = WindowOptions { icon, ..options };
         // Opening a window renders it at once, and its render reads this
         // state, so open it after this update ends.
         let generation = self.generation;
@@ -1439,7 +1637,9 @@ impl AppState {
                         this.pending.remove(&bench_id);
                         this.opening.remove(&bench_id);
                         this.windows.insert(bench_id, handle);
+                        this.window_icons.insert(bench_id, look);
                         this.sync_window(bench_id, cx);
+                        this.sync_marks(cx);
                     })
                     .ok();
                 }
@@ -1755,25 +1955,35 @@ pub fn window_title(bench: &str) -> String {
     format!("Shed — {bench}")
 }
 
-/// The bench icon as a window icon (X11 `_NET_WM_ICON`, Wayland `xdg-toplevel-icon`).
-fn window_icon(identity: &Identity) -> Option<std::sync::Arc<image::RgbaImage>> {
-    rasterize(&shed_desktop::icon_svg(identity.color, identity.badge.as_deref()))
-}
-
-/// Replaces an open window's icon (X11 `_NET_WM_ICON`). On Wayland the dock
-/// shows the desktop entry's icon, which is rewritten instead.
-fn set_window_icon(window: &gpui::Window, icon: &image::RgbaImage) {
+/// An open window's X11 id, for changing its icon (none on Wayland and macOS).
+fn x11_window(window: &gpui::Window) -> Option<u32> {
     #[cfg(target_os = "linux")]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Xcb(h)) => Some(h.window.get()),
+            Ok(RawWindowHandle::Xlib(h)) => Some(h.window as u32),
+            _ => None,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Replaces an X11 window's icon (`_NET_WM_ICON`), which GPUI sets only as
+/// the window opens; off the UI thread (it connects to the X server). On
+/// Wayland GPUI names the icon by the app ID (`xdg-toplevel-icon`), which
+/// compositors resolve to the launcher's plain icon file before any pixels:
+/// the window keeps the icon it opened with.
+fn set_x11_icon(id: u32, icon: &image::RgbaImage) {
+    #[cfg(target_os = "linux")]
+    {
         use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
         use x11rb::wrapper::ConnectionExt as _;
 
-        let id = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
-            Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
-            _ => return,
-        };
         let set = || -> Result<(), Box<dyn std::error::Error>> {
             let (conn, _) = x11rb::connect(None)?;
             let atom = conn.intern_atom(false, b"_NET_WM_ICON")?.reply()?.atom;
@@ -1792,7 +2002,7 @@ fn set_window_icon(window: &gpui::Window, icon: &image::RgbaImage) {
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = (window, icon);
+    let _ = (id, icon);
 }
 
 fn rasterize(svg: &str) -> Option<std::sync::Arc<image::RgbaImage>> {
@@ -1973,7 +2183,7 @@ mod tests {
         // saved one's stays.
         let shed = std::path::PathBuf::from("/usr/bin/shed");
         for key in ["kept", "deleted"] {
-            let identity = BenchIdentity { launcher: key, name: key, color: BenchColor::Blue, badge: None, shed: &shed, workspace: Some(shed_desktop::WorkspaceRef { id: "w2", name: "Tower PC" }) };
+            let identity = BenchIdentity { launcher: key, name: key, color: BenchColor::Blue, badge: None, shed: &shed, workspace: Some(shed_desktop::WorkspaceRef { id: "w2", name: "Tower PC" }), marks: Marks::NONE };
             desktop.install(&identity).unwrap();
         }
         let stored = vec![shed_proto::StoredBench { bench: bench("kept"), saved: String::new() }];
@@ -1989,6 +2199,97 @@ mod tests {
         state.update(cx, |s, cx| s.show_in_workspace("w2".into(), "far".into(), cx));
         assert!(remote.messages().contains(&ClientMsg::Show(ShowTarget::Load { name: "far".into() })));
         assert!(state.read_with(cx, |s, _| s.is_remote()), "still there");
+    }
+
+    #[gpui::test]
+    fn bench_icons_carry_marks_as_the_tree_says(cx: &mut gpui::TestAppContext) {
+        use shed_desktop::marks::IDLE_AFTER;
+        cx.update(|cx| {
+            cx.set_global(crate::prompt::CurrentUi(crate::theme::UiColors::default()));
+            crate::theme::set_ui_scale(1.0);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut local = Fake::new();
+        let state = cx.new(|_| AppState::new(local.conn.clone(), Settings::default()));
+        cx.update(|cx| cx.set_global(AppHandle(state.downgrade())));
+        state.update(cx, |s, _| s.desktop = Desktop::new(dir.path().to_path_buf()));
+        let (_conn, rx) = local.connection();
+        state.update(cx, |_, cx| cx.spawn(async move |this, cx| AppState::receive_from(this, rx, 0, cx).await).detach());
+        let mut work = bench("work");
+        let id = work.id;
+        let tree = |b: &shed_model::Bench| KeeperMsg::TreeChanged(Shed { benches: vec![b.clone()], ..Default::default() });
+        let set_ai = |b: &mut shed_model::Bench, activity| {
+            if let shed_model::TabKind::Ai(ai) = &mut b.tabs[0].kind {
+                ai.activity = activity;
+            }
+        };
+        let look = |cx: &mut gpui::TestAppContext| state.read_with(cx, |s, _| (s.window_icons.get(&id).map(|l| l.marks), s.icons_set));
+        local.keeper(tree(&work));
+        local.keeper(KeeperMsg::Attached { bench: id });
+        cx.run_until_parked();
+        assert_eq!(look(cx), (Some(Marks::NONE), 0), "opened with its icon as it is");
+
+        // Claude at work: marked at once, and once only.
+        set_ai(&mut work, shed_model::AiActivity::Working);
+        local.keeper(tree(&work));
+        cx.run_until_parked();
+        let working = Marks { working: true, parked: false };
+        assert_eq!(look(cx), (Some(working), 1));
+        local.keeper(tree(&work));
+        cx.run_until_parked();
+        assert_eq!(look(cx), (Some(working), 1), "the same state sets nothing again");
+
+        // Idle: only after a moment.
+        set_ai(&mut work, shed_model::AiActivity::Idle);
+        local.keeper(tree(&work));
+        cx.run_until_parked();
+        assert_eq!(look(cx), (Some(working), 1));
+        cx.executor().advance_clock(IDLE_AFTER);
+        cx.run_until_parked();
+        assert_eq!(look(cx), (Some(Marks::NONE), 2));
+
+        // Parked while open.
+        work.parked = true;
+        local.keeper(tree(&work));
+        cx.run_until_parked();
+        let parked = Marks { working: false, parked: true };
+        assert_eq!(look(cx), (Some(parked), 3));
+        assert!(state.read_with(cx, |s, _| s.icon_cache.keys().any(|l| l.marks == parked)), "rendered once, kept");
+
+        // The launcher experiment: the launcher's icon follows, at most every LAUNCHER_EVERY.
+        let entry_icon = || {
+            let entry = std::fs::read_to_string(Desktop::new(dir.path().to_path_buf()).entry_path("work")).unwrap();
+            entry.lines().find_map(|l| l.strip_prefix("Icon=")).unwrap().to_string()
+        };
+        assert!(!entry_icon().contains('@'), "off by default");
+        state.update(cx, |s, cx| {
+            let mut settings = s.settings.clone();
+            settings.config.desktop.icon_marks_launchers = true;
+            s.apply_settings(settings, cx);
+        });
+        cx.run_until_parked();
+        assert!(entry_icon().contains("@parked-"), "{}", entry_icon());
+        work.parked = false;
+        local.keeper(tree(&work));
+        cx.run_until_parked();
+        assert_eq!(look(cx), (Some(Marks::NONE), 4));
+        assert!(entry_icon().contains("@parked-"), "not yet: written a moment ago");
+        cx.executor().advance_clock(LAUNCHER_EVERY);
+        cx.run_until_parked();
+        assert!(!entry_icon().contains('@'), "{}", entry_icon());
+
+        // Marks turned off: the plain icon, whatever goes on.
+        set_ai(&mut work, shed_model::AiActivity::Working);
+        local.keeper(tree(&work));
+        cx.run_until_parked();
+        assert_eq!(look(cx), (Some(working), 5));
+        state.update(cx, |s, cx| {
+            let mut settings = s.settings.clone();
+            settings.config.desktop.icon_marks = false;
+            s.apply_settings(settings, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(look(cx), (Some(Marks::NONE), 6));
     }
 
     #[gpui::test]

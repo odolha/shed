@@ -14,9 +14,15 @@
 //! workspace (`shed load --workspace`).
 //!
 //! `taskbar` swaps the panel's pinned bench launchers as Shed switches
-//! workspace.
+//! workspace. `marks` follows which benches are at work or parked, for
+//! small marks on their icons; `launcher_entry` tells docks that read
+//! Unity's `LauncherEntry` signal (Linux, feature `launcher-entry`).
 
+pub mod launcher_entry;
+pub mod marks;
 pub mod taskbar;
+
+pub use marks::Marks;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -62,13 +68,64 @@ fn escape_xml(s: &str) -> String {
 
 /// The shed icon in the bench colour, with an optional one- or two-letter badge.
 pub fn icon_svg(color: BenchColor, badge: Option<&str>) -> String {
-    let (top, bottom) = color.gradient();
+    marked_icon_svg(color, badge, Marks::NONE)
+}
+
+/// The working mark: a mint dot with a dark ring, in the top right corner
+/// (centre and outer radius in the icon's 256 units). The ring keeps it
+/// apart from the bench colour and from light panels; the mint from dark ones.
+pub const WORKING_MARK: (f32, f32, f32) = (214.0, 42.0, 38.0);
+/// The parked mark: a small dark disc with two grey bars (a pause sign),
+/// bottom left, over the bench's leg: dim on purpose.
+pub const PARKED_MARK: (f32, f32, f32) = (42.0, 214.0, 34.0);
+/// The badge's disc (white edge included).
+pub const BADGE_DISC: (f32, f32, f32) = (190.0, 186.0, 66.0);
+
+/// The grey a parked bench's colours are pulled towards, and how far.
+const MUTED: Rgb = Rgb::hex(0x858B96);
+const MUTE: f32 = 0.45;
+
+fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Rgb { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b) }
+}
+
+/// The bench icon with its marks: at work (a dot, top right) and parked
+/// (colours muted, a dim pause sign bottom left). Neither touches the badge.
+pub fn marked_icon_svg(color: BenchColor, badge: Option<&str>, marks: Marks) -> String {
+    let (mut top, mut bottom) = color.gradient();
+    if marks.parked {
+        (top, bottom) = (mix(top, MUTED, MUTE), mix(bottom, MUTED, MUTE));
+    }
     let template = if badge.is_some() { TEMPLATE_BADGE } else { TEMPLATE };
     let badge: String = badge.unwrap_or_default().chars().take(2).collect();
-    template
+    let mut svg = template
         .replace("{{TOP}}", &hex(top))
         .replace("{{BOTTOM}}", &hex(bottom))
-        .replace("{{BADGE}}", &escape_xml(&badge.to_uppercase()))
+        .replace("{{BADGE}}", &escape_xml(&badge.to_uppercase()));
+    let mut extra = String::new();
+    if marks.parked {
+        let (x, y, r) = PARKED_MARK;
+        extra.push_str(&format!(
+            r##"<g class="shed-mark-parked"><circle cx="{x}" cy="{y}" r="{r}" fill="#20242D"/><rect x="{a}" y="{top}" width="11" height="30" rx="3" fill="#8A919E"/><rect x="{b}" y="{top}" width="11" height="30" rx="3" fill="#8A919E"/></g>"##,
+            a = x - 14.5,
+            b = x + 3.5,
+            top = y - 15.0,
+        ));
+    }
+    if marks.working {
+        let (x, y, r) = WORKING_MARK;
+        extra.push_str(&format!(
+            r##"<g class="shed-mark-working"><circle cx="{x}" cy="{y}" r="{r}" fill="#0E1116"/><circle cx="{x}" cy="{y}" r="{inner}" fill="#5EE6A0"/></g>"##,
+            inner = r - 10.0,
+        ));
+    }
+    if !extra.is_empty()
+        && let Some(end) = svg.rfind("</svg>")
+    {
+        svg.insert_str(end, &format!("{extra}\n"));
+    }
+    svg
 }
 
 /// Rasterizes an icon to straight (not premultiplied) RGBA, `size` × `size`.
@@ -113,6 +170,9 @@ pub struct BenchIdentity<'a> {
     pub shed: &'a Path,
     /// Another workspace's bench; `None` for this PC's.
     pub workspace: Option<WorkspaceRef<'a>>,
+    /// Marks for the launcher's icon (`[desktop] icon_marks_launchers`, an
+    /// experiment); none otherwise.
+    pub marks: Marks,
 }
 
 impl BenchIdentity<'_> {
@@ -152,6 +212,26 @@ impl Desktop {
         self.data_home.join("icons/hicolor/scalable/apps").join(format!("{app_id}.svg"))
     }
 
+    /// A launcher's marked icon: a file of its own per look
+    /// (`<app id>@working-<hash>.svg`), since panels keep icons by path.
+    /// (`@` is never in an app ID.)
+    pub fn marked_icon_path_of(&self, app_id: &str, marks: Marks, svg: &str) -> PathBuf {
+        self.data_home.join("icons/hicolor/scalable/apps").join(format!("{app_id}@{}-{:08x}.svg", marks.name(), fnv(svg)))
+    }
+
+    /// Removes a launcher's marked icons, all but `keep`.
+    fn remove_marked_icons(&self, app_id: &str, keep: Option<&Path>) {
+        let dir = self.data_home.join("icons/hicolor/scalable/apps");
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        let prefix = format!("{app_id}@");
+        for e in entries.flatten() {
+            let path = e.path();
+            if e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".svg")) && Some(path.as_path()) != keep {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
     /// Writes the bench's icon and desktop entry. Files already up to date
     /// are left alone, so docks are not prodded to reload for nothing.
     /// Desktop entries are a Linux thing: elsewhere this does nothing.
@@ -160,8 +240,16 @@ impl Desktop {
             return Ok(());
         }
         let class = bench.app_id();
-        let icon = self.icon_path_of(&class);
+        let mut icon = self.icon_path_of(&class);
         write_if_changed(&icon, &icon_svg(bench.color, bench.badge))?;
+        if bench.marks.is_empty() {
+            self.remove_marked_icons(&class, None);
+        } else {
+            // Written before the entry points at it; the others go after.
+            let svg = marked_icon_svg(bench.color, bench.badge, bench.marks);
+            icon = self.marked_icon_path_of(&class, bench.marks, &svg);
+            write_if_changed(&icon, &svg)?;
+        }
         let (name, workspace) = match bench.workspace {
             None => (bench.name.to_string(), String::new()),
             Some(w) => (format!("{} · {}", bench.name, w.name), format!("--workspace {} ", desktop_quote(w.id))),
@@ -183,7 +271,11 @@ impl Desktop {
             key = desktop_quote(bench.launcher),
             icon = icon.display(),
         );
-        write_if_changed(&self.entry_path_of(&class), &entry)
+        write_if_changed(&self.entry_path_of(&class), &entry)?;
+        if !bench.marks.is_empty() {
+            self.remove_marked_icons(&class, Some(&icon));
+        }
+        Ok(())
     }
 
     /// Writes Shed's own launcher and icon, which the Shed window goes by,
@@ -226,6 +318,7 @@ impl Desktop {
     pub fn remove_app(&self, app_id: &str) {
         let _ = std::fs::remove_file(self.entry_path_of(app_id));
         let _ = std::fs::remove_file(self.icon_path_of(app_id));
+        self.remove_marked_icons(app_id, None);
     }
 
     /// The app IDs of the launchers written here for another workspace's
@@ -272,6 +365,11 @@ fn desktop_quote(arg: &str) -> String {
     format!("\"{escaped}\"")
 }
 
+/// FNV-1a, for marked icons' file names.
+fn fnv(text: &str) -> u32 {
+    text.bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193))
+}
+
 fn write_if_changed(path: &Path, contents: &str) -> io::Result<()> {
     if std::fs::read_to_string(path).is_ok_and(|c| c == contents) {
         return Ok(());
@@ -306,12 +404,111 @@ mod tests {
         assert!(rgba.chunks(4).any(|p| p[3] == 255), "something is drawn");
     }
 
+    /// Whether an icon, at 256 px, has a pixel close to `rgb` within `r` of `(x, y)`.
+    fn has_colour_near(rgba: &[u8], (x, y, r): (f32, f32, f32), rgb: [u8; 3]) -> bool {
+        (0..256 * 256).any(|i| {
+            let (px, py) = ((i % 256) as f32 + 0.5, (i / 256) as f32 + 0.5);
+            let p = &rgba[i * 4..i * 4 + 4];
+            (px - x).hypot(py - y) <= r && p[3] == 255 && p[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 6)
+        })
+    }
+
+    #[test]
+    fn marks_go_in_their_corners_and_leave_the_badge_alone() {
+        const MINT: [u8; 3] = [0x5E, 0xE6, 0xA0];
+        const PAUSE: [u8; 3] = [0x8A, 0x91, 0x9E];
+        let plain = marked_icon_svg(BenchColor::Coral, None, Marks::NONE);
+        assert_eq!(plain, icon_svg(BenchColor::Coral, None));
+        assert!(!plain.contains("shed-mark"));
+        let working = marked_icon_svg(BenchColor::Coral, None, Marks { working: true, parked: false });
+        assert!(working.contains("shed-mark-working") && !working.contains("shed-mark-parked"));
+        assert!(working.contains("#FF9A5A"), "colours as they are");
+        let parked = marked_icon_svg(BenchColor::Coral, None, Marks { working: false, parked: true });
+        assert!(parked.contains("shed-mark-parked") && !parked.contains("shed-mark-working"));
+        assert!(!parked.contains("#FF9A5A") && !parked.contains("#F0475E"), "colours muted");
+        let both = marked_icon_svg(BenchColor::Coral, Some("ws"), Marks { working: true, parked: true });
+        assert!(both.contains("shed-mark-working") && both.contains("shed-mark-parked") && both.contains(">WS<"));
+
+        // Drawn where they say, and nowhere near each other or the badge.
+        let rgba = icon_rgba(&both, 256).unwrap();
+        assert!(has_colour_near(&rgba, WORKING_MARK, MINT));
+        assert!(has_colour_near(&rgba, PARKED_MARK, PAUSE));
+        let plain_rgba = icon_rgba(&plain, 256).unwrap();
+        assert!(!has_colour_near(&plain_rgba, (128.0, 128.0, 400.0), MINT));
+        let apart = |(ax, ay, ar): (f32, f32, f32), (bx, by, br): (f32, f32, f32)| (ax - bx).hypot(ay - by) > ar + br;
+        assert!(apart(WORKING_MARK, BADGE_DISC) && apart(PARKED_MARK, BADGE_DISC) && apart(WORKING_MARK, PARKED_MARK));
+        // The working dot changes nothing of a badged icon's badge.
+        let badged = icon_rgba(&marked_icon_svg(BenchColor::Teal, Some("be"), Marks::NONE), 256).unwrap();
+        let badged_working = icon_rgba(&marked_icon_svg(BenchColor::Teal, Some("be"), Marks { working: true, parked: false }), 256).unwrap();
+        let (bx, by, br) = BADGE_DISC;
+        for i in 0..256 * 256 {
+            let (px, py) = ((i % 256) as f32 + 0.5, (i / 256) as f32 + 0.5);
+            if (px - bx).hypot(py - by) <= br {
+                assert_eq!(badged[i * 4..i * 4 + 4], badged_working[i * 4..i * 4 + 4], "badge pixel at {px},{py}");
+            }
+        }
+        // Both inside the icon.
+        for (x, y, r) in [WORKING_MARK, PARKED_MARK] {
+            assert!(x - r >= 0.0 && x + r <= 256.0 && y - r >= 0.0 && y + r <= 256.0);
+        }
+    }
+
+    #[test]
+    fn marked_launchers_get_an_icon_file_per_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = Desktop::new(dir.path().to_path_buf());
+        let shed = Path::new("/usr/bin/shed");
+        let bench = BenchIdentity { launcher: "api", name: "api", color: BenchColor::Blue, badge: None, shed, workspace: None, marks: Marks::NONE };
+        let icon_of = || {
+            let entry = std::fs::read_to_string(desktop.entry_path("api")).unwrap();
+            PathBuf::from(entry.lines().find_map(|l| l.strip_prefix("Icon=")).unwrap())
+        };
+        let marked = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir.path().join("icons/hicolor/scalable/apps"))
+                .unwrap()
+                .flatten()
+                .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                .filter(|n| n.contains('@'))
+                .collect();
+            names.sort();
+            names
+        };
+        desktop.install(&bench).unwrap();
+        assert_eq!(icon_of(), desktop.icon_path("api"));
+
+        let working = Marks { working: true, parked: false };
+        desktop.install(&BenchIdentity { marks: working, ..bench }).unwrap();
+        let icon = icon_of();
+        assert_ne!(icon, desktop.icon_path("api"), "a new path, for panels that keep icons by path");
+        assert!(icon.file_name().unwrap().to_str().unwrap().starts_with("dev.shed.bench.api@working-"));
+        assert!(std::fs::read_to_string(&icon).unwrap().contains("shed-mark-working"));
+        assert!(desktop.icon_path("api").exists(), "the plain one stays");
+
+        // Another look replaces it; the same look again changes nothing.
+        desktop.install(&BenchIdentity { marks: Marks { working: true, parked: true }, ..bench }).unwrap();
+        assert_eq!(marked().len(), 1);
+        assert!(marked()[0].starts_with("dev.shed.bench.api@working-parked-"));
+        let before = icon_of();
+        desktop.install(&BenchIdentity { marks: Marks { working: true, parked: true }, ..bench }).unwrap();
+        assert_eq!(icon_of(), before);
+
+        // A bench of a key that starts the same is left alone.
+        let other = BenchIdentity { launcher: "api-v2", name: "api v2", marks: working, ..bench };
+        desktop.install(&other).unwrap();
+        desktop.install(&bench).unwrap();
+        assert_eq!(icon_of(), desktop.icon_path("api"));
+        assert_eq!(marked().len(), 1, "api-v2's: {:?}", marked());
+        assert!(marked()[0].starts_with("dev.shed.bench.api-v2@"));
+        desktop.remove("api-v2");
+        assert!(marked().is_empty());
+    }
+
     #[test]
     fn install_rename_and_remove() {
         let dir = tempfile::tempdir().unwrap();
         let desktop = Desktop::new(dir.path().to_path_buf());
         let shed = Path::new("/opt/shed bin/shed");
-        let bench = BenchIdentity { launcher: "web-site", name: "web site", color: BenchColor::Green, badge: None, shed, workspace: None };
+        let bench = BenchIdentity { launcher: "web-site", name: "web site", color: BenchColor::Green, badge: None, shed, workspace: None, marks: Marks::NONE };
         desktop.install(&bench).unwrap();
         let entry = std::fs::read_to_string(desktop.entry_path("web-site")).unwrap();
         assert!(entry.contains("StartupWMClass=dev.shed.bench.web-site\n"));
@@ -334,7 +531,7 @@ mod tests {
         let desktop = Desktop::new(dir.path().to_path_buf());
         let shed = Path::new("/usr/bin/shed");
         let office = WorkspaceRef { id: "w-1f3a", name: "Office PC" };
-        let bench = BenchIdentity { launcher: "api", name: "api", color: BenchColor::Blue, badge: None, shed, workspace: Some(office) };
+        let bench = BenchIdentity { launcher: "api", name: "api", color: BenchColor::Blue, badge: None, shed, workspace: Some(office), marks: Marks::NONE };
         assert_eq!(bench.app_id(), "dev.shed.bench.office-pc.api");
         desktop.install(&bench).unwrap();
         // This PC's bench of the same key is another launcher.

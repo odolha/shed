@@ -65,7 +65,7 @@ pub struct PegboardConfig {
 }
 
 /// How Shed fits the desktop's panel (Linux: Cinnamon and GNOME).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DesktopConfig {
     /// Switching the workspace Shed shows switches which bench launchers
@@ -76,6 +76,21 @@ pub struct DesktopConfig {
     /// other bench of Shed's. (With `taskbar_follows_workspace`, the shown
     /// workspace's; without, this PC's.)
     pub sync_pinned_benches: bool,
+    /// Bench windows' icons carry small marks: a dot while something in
+    /// the bench is at work (Claude, a command running a while), a dim
+    /// pause sign (and muted colours) while the bench is parked.
+    pub icon_marks: bool,
+    /// An experiment: the benches' launchers (the desktop entries docks and
+    /// panels may show instead of the window's icon) get the marks too,
+    /// and docks that read Unity's launcher counts are sent the number at
+    /// work. Linux only.
+    pub icon_marks_launchers: bool,
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self { taskbar_follows_workspace: false, sync_pinned_benches: false, icon_marks: true, icon_marks_launchers: false }
+    }
 }
 
 /// The keeper (`shedd`).
@@ -840,6 +855,16 @@ mod tests {
         assert!(!Config::default().keeper.stay);
         let config: Config = toml::from_str("[keeper]\nstay = true\n").unwrap();
         assert!(config.keeper.stay);
+    }
+
+    #[test]
+    fn icon_marks_are_on_and_launchers_off_unless_set() {
+        let config = Config::default();
+        assert!(config.desktop.icon_marks && !config.desktop.icon_marks_launchers);
+        let config: Config = toml::from_str("[desktop]\nsync_pinned_benches = true\n").unwrap();
+        assert!(config.desktop.icon_marks && !config.desktop.icon_marks_launchers, "older files keep them");
+        let config: Config = toml::from_str("[desktop]\nicon_marks = false\nicon_marks_launchers = true\n").unwrap();
+        assert!(!config.desktop.icon_marks && config.desktop.icon_marks_launchers);
     }
 
     #[test]

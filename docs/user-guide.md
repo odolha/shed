@@ -993,6 +993,41 @@ clicking it opens that bench (and Shed, if it is not running). Renaming the benc
 keeps the pin working. Another workspace's benches, shown in Shed's window,
 get launchers too (see [Other workspaces in this window](#other-workspaces-in-this-window)).
 
+**Marks on the icons.** A bench window's icon carries two small marks, kept
+quiet on purpose:
+
+- a **mint dot** with a dark ring in the top right corner while something in
+  the bench is at work: Claude in an AI tab (a turn, or work it started in the
+  background: agents, background commands, watches; not while it waits for
+  you), a terminal pane's AI prompt asking, or a command that has run for
+  more than 3 seconds (short ones never show; editors, pagers, shells, ssh,
+  tmux, top and the like do not count, since they wait on you). It goes once
+  the work has stopped for 1.5 s, so the gaps between turns or commands do not
+  flicker it.
+- a **parked** bench that is open has its colours muted and a dim pause sign
+  in the bottom left corner: it draws less attention than the others, not more.
+
+Both can show at once; neither covers the badge. The icon only changes when a
+mark does, and nothing in the windows redraws for it.
+
+![Bench icons: plain, at work, parked, both; in three colours (the last with a badge), at 64 and 24 pixels, on dark and light](images/icon-marks.png)
+
+Turn them off with **Marks on taskbar icons** in Settings
+(`[desktop] icon_marks = false`). The marks are on the window's icon (X11's
+`_NET_WM_ICON`), which window lists show for a window; some panels show the
+pinned launcher's icon for an open window instead (Cinnamon's grouped window
+list, GNOME's dash), and on Wayland the dock goes by the launcher's icon too.
+For those there is an experiment, **Marks on launchers too**
+(`[desktop] icon_marks_launchers = true`, Linux): a running bench's launcher
+gets the marked icon as well (as a file of its own, which the launcher then
+points at, since panels keep icons by file; the plain one comes back when the
+bench closes or Shed quits), written at most every 10 seconds per bench, so the
+panel is not asked to reload its apps more often; and docks that show counts
+on icons (Ubuntu Dock, Dash to Dock, KDE's task manager, Plank: Unity's
+launcher API) get the number of things at work in the bench. Whether a panel
+picks the new icon up while the window is open depends on the panel. macOS
+has one Dock icon for Shed and no marks.
+
 ### Pinned benches kept by Shed
 
 Optional, on Cinnamon and GNOME: **This PC ▾ → Sync Pinned Benches** (or
@@ -1977,7 +2012,8 @@ font and its size (the size is for everything: terminals and code, AI
 conversations, project trees, menus and Shed's own windows; 14 is the usual),
 **Reset Everywhere** for zoom (every tab of every bench, open or closed, back to
 the usual size, to start alike everywhere), tab bar size, the Shed window's view, reopening benches at
-start, where new tabs open, taskbar badges, Sync pinned benches and Taskbar
+start, where new tabs open, taskbar badges, marks on taskbar icons (and the
+launcher experiment), Sync pinned benches and Taskbar
 follows workspace (Cinnamon and GNOME), how often project tabs fetch, and
 the colour of each tag ([Tags](#tags-and-private-tabs)). Each
 change applies at once and is written to `shed.toml`, keeping the rest of the file
@@ -2025,6 +2061,8 @@ hide_parked = false            # and leaves out parked benches that do not run (
 [desktop]
 taskbar_follows_workspace = false  # Cinnamon, GNOME: each workspace keeps its own pinned benches
 sync_pinned_benches = false    # Cinnamon, GNOME: Shed keeps the pins: active benches (and parked ones running), in order
+icon_marks = true              # bench window icons: a dot while at work, a dim pause sign while parked
+icon_marks_launchers = false   # experiment (Linux): launchers' icons get the marks too, and docks a count
 
 [nexus]                        # the link to a nexus: see "Linking a workspace"
 url = ""                       # set by `shed nexus join`

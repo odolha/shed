@@ -948,7 +948,7 @@ loaded again at once does not confuse old panes with new.
 The Shed window has the app id `dev.shed`; each bench window
 `dev.shed.bench.<key>`, where the key is the slug of the bench's first name and
 never changes. A bench window's icon is set as it opens and, on X11, replaced
-when the bench's colour or badge changes. For each bench Shed writes a hidden desktop entry and an icon (the
+when its look changes: the bench's colour, badge or marks (below). For each bench Shed writes a hidden desktop entry and an icon (the
 bench template: a terminal window on a workbench, rendered in the bench's colour
 with resvg) to
 `~/.local/share`, so docks show one icon per bench and a pinned one runs
@@ -962,6 +962,40 @@ that keeper to `Load` the bench); their windows' app IDs are the same, so
 pins group with windows. They are written by `AppState::sync_identities` as
 this PC's are, and removed when a `Pegboard` from that workspace has the
 bench neither running nor saved (`prune_launchers`).
+
+**Icon marks** (`[desktop] icon_marks`). `shed_desktop::marks::MarkTracker`
+follows the tree the window process already gets (no keeper message of its
+own): a bench is at work while an AI tab's conversation, shown or away, is
+`AiActivity::Working` or `Background` (not `Waiting`), a pane's AI prompt is
+`Asking`, or a pane's `tool` that is not an interactive program
+(`marks::counts_as_work`: shells, editors, pagers, ssh, tmux, top, …) has
+been there for `COMMAND_AFTER` (3 s, counted from the prompt, so `a && b` is
+one stretch); a bench's working mark goes `IDLE_AFTER` (1.5 s) after its work
+stops; parked is `Bench.parked`. `AppState::sync_marks` runs with every tree
+and settings change and, when the tracker waits on time, on a timer
+(`marks_due`, the executor's clock, so tests move it). An open window whose
+look (`IconLook`: colour, badge, marks) differs from the one it was given
+gets the icon again: rendered on the background executor the first time
+(`marked_icon_svg`: the dot and the pause sign added to the template, a
+parked bench's gradient pulled 45 % towards grey) and kept in `icon_cache`,
+then `_NET_WM_ICON` set from a background task with an X connection of its
+own. Nothing redraws for it. On Wayland GPUI names the icon by the app ID
+(`xdg-toplevel-icon`), which compositors resolve to the launcher's icon
+before the window's pixels, so the window's own icon is not changed there.
+With `icon_marks_launchers` (an experiment, Linux), `Identity` carries the
+launcher's marks too: `Desktop::install` writes the marked icon as
+`<app id>@<marks>-<hash>.svg` (`@` is never in an app ID; a new name per
+look, since panels cache icons by path), points `Icon=` at it, and removes
+the launcher's other marked icons; marks are written per bench at most every
+`LAUNCHER_EVERY` (10 s), as Cinnamon and GNOME reload their apps on each
+desktop entry change. Launchers go back to plain when their bench leaves the
+tree, the workspace is left or Shed quits (`reset_launchers`). The same
+setting sends Unity's `com.canonical.Unity.LauncherEntry` `Update` signal
+(`shed_desktop::launcher_entry`, zbus's blocking API, feature
+`launcher-entry` of `shed-desktop`, on by the `gui` feature; zbus was already
+in the tree through GPUI's portals) with `count` = what is at work in the
+bench, on a thread, for docks that read it; they clear it when Shed's bus
+connection ends.
 
 With `[desktop] taskbar_follows_workspace` (`shed_desktop::taskbar`), entering
 a workspace also swaps the panel's pinned bench launchers, on a thread of
@@ -1672,7 +1706,7 @@ SharedPreferences; Park and Unpark send `SetParked`.
 | `shed-keeper` | `shedd`: PTYs, the socket server, saving, closing, the shell marks |
 | `shed-save` | Saved bench files, layouts as text, rack rules, scrollback, the session |
 | `shed-logbook` | The logbook database, where it is, searches as typed (`tag:`), and the bash and zsh hooks |
-| `shed-desktop` | Bench and app icons, desktop entries |
+| `shed-desktop` | Bench and app icons (and their marks), desktop entries, the panel's pins |
 | `shed-text` | An editable text buffer: rope, selection, undo, the editor's edits, reload from disk |
 | `shed-project` | A project's file list, a folder's entries and which project holds a path, folder watching, ranking files by name, colouring, pictures as data, unsaved edits kept aside |
 | `shed-markdown` | Markdown as blocks of styled text, for Claude's answers and for files (pictures, diagrams, math, footnotes, anchors); with `render`, diagrams (Mermaid, dot) and math drawn as pictures |

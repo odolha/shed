@@ -7723,6 +7723,8 @@ dependencies = [
  "serde_json",
  "shed-model",
  "tempfile",
+ "tracing",
+ "zbus",
 ]
 
 [[package]]
