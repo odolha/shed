@@ -71,6 +71,11 @@ pub struct DesktopConfig {
     /// Switching the workspace Shed shows switches which bench launchers
     /// are pinned in the panel: each workspace keeps its own.
     pub taskbar_follows_workspace: bool,
+    /// Shed keeps the panel's bench launchers itself: every active bench
+    /// and each parked one that runs, in the Shed window's order, and no
+    /// other bench of Shed's. (With `taskbar_follows_workspace`, the shown
+    /// workspace's; without, this PC's.)
+    pub sync_pinned_benches: bool,
 }
 
 /// The keeper (`shedd`).

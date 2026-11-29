@@ -17,6 +17,11 @@
 //! - **GNOME**: `org.gnome.shell favorite-apps`, through `gsettings`, which
 //!   the dash follows live.
 //!
+//! "Sync pinned benches" (`[desktop] sync_pinned_benches`): Shed keeps the
+//! panel's bench launchers itself, as the shown workspace's active benches
+//! (and parked ones that run) in the Shed window's order (`wanted_pins`,
+//! `synced`, `Taskbar::sync`). Other pins are left as they are here too.
+//!
 //! Before the first change, the panel's settings are copied to
 //! `panel-backup/` in Shed's state folder (once; see `docs/user-guide.md` for
 //! putting them back).
@@ -112,6 +117,36 @@ pub fn swap(current: &[String], incoming: &Pins) -> (Vec<String>, Pins) {
     let incoming: Vec<String> = incoming.pins.iter().filter(|p| is_bench_pin(p) && seen.insert(p.to_string())).cloned().collect();
     pins.splice(at..at, incoming);
     (pins, outgoing)
+}
+
+/// A bench as synced pins see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchPin {
+    /// Its launcher's pin (`dev.shed.bench.<key>.desktop`).
+    pub pin: String,
+    pub parked: bool,
+    /// Open or hidden.
+    pub running: bool,
+}
+
+/// The bench pins Shed keeps, from the benches in the Shed window's order:
+/// every active bench, and each parked one that runs (in its place among
+/// the others), once each.
+pub fn wanted_pins(benches: &[BenchPin]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    benches.iter().filter(|b| (!b.parked || b.running) && is_bench_pin(&b.pin) && seen.insert(b.pin.as_str())).map(|b| b.pin.clone()).collect()
+}
+
+/// The panel's pins with Shed's bench pins made exactly `wanted`: they go
+/// where the first of them was; with none pinned, right after Shed's own
+/// launcher, else at the end. Other pins keep their order and places.
+pub fn synced(current: &[String], wanted: &[String]) -> Vec<String> {
+    swap(current, &Pins { pins: wanted.to_vec(), ..Default::default() }).0
+}
+
+/// Whether a pin is Shed's: its own launcher or a bench's.
+fn is_shed_pin(pin: &str) -> bool {
+    pin.starts_with("dev.shed.")
 }
 
 // ------------------------------------------------------------------ GNOME
@@ -271,6 +306,97 @@ impl Taskbar<'_> {
         write_whole(&self.memory_path(), &serde_json::to_string_pretty(memory).map_err(io::Error::other)?)
     }
 
+    fn gnome_pins(&self) -> io::Result<Vec<String>> {
+        let text = self.run.run("gsettings", &["get", "org.gnome.shell", "favorite-apps"])?;
+        parse_strv(&text).ok_or_else(|| io::Error::other(format!("favorite-apps did not read: {}", text.trim())))
+    }
+
+    fn set_gnome_pins(&self, pins: &[String]) -> io::Result<()> {
+        self.run.run("gsettings", &["set", "org.gnome.shell", "favorite-apps", &format_strv(pins)]).map(drop)
+    }
+
+    /// Writes an applet's settings with `pins`, the rest as it was.
+    fn write_applet(applet: &CinnamonApplet, settings: &mut serde_json::Value, pins: &[String]) -> io::Result<()> {
+        set_cinnamon_pins(settings, pins);
+        // Cinnamon writes these with four spaces too.
+        let mut text = Vec::new();
+        let mut ser = serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b"    "));
+        serde::Serialize::serialize(&*settings, &mut ser).map_err(io::Error::other)?;
+        write_whole(&applet.path, &String::from_utf8_lossy(&text))
+    }
+
+    /// The applet reads its pins as it loads: Cinnamon loads it again.
+    fn reload(&self, uuids: Vec<String>) -> io::Result<()> {
+        for uuid in uuids {
+            self.run.run(
+                "gdbus",
+                &["call", "--session", "--dest", "org.Cinnamon", "--object-path", "/org/Cinnamon", "--method", "org.Cinnamon.ReloadXlet", &uuid, "APPLET"],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Makes Shed's bench pins exactly `wanted` (`synced`), for workspace
+    /// `key` (`LOCAL` or a workspace's id), and remembers them as its pins
+    /// (so Taskbar Follows Workspace carries on from here if syncing is
+    /// turned off). Writes, and reloads Cinnamon's applet, only where the
+    /// pins change; says whether anything was written. On Cinnamon, the
+    /// window lists with a pin of Shed's (its own or a bench's) are kept;
+    /// with none anywhere, every one.
+    pub fn sync(&self, key: &str, wanted: &[String]) -> io::Result<bool> {
+        let mut memory = self.memory();
+        let mut remembered = BTreeMap::new();
+        let mut written = false;
+        match self.panel {
+            Panel::Gnome => {
+                let current = self.gnome_pins()?;
+                let pins = synced(&current, wanted);
+                if pins != current {
+                    self.back_up()?;
+                    self.set_gnome_pins(&pins)?;
+                    written = true;
+                }
+                remembered.insert("gnome".to_string(), swap(&pins, &Pins::default()).1);
+            }
+            Panel::Cinnamon => {
+                let mut applets = Vec::new();
+                for applet in cinnamon_applets(&self.spices()) {
+                    let text = std::fs::read_to_string(&applet.path)?;
+                    let settings: serde_json::Value = serde_json::from_str(&text).map_err(io::Error::other)?;
+                    let Some(current) = cinnamon_pins(&settings) else { continue };
+                    applets.push((applet, settings, current));
+                }
+                let any_shed = applets.iter().any(|(_, _, pins)| pins.iter().any(|p| is_shed_pin(p)));
+                let mut reload = Vec::new();
+                for (applet, mut settings, current) in applets {
+                    if any_shed && !current.iter().any(|p| is_shed_pin(p)) {
+                        continue;
+                    }
+                    let pins = synced(&current, wanted);
+                    remembered.insert(format!("cinnamon:{}/{}", applet.uuid, applet.instance), swap(&pins, &Pins::default()).1);
+                    if pins == current {
+                        continue;
+                    }
+                    if !written {
+                        self.back_up()?;
+                        written = true;
+                    }
+                    Self::write_applet(&applet, &mut settings, &pins)?;
+                    if !reload.contains(&applet.uuid) {
+                        reload.push(applet.uuid);
+                    }
+                }
+                self.reload(reload)?;
+            }
+        }
+        if memory.pinned_for.as_deref() != Some(key) || memory.workspaces.get(key) != Some(&remembered) {
+            memory.pinned_for = Some(key.to_string());
+            memory.workspaces.insert(key.to_string(), remembered);
+            self.save_memory(&memory)?;
+        }
+        Ok(written)
+    }
+
     /// Makes the panel show `to`'s pinned bench launchers (a workspace's
     /// id, or `LOCAL`), remembering those of the workspace it showed. Does
     /// nothing if they are `to`'s already.
@@ -289,11 +415,10 @@ impl Taskbar<'_> {
         let mut outgoing = BTreeMap::new();
         match self.panel {
             Panel::Gnome => {
-                let text = self.run.run("gsettings", &["get", "org.gnome.shell", "favorite-apps"])?;
-                let current = parse_strv(&text).ok_or_else(|| io::Error::other(format!("favorite-apps did not read: {}", text.trim())))?;
+                let current = self.gnome_pins()?;
                 let (pins, out) = swap(&current, &incoming.get("gnome").cloned().unwrap_or_default());
                 if pins != current {
-                    self.run.run("gsettings", &["set", "org.gnome.shell", "favorite-apps", &format_strv(&pins)])?;
+                    self.set_gnome_pins(&pins)?;
                 }
                 outgoing.insert("gnome".to_string(), out);
             }
@@ -309,23 +434,12 @@ impl Taskbar<'_> {
                     if pins == current {
                         continue;
                     }
-                    set_cinnamon_pins(&mut settings, &pins);
-                    // Cinnamon writes these with four spaces too.
-                    let mut text = Vec::new();
-                    let mut ser = serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b"    "));
-                    serde::Serialize::serialize(&settings, &mut ser).map_err(io::Error::other)?;
-                    write_whole(&applet.path, &String::from_utf8_lossy(&text))?;
+                    Self::write_applet(&applet, &mut settings, &pins)?;
                     if !reload.contains(&applet.uuid) {
                         reload.push(applet.uuid);
                     }
                 }
-                // The applet reads its pins as it loads: load it again.
-                for uuid in reload {
-                    self.run.run(
-                        "gdbus",
-                        &["call", "--session", "--dest", "org.Cinnamon", "--object-path", "/org/Cinnamon", "--method", "org.Cinnamon.ReloadXlet", &uuid, "APPLET"],
-                    )?;
-                }
+                self.reload(reload)?;
             }
         }
         memory.workspaces.insert(from, outgoing);
@@ -422,6 +536,120 @@ mod tests {
         assert_eq!(pins, s(&["nemo.desktop", "dev.shed.bench.a.desktop"]), "only bench pins, once each");
         let (pins, out) = swap(&s(&["com.app.desktop:flatpak", "dev.shed.bench.x.desktop"]), &Pins::default());
         assert_eq!((pins, out.pins), (s(&["com.app.desktop:flatpak"]), s(&["dev.shed.bench.x.desktop"])));
+    }
+
+    fn bp(pin: &str, parked: bool, running: bool) -> BenchPin {
+        BenchPin { pin: format!("dev.shed.bench.{pin}.desktop"), parked, running }
+    }
+
+    #[test]
+    fn wanted_pins_are_active_benches_and_running_parked_ones_in_order() {
+        let benches = [bp("api", false, false), bp("old", true, false), bp("web", false, true), bp("infra", true, true), bp("api", false, true)];
+        assert_eq!(
+            wanted_pins(&benches),
+            s(&["dev.shed.bench.api.desktop", "dev.shed.bench.web.desktop", "dev.shed.bench.infra.desktop"]),
+            "pegboard order; a parked bench only while it runs; once each"
+        );
+        assert!(wanted_pins(&[bp("old", true, false)]).is_empty());
+        // Not a bench launcher: never.
+        assert!(wanted_pins(&[BenchPin { pin: "firefox.desktop".into(), parked: false, running: true }]).is_empty());
+    }
+
+    #[test]
+    fn synced_pins_replace_shed_s_bench_pins_where_they_were() {
+        let current = s(&["nemo.desktop", "dev.shed.bench.old.desktop", "firefox.desktop", "dev.shed.bench.api.desktop", "dev.shed.desktop"]);
+        let wanted = s(&["dev.shed.bench.web.desktop", "dev.shed.bench.api.desktop"]);
+        // Where the first of them was; others keep their places.
+        assert_eq!(synced(&current, &wanted), s(&["nemo.desktop", "dev.shed.bench.web.desktop", "dev.shed.bench.api.desktop", "firefox.desktop", "dev.shed.desktop"]));
+        // None pinned: after Shed's own launcher, else at the end.
+        assert_eq!(synced(&s(&["a.desktop", "dev.shed.desktop", "b.desktop"]), &wanted), s(&["a.desktop", "dev.shed.desktop", "dev.shed.bench.web.desktop", "dev.shed.bench.api.desktop", "b.desktop"]));
+        assert_eq!(synced(&s(&["a.desktop"]), &wanted), s(&["a.desktop", "dev.shed.bench.web.desktop", "dev.shed.bench.api.desktop"]));
+        // Already so: the same list.
+        let done = synced(&current, &wanted);
+        assert_eq!(synced(&done, &wanted), done);
+        // Nothing wanted: Shed's bench pins go, the rest stays.
+        assert_eq!(synced(&current, &[]), s(&["nemo.desktop", "firefox.desktop", "dev.shed.desktop"]));
+    }
+
+    #[test]
+    fn cinnamon_pins_sync_and_unchanged_pins_write_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config");
+        let state = home.path().join("state/shed");
+        let applet = config.join("cinnamon/spices/grouped-window-list@cinnamon.org/2.json");
+        std::fs::create_dir_all(applet.parent().unwrap()).unwrap();
+        std::fs::write(&applet, APPLET).unwrap();
+        // A second window list without any of Shed's pins: left alone.
+        let second = config.join("cinnamon/spices/grouped-window-list@cinnamon.org/7.json");
+        let second_text = r#"{"pinned-apps": {"type": "generic", "default": [], "value": ["gimp.desktop"]}}"#;
+        std::fs::write(&second, second_text).unwrap();
+        let run = fake("");
+        let taskbar = Taskbar { panel: Panel::Cinnamon, state_dir: state.clone(), config_home: config.clone(), run: &run };
+        let pins = || cinnamon_pins(&serde_json::from_str(&std::fs::read_to_string(&applet).unwrap()).unwrap()).unwrap();
+        let reloads = || run.calls.borrow().iter().filter(|c| c.contains(&"org.Cinnamon.ReloadXlet".to_string())).count();
+
+        let wanted = s(&["dev.shed.bench.web.desktop", "dev.shed.bench.main.desktop"]);
+        assert!(taskbar.sync(LOCAL, &wanted).unwrap());
+        assert_eq!(pins(), s(&["dev.shed.desktop", "dev.shed.bench.web.desktop", "dev.shed.bench.main.desktop", "nemo.desktop", "signal-desktop.desktop"]));
+        assert_eq!(reloads(), 1);
+        assert_eq!(std::fs::read_to_string(state.join("panel-backup/cinnamon/grouped-window-list@cinnamon.org/2.json")).unwrap(), APPLET);
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), second_text);
+        let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&applet).unwrap()).unwrap();
+        assert_eq!(settings["__md5__"], "abc");
+        // Remembered as this PC's pins, for Taskbar Follows Workspace.
+        let memory = taskbar.memory();
+        assert_eq!(memory.pinned_for.as_deref(), Some(LOCAL));
+        assert_eq!(memory.workspaces[LOCAL]["cinnamon:grouped-window-list@cinnamon.org/2"].pins, wanted);
+
+        // The same again: nothing written, no reload.
+        let before = std::fs::metadata(&applet).unwrap().modified().unwrap();
+        assert!(!taskbar.sync(LOCAL, &wanted).unwrap());
+        assert_eq!(reloads(), 1);
+        assert_eq!(std::fs::metadata(&applet).unwrap().modified().unwrap(), before);
+
+        // A bench unpinned by hand comes back at the next sync.
+        let mut settings = settings;
+        set_cinnamon_pins(&mut settings, &s(&["dev.shed.desktop", "dev.shed.bench.main.desktop", "nemo.desktop", "signal-desktop.desktop"]));
+        std::fs::write(&applet, serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(taskbar.sync(LOCAL, &wanted).unwrap());
+        assert_eq!(pins()[1..3], wanted[..]);
+
+        // And switching workspace afterwards (syncing turned off) carries on from there.
+        taskbar.switch("ws-1").unwrap();
+        assert_eq!(pins(), s(&["dev.shed.desktop", "nemo.desktop", "signal-desktop.desktop"]));
+        taskbar.switch(LOCAL).unwrap();
+        assert_eq!(pins(), s(&["dev.shed.desktop", "dev.shed.bench.web.desktop", "dev.shed.bench.main.desktop", "nemo.desktop", "signal-desktop.desktop"]));
+    }
+
+    #[test]
+    fn cinnamon_window_lists_without_shed_pins_all_get_them_the_first_time() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config");
+        let applet = config.join("cinnamon/spices/grouped-window-list@cinnamon.org/2.json");
+        std::fs::create_dir_all(applet.parent().unwrap()).unwrap();
+        std::fs::write(&applet, r#"{"pinned-apps": {"type": "generic", "default": [], "value": ["nemo.desktop"]}}"#).unwrap();
+        let run = fake("");
+        let taskbar = Taskbar { panel: Panel::Cinnamon, state_dir: home.path().join("state"), config_home: config, run: &run };
+        assert!(taskbar.sync(LOCAL, &s(&["dev.shed.bench.a.desktop"])).unwrap());
+        let pins = cinnamon_pins(&serde_json::from_str(&std::fs::read_to_string(&applet).unwrap()).unwrap()).unwrap();
+        assert_eq!(pins, s(&["nemo.desktop", "dev.shed.bench.a.desktop"]));
+    }
+
+    #[test]
+    fn gnome_favorites_sync() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join("state/shed");
+        let run = fake("['firefox.desktop', 'dev.shed.bench.old.desktop', 'org.gnome.Nautilus.desktop']");
+        let taskbar = Taskbar { panel: Panel::Gnome, state_dir: state.clone(), config_home: home.path().join("config"), run: &run };
+        let wanted = s(&["dev.shed.bench.api.desktop", "dev.shed.bench.web.desktop"]);
+        assert!(taskbar.sync("ws-1", &wanted).unwrap());
+        assert_eq!(parse_strv(&run.favorites.borrow()).unwrap(), s(&["firefox.desktop", "dev.shed.bench.api.desktop", "dev.shed.bench.web.desktop", "org.gnome.Nautilus.desktop"]));
+        assert!(state.join("panel-backup/gnome-favorite-apps.txt").exists());
+        let sets = || run.calls.borrow().iter().filter(|c| c.get(1).is_some_and(|a| a == "set")).count();
+        assert_eq!(sets(), 1);
+        assert!(!taskbar.sync("ws-1", &wanted).unwrap());
+        assert_eq!(sets(), 1, "unchanged: not written again");
+        assert_eq!(taskbar.memory().pinned_for.as_deref(), Some("ws-1"));
     }
 
     #[test]

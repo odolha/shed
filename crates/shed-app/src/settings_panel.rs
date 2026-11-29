@@ -248,6 +248,17 @@ impl Render for SettingsPanel {
         let start = toggle("start-on-open", &ui, config.start_on_open, cx, |this, on, cx| this.set(None, "start_on_open", on.into(), cx));
         let restore = toggle("auto-restore", &ui, config.auto_restore, cx, |this, on, cx| this.set(None, "auto_restore", on.into(), cx));
         let badges = toggle("icon-badges", &ui, config.window.icon_badges, cx, |this, on, cx| this.set(Some("window"), "icon_badges", on.into(), cx));
+        // The panel's pinned benches (Cinnamon and GNOME; not on macOS).
+        let panel = shed_desktop::taskbar::Panel::detect();
+        let desktop_only = |ui: &UiColors| div().text_size(crate::theme::us(12.0)).text_color(hsla(ui.text_dim)).child("Cinnamon and GNOME only");
+        let follows = match panel {
+            Some(_) => toggle("taskbar-follows", &ui, config.desktop.taskbar_follows_workspace, cx, |this, on, cx| this.set(Some("desktop"), "taskbar_follows_workspace", on.into(), cx)).into_any_element(),
+            None => desktop_only(&ui).into_any_element(),
+        };
+        let sync_pins = match panel {
+            Some(_) => toggle("sync-pins", &ui, config.desktop.sync_pinned_benches, cx, |this, on, cx| this.set(Some("desktop"), "sync_pinned_benches", on.into(), cx)).into_any_element(),
+            None => desktop_only(&ui).into_any_element(),
+        };
         let fetch = stepper(
             "git-fetch",
             &ui,
@@ -346,6 +357,10 @@ impl Render for SettingsPanel {
             .child(row(&ui, "Run startup when a bench opens", "Off: benches open quietly; Run Startup starts them", start))
             .child(row(&ui, "New tabs and panes open in", "", new_panes))
             .child(row(&ui, "Badges on taskbar icons", "Each bench's badge, or its initials", badges))
+            .when(!cfg!(target_os = "macos"), |d| {
+                d.child(row(&ui, "Sync pinned benches", "The panel's bench pins: active benches, and parked ones while they run, in Shed's order", sync_pins))
+                    .child(row(&ui, "Taskbar follows workspace", "Each workspace shown here has its own pinned benches", follows))
+            })
             .child(heading("Tags"))
             .child(div().mb_1().text_size(crate::theme::us(11.5)).text_color(hsla(ui.text_dim)).child("A colour per tag, for every tab that has it; tags here are offered when adding one."))
             .children(tag_rows)

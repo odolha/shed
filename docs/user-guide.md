@@ -13,6 +13,7 @@ settings file. Screenshots come from a demo setup (`tools/screenshots/`).
 - [AI tabs](#ai-tabs)
 - [Remote tabs](#remote-tabs)
 - [Opening, hiding, closing](#opening-hiding-closing)
+  - [Pinned benches kept by Shed](#pinned-benches-kept-by-shed)
 - [Setup: startup, teardown and aliases](#setup-startup-teardown-and-aliases)
 - [History and the logbook](#history-and-the-logbook)
 - [Asking for a command](#asking-for-a-command)
@@ -71,7 +72,8 @@ A bench is always in one of three states:
 
 Apart from its state, a bench is **active** or **parked**. Parking a bench
 puts it aside, for one you do not use these days: Shed can leave it out of
-its list unless it runs. A parked bench opens and works as any other, and stays parked
+its list and of the [pinned benches it keeps](#pinned-benches-kept-by-shed),
+unless it runs. A parked bench opens and works as any other, and stays parked
 until you unpark it; new benches are active.
 
 A bench is saved with everything needed to bring it back: its tabs and their
@@ -991,6 +993,38 @@ clicking it opens that bench (and Shed, if it is not running). Renaming the benc
 keeps the pin working. Another workspace's benches, shown in Shed's window,
 get launchers too (see [Other workspaces in this window](#other-workspaces-in-this-window)).
 
+### Pinned benches kept by Shed
+
+Optional, on Cinnamon and GNOME: **This PC ▾ → Sync Pinned Benches** (or
+**Sync pinned benches** in Settings; `[desktop] sync_pinned_benches = true`)
+lets Shed keep the panel's bench launchers itself, so you do not pin and
+unpin them by hand. While it is on, the panel's pinned benches are exactly:
+
+- every **active** bench, open or closed, in the order of the Shed window (drag
+  a bench there, or **Move Up**/**Move Down**, and its pin moves too);
+- and each **parked** bench while it runs (open or hidden), in its place among
+  them; it goes again once it closes.
+
+No other bench of Shed's stays pinned. Your other pins, and Shed's own
+launcher, keep their places: Shed's bench pins go where the first of them was
+(with none pinned yet, right after Shed's own launcher, else at the end). Shed
+syncs as it starts, as it shows a workspace, and when benches are made,
+deleted, reordered, parked or unparked, or a parked bench opens or closes,
+after things settle for a moment (0.7 s), and only writes the panel when the
+pins differ. **Sync Pins Now** in the same menu puts them back at once.
+A bench you unpin by hand comes back at the next sync (as Shed starts, at
+**Sync Pins Now**, or when the benches to pin change): to drop it from the
+panel, park it. Each bench gets its launcher written before it is pinned,
+closed ones too. On Cinnamon it changes the window list's pins (the window
+lists that have one of Shed's pins, or every one the first time) and asks
+Cinnamon to reload that applet, so the window list redraws for a moment; on
+GNOME it changes the dash's favourites. Before the first change Shed copies
+the panel's settings to `~/.local/state/shed/panel-backup/` (see [The taskbar
+follows the workspace](#other-workspaces-in-this-window) to put them back).
+Turning the option off leaves the pins as they are, for you to change again.
+On other desktops the item is greyed out; macOS does not offer it (a Mac app
+has one Dock icon).
+
 ## Setup: startup, teardown and aliases
 
 The Setup panel (the rack button, Ctrl+Shift+S, or **Setup…** in a tab's menu)
@@ -1601,6 +1635,13 @@ back. On Cinnamon it changes the window list applet's pins (the grouped
 window list, or a fork of it) and asks Cinnamon to reload that applet, so the
 window list redraws for a moment on each switch; on GNOME it changes the
 dash's favourites. On other desktops the item is greyed out.
+With [Sync Pinned Benches](#pinned-benches-kept-by-shed) on too, Shed does
+not remember pins per workspace: switching workspace makes the panel's bench
+pins the shown workspace's active benches (and its parked ones running), in
+its order. With Sync Pinned Benches on and this off, the pins are this PC's
+benches; while another workspace is shown they stay as they were, and sync
+again once This PC is shown. (Turning syncing off later, each workspace keeps
+what was last synced for it.)
 Before changing anything the first time, Shed copies the panel's settings
 to `~/.local/state/shed/panel-backup/`. To put them back, turn the option
 off, then on Cinnamon copy `cinnamon/<applet>/<n>.json` from there to
@@ -1936,7 +1977,8 @@ font and its size (the size is for everything: terminals and code, AI
 conversations, project trees, menus and Shed's own windows; 14 is the usual),
 **Reset Everywhere** for zoom (every tab of every bench, open or closed, back to
 the usual size, to start alike everywhere), tab bar size, the Shed window's view, reopening benches at
-start, where new tabs open, taskbar badges, how often project tabs fetch, and
+start, where new tabs open, taskbar badges, Sync pinned benches and Taskbar
+follows workspace (Cinnamon and GNOME), how often project tabs fetch, and
 the colour of each tag ([Tags](#tags-and-private-tabs)). Each
 change applies at once and is written to `shed.toml`, keeping the rest of the file
 as you wrote it (a value that does not fit is refused and said). **Open shed.toml**
@@ -1982,6 +2024,7 @@ hide_parked = false            # and leaves out parked benches that do not run (
 
 [desktop]
 taskbar_follows_workspace = false  # Cinnamon, GNOME: each workspace keeps its own pinned benches
+sync_pinned_benches = false    # Cinnamon, GNOME: Shed keeps the pins: active benches (and parked ones running), in order
 
 [nexus]                        # the link to a nexus: see "Linking a workspace"
 url = ""                       # set by `shed nexus join`

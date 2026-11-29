@@ -267,6 +267,36 @@ impl ShedWindow {
                     .tip("Only on Cinnamon and GNOME: other desktops' panels are not changed."),
             ),
         }
+        // Shed can keep the panel's bench pins itself (not on macOS: one Dock icon).
+        let synced = state.settings.config.desktop.sync_pinned_benches;
+        match shed_desktop::taskbar::Panel::detect() {
+            Some(panel) => {
+                entries.push(
+                    item("Sync Pinned Benches", move |this: &mut Self, _, cx| {
+                        this.state.update(cx, |state, cx| state.set_sync_pins(!synced, cx));
+                    })
+                    .icon(if synced { "check" } else { "bench" })
+                    .tip(format!(
+                        "Shed keeps the bench launchers pinned in the {} panel: every active bench, and parked ones while they run, in this window's order. \
+                         A bench unpinned by hand comes back: park it instead. Other pins are left as they are.",
+                        panel.name()
+                    )),
+                );
+                if synced {
+                    entries.push(
+                        item("Sync Pins Now", |this: &mut Self, _, cx| this.state.update(cx, |state, cx| state.sync_pins(true, cx)))
+                            .icon("refresh")
+                            .tip("Put the panel's bench pins back as Shed keeps them, now"),
+                    );
+                }
+            }
+            None if cfg!(target_os = "macos") => {}
+            None => entries.push(
+                menu::disabled("Sync Pinned Benches", "")
+                    .icon("bench")
+                    .tip("Only on Cinnamon and GNOME: other desktops' panels are not changed."),
+            ),
+        }
         entries
     }
 

@@ -977,6 +977,26 @@ GNOME: `gsettings` `org.gnome.shell favorite-apps`, which the shell follows
 live. The panel is found from `XDG_CURRENT_DESKTOP`; elsewhere nothing is
 changed.
 
+With `[desktop] sync_pinned_benches`, the window process keeps the panel's
+bench pins itself (`AppState::sync_pins`). From the tree and the keeper's
+pegboard (`shed_client::pegboard::list`, both heard since the workspace was
+entered) it makes the wanted pins: each active bench and each parked one
+running, in the pegboard's order (`taskbar::wanted_pins`). A bench opening or
+closing asks the keeper for the pegboard again, so one closing is not taken
+for deleted. When the wanted pins change (or at Sync Pins Now), it waits
+0.7 s for more changes, then, on a thread, writes the wanted benches'
+launchers (closed ones and another workspace's may have none) and calls
+`Taskbar::sync`: Shed's bench pins are replaced by the wanted ones where the
+first was, else after Shed's own launcher, else at the end (`taskbar::synced`),
+and the panel is written (and Cinnamon's applet reloaded) only where that
+changes the list; on Cinnamon only the window lists with a pin of Shed's
+(every one when none has). It records the result in `taskbar.json` as the
+workspace's pins, so `switch` carries on from there if syncing is turned off.
+While syncing, `follow_taskbar` does not switch: the shown workspace is synced
+when `taskbar_follows_workspace` is on, and otherwise only this PC's is (while
+another is shown, the panel keeps this PC's). One thread writes the panel at a
+time (`PANEL`).
+
 Each window's place (size and position while not maximized, and whether it is
 maximized or full screen) is sent to the keeper half a second after it stops
 changing (`SetWindow`), and when the window hides or Shed closes. The keeper keeps a

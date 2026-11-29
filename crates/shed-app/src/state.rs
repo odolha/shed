@@ -23,7 +23,7 @@ use shed_desktop::{BenchIdentity, Desktop};
 use shed_model::{Bench, BenchColor, BenchId, PaneId, Shed, Tab, TabId};
 use shed_client::nexus_api::RemoteWorkspace;
 use shed_proto::{BenchRef, ClientKind, ClientMsg, Frame, KeeperMsg, ShowTarget};
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 use crate::ai_view::{AiLimits, AiView};
 use crate::bench_window::BenchWindow;
@@ -124,7 +124,23 @@ pub struct AppState {
     pending_load: Option<(String, String)>,
     /// The workspace the panel's pins were last made to follow.
     taskbar_for: Option<String>,
+    /// Synced pinned benches (`[desktop] sync_pinned_benches`): whether
+    /// the tree and the keeper's pegboard were heard since the workspace was
+    /// entered (pins are made from both), the running benches as last seen
+    /// (a bench opening or closing asks for the pegboard again), the pins
+    /// last asked for (with the workspace's key), and the debounce's count.
+    pins_heard: (bool, bool),
+    pins_running: Vec<BenchId>,
+    pins_wanted: Option<(String, Vec<String>)>,
+    pins_due: u64,
 }
+
+/// How long synced pins wait for changes to settle before the panel is
+/// written (Cinnamon redraws its window list on each write).
+const PINS_SETTLE: Duration = Duration::from_millis(700);
+
+/// One change to the panel's pins at a time, in the order asked.
+static PANEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, PartialEq)]
 struct Identity {
@@ -180,6 +196,10 @@ impl AppState {
             remote_api: None,
             pending_load: None,
             taskbar_for: None,
+            pins_heard: (false, false),
+            pins_running: Vec::new(),
+            pins_wanted: None,
+            pins_due: 0,
         }
     }
 
@@ -433,6 +453,9 @@ impl AppState {
     /// frames are being received): its tree, the Shed window's view of it,
     /// and the benches it had windows for when last left.
     fn enter(&mut self, workspace: Workspace, conn: KeeperConn, generation: u64, cx: &mut Context<Self>) {
+        // Synced pins wait for this workspace's tree and pegboard.
+        self.pins_heard = (false, false);
+        self.pins_wanted = None;
         self.conn = conn;
         self.generation = generation;
         self.workspace = workspace;
@@ -521,10 +544,12 @@ impl AppState {
             return;
         }
         self.taskbar_for = Some(key.clone());
+        // Synced pins make the shown workspace's pins themselves.
+        if self.settings.config.desktop.sync_pinned_benches {
+            return;
+        }
         std::thread::spawn(move || {
-            // One switch at a time, in the order asked.
-            static SWITCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _one = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
+            let _one = PANEL.lock().unwrap_or_else(|e| e.into_inner());
             let taskbar = shed_desktop::taskbar::Taskbar {
                 panel,
                 state_dir: shed_model::paths::state_dir(),
@@ -535,6 +560,127 @@ impl AppState {
                 warn!("cannot switch the {} panel's pinned benches: {e}", panel.name());
             }
         });
+    }
+
+    /// The key of the workspace shown, as the panel's pins go by it.
+    fn pins_key(&self) -> String {
+        match &self.workspace {
+            Workspace::Local => shed_desktop::taskbar::LOCAL.to_string(),
+            Workspace::Remote { id, .. } => id.clone(),
+        }
+    }
+
+    /// The bench pins wanted now (`shed_desktop::taskbar::wanted_pins`),
+    /// with the identities of their benches, for their launchers.
+    fn pins_plan(&self, cx: &Context<Self>) -> (Vec<String>, Vec<Identity>) {
+        let Some(data) = cx.try_global::<PegboardData>() else { return Default::default() };
+        let listed = shed_client::pegboard::list(&self.tree, |_| true, &data.0.stored, &data.0.order, "");
+        let pins: Vec<shed_desktop::taskbar::BenchPin> = listed
+            .iter()
+            .map(|e| shed_desktop::taskbar::BenchPin {
+                pin: format!("{}.desktop", self.app_id(&e.bench.launcher)),
+                parked: e.bench.parked,
+                running: e.status != shed_client::pegboard::BenchStatus::Closed,
+            })
+            .collect();
+        let wanted = shed_desktop::taskbar::wanted_pins(&pins);
+        let badges = self.settings.icon_badges;
+        let identities = listed.iter().zip(&pins).filter(|(_, p)| wanted.contains(&p.pin)).map(|(e, _)| Identity::of(&e.bench, badges)).collect();
+        (wanted, identities)
+    }
+
+    /// With `[desktop] sync_pinned_benches`, makes the panel's bench pins
+    /// the shown workspace's active benches (and parked ones running), in
+    /// the Shed window's order, once what they come from has settled for a
+    /// moment. Only a change to them writes, unless `force` (Sync Now).
+    /// Another workspace's only with `taskbar_follows_workspace`; without,
+    /// the panel keeps this PC's meanwhile.
+    pub fn sync_pins(&mut self, force: bool, cx: &mut Context<Self>) {
+        let desktop = &self.settings.config.desktop;
+        if cfg!(test) || !desktop.sync_pinned_benches || (self.is_remote() && !desktop.taskbar_follows_workspace) {
+            return;
+        }
+        if shed_desktop::taskbar::Panel::detect().is_none() {
+            return;
+        }
+        // A bench opened or closed: the closed ones are asked for again, so
+        // one closing is not taken for gone (the next pegboard settles it).
+        let mut running: Vec<BenchId> = self.tree.benches.iter().map(|b| b.id).collect();
+        running.sort();
+        if running != self.pins_running {
+            self.pins_running = running;
+            self.conn.send_msg(ClientMsg::Pegboard);
+        }
+        if self.pins_heard != (true, true) {
+            return;
+        }
+        let key = self.pins_key();
+        let (wanted, _) = self.pins_plan(cx);
+        if !force && self.pins_wanted.as_ref().is_some_and(|(k, w)| *k == key && *w == wanted) {
+            return;
+        }
+        self.pins_wanted = Some((key, wanted));
+        self.pins_due += 1;
+        let due = self.pins_due;
+        let wait = if force { Duration::ZERO } else { PINS_SETTLE };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |state, cx| {
+                if state.pins_due == due {
+                    state.write_pins(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes the wanted benches' launchers (closed ones and another
+    /// workspace's may have none yet), then the panel's pins, on a thread.
+    fn write_pins(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = shed_desktop::taskbar::Panel::detect() else { return };
+        let key = self.pins_key();
+        let (wanted, identities) = self.pins_plan(cx);
+        self.pins_wanted = Some((key.clone(), wanted.clone()));
+        let workspace = match &self.workspace {
+            Workspace::Local => None,
+            Workspace::Remote { id, name } => Some((id.clone(), name.clone())),
+        };
+        let data_home = self.desktop.data_home.clone();
+        let shed = std::env::current_exe().unwrap_or_else(|_| "shed".into());
+        std::thread::spawn(move || {
+            let _one = PANEL.lock().unwrap_or_else(|e| e.into_inner());
+            let desktop = Desktop::new(data_home);
+            for identity in &identities {
+                let written = desktop.install(&BenchIdentity {
+                    launcher: &identity.launcher,
+                    name: &identity.name,
+                    color: identity.color,
+                    badge: identity.badge.as_deref(),
+                    shed: &shed,
+                    workspace: workspace.as_ref().map(|(id, name)| shed_desktop::WorkspaceRef { id, name }),
+                });
+                if let Err(e) = written {
+                    warn!("cannot write the desktop entry for {}: {e}", identity.name);
+                }
+            }
+            let taskbar = shed_desktop::taskbar::Taskbar {
+                panel,
+                state_dir: shed_model::paths::state_dir(),
+                config_home: shed_model::paths::config_home(),
+                run: &shed_desktop::taskbar::System,
+            };
+            match taskbar.sync(&key, &wanted) {
+                Ok(true) => info!("synced the {} panel's pinned benches: {}", panel.name(), wanted.join(", ")),
+                Ok(false) => {}
+                Err(e) => warn!("cannot sync the {} panel's pinned benches: {e}", panel.name()),
+            }
+        });
+    }
+
+    /// Turns `[desktop] sync_pinned_benches` on or off.
+    pub fn set_sync_pins(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.set_config_value(Some("desktop"), "sync_pinned_benches", on.into(), cx);
     }
 
     /// Turns `[desktop] taskbar_follows_workspace` on or off.
@@ -592,6 +738,8 @@ impl AppState {
             Frame::Keeper(KeeperMsg::TreeChanged(tree)) => {
                 self.tree = tree;
                 self.sync(cx);
+                self.pins_heard.0 = true;
+                self.sync_pins(false, cx);
             }
             Frame::Keeper(KeeperMsg::Show { bench }) => self.show(bench, cx),
             Frame::Keeper(KeeperMsg::ShowShed) => self.show_shed(cx),
@@ -603,6 +751,8 @@ impl AppState {
                 if cx.try_global::<PegboardData>().is_none_or(|d| d.0 != info) {
                     cx.set_global(PegboardData(info));
                 }
+                self.pins_heard.1 = true;
+                self.sync_pins(false, cx);
             }
             Frame::Keeper(KeeperMsg::Attached { bench }) => self.open_bench_window(bench, cx),
             Frame::Keeper(KeeperMsg::Replay { pane, cols, rows, bytes }) => {
@@ -1133,14 +1283,20 @@ impl AppState {
         }
         cx.set_global(crate::prompt::CurrentUi(settings.ui.clone()));
         crate::theme::set_ui_scale(settings.font.size);
-        let follows = settings.config.desktop.taskbar_follows_workspace;
-        if follows != self.settings.config.desktop.taskbar_follows_workspace || !follows {
+        let (old, new) = (&self.settings.config.desktop, &settings.config.desktop);
+        let follows = new.taskbar_follows_workspace;
+        if follows != old.taskbar_follows_workspace || !follows || new.sync_pinned_benches != old.sync_pinned_benches {
             // Turned on: follow from here; off: next time it is on, again.
             self.taskbar_for = None;
+        }
+        if new != old {
+            // Synced pins turned on, or following the workspace changed: sync now.
+            self.pins_wanted = None;
         }
         self.settings = settings;
         self.sync_identities(cx);
         self.follow_taskbar();
+        self.sync_pins(false, cx);
         for view in self.panes.values() {
             view.update(cx, |view, cx| view.apply(&self.settings, cx));
         }
