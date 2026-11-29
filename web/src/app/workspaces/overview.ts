@@ -17,7 +17,54 @@ interface WsView {
   state: WorkspaceState | undefined;
   benches: Bench[];
   closed: ClosedBench[];
+  /** Closed benches left out by "Hide parked benches". */
+  hiddenParked: number;
   canChange: boolean;
+}
+
+/** Where "Hide parked benches" is kept, per browser. */
+export const HIDE_PARKED_KEY = 'shed.hideParked';
+
+/**
+ * A workspace's benches as listed: those whose name, or a tab's title, tag or
+ * folder, has `query` (lower case); with `hideParked`, no parked closed ones.
+ * Every running bench (open or hidden) stays listed, parked or not.
+ */
+export function listBenches(
+  state: Pick<WorkspaceState, 'benches' | 'closed'> | undefined,
+  query: string,
+  hideParked: boolean,
+): { benches: Bench[]; closed: ClosedBench[]; hiddenParked: number } {
+  const q = query.trim().toLowerCase();
+  const match = (name: string, tabs: Tab[]) =>
+    !q ||
+    name.toLowerCase().includes(q) ||
+    tabs.some(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        (t.tags ?? []).some((g) => g.label.toLowerCase().includes(q)) ||
+        tabDetail(t, '').toLowerCase().includes(q),
+    );
+  const closed = (state?.closed ?? []).filter((b) => match(b.name, b.tabs));
+  const shown = hideParked ? closed.filter((b) => !b.parked) : closed;
+  return {
+    benches: (state?.benches ?? []).filter((b) => match(b.name, b.tabs)),
+    closed: shown,
+    hiddenParked: closed.length - shown.length,
+  };
+}
+
+/** A bench colour made quieter, for parked benches. */
+export function quietColor(color: string): string {
+  return `color-mix(in srgb, ${color} 45%, transparent)`;
+}
+
+function storedHideParked(): boolean {
+  try {
+    return localStorage.getItem(HIDE_PARKED_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 /** Every workspace with its benches: Shed's pegboard, for a browser. */
@@ -37,6 +84,15 @@ interface WsView {
           [ngModel]="filter()"
           (ngModelChange)="filter.set($event)"
         />
+        <button
+          class="icon-btn"
+          [class.on]="hideParked()"
+          [attr.aria-pressed]="hideParked()"
+          [shedTip]="(hideParked() ? 'overview.hideParkedOn' : 'overview.hideParkedTip') | t"
+          (click)="setHideParked(!hideParked())"
+        >
+          <shed-icon name="park-off" [size]="18" />
+        </button>
       </div>
 
       @if (!store.loaded()) {
@@ -75,12 +131,15 @@ interface WsView {
 
             <div class="benches">
               @for (b of w.benches; track b.id) {
-                <article class="bench card" [style.--bench]="b.color">
+                <article class="bench card" [class.parked]="b.parked" [style.--bench]="b.color">
                   <header class="bench-head">
-                    <span class="dot" [style.background]="b.color"></span>
+                    <span class="dot" [style.background]="b.parked ? quiet(b.color) : b.color"></span>
                     <a class="bench-name ellipsis" [routerLink]="['/w', w.info.id, 'b', b.id]">{{ b.name }}</a>
                     @if (b.badge) {
                       <span class="chip">{{ b.badge }}</span>
+                    }
+                    @if (b.parked) {
+                      <span class="chip mark" [shedTip]="'bench.parkedTip' | t"><shed-icon name="park" [size]="13" />{{ 'bench.parked' | t }}</span>
                     }
                     @if (b.closing) {
                       <span class="chip warn">{{ 'overview.closing' | t }}</span>
@@ -110,6 +169,9 @@ interface WsView {
                         </button>
                         <button class="menu-item" (click)="actions.badge(w.info.id, ref(b), b.badge)">
                           <shed-icon name="tag" />{{ 'bench.badge' | t }}
+                        </button>
+                        <button class="menu-item" (click)="actions.park(w.info.id, ref(b), !b.parked)">
+                          <shed-icon [name]="b.parked ? 'park-off' : 'park'" />{{ (b.parked ? 'bench.unpark' : 'bench.park') | t }}
                         </button>
                         <div class="menu-label">{{ 'bench.color' | t }}</div>
                         <div class="swatches">
@@ -171,14 +233,17 @@ interface WsView {
               }
 
               @for (c of w.closed; track c.name) {
-                <article class="bench card closed">
+                <article class="bench card closed" [class.parked]="c.parked" [style.--bench]="c.color">
                   <header class="bench-head">
-                    <span class="dot ring" [style.border-color]="c.color"></span>
+                    <span class="dot ring"></span>
                     <span class="bench-name ellipsis">{{ c.name }}</span>
                     @if (c.badge) {
                       <span class="chip">{{ c.badge }}</span>
                     }
-                    <span class="chip">{{ 'overview.closed' | t }} · {{ c.saved | ago }}</span>
+                    @if (c.parked) {
+                      <span class="chip mark" [shedTip]="'bench.parkedTip' | t"><shed-icon name="park" [size]="13" />{{ 'bench.parked' | t }}</span>
+                    }
+                    <span class="chip"><span class="ellipsis">{{ 'overview.closed' | t }} · {{ c.saved | ago }}</span></span>
                     <span class="grow"></span>
                     @if (w.canChange) {
                       <button class="btn small" (click)="actions.load(w.info.id, c.name, false)">
@@ -196,6 +261,9 @@ interface WsView {
                         </button>
                         <button class="menu-item" (click)="actions.badge(w.info.id, closedRef(c), c.badge)">
                           <shed-icon name="tag" />{{ 'bench.badge' | t }}
+                        </button>
+                        <button class="menu-item" (click)="actions.park(w.info.id, closedRef(c), !c.parked)">
+                          <shed-icon [name]="c.parked ? 'park-off' : 'park'" />{{ (c.parked ? 'bench.unpark' : 'bench.park') | t }}
                         </button>
                         <div class="menu-label">{{ 'bench.color' | t }}</div>
                         <div class="swatches">
@@ -230,7 +298,9 @@ interface WsView {
               }
             </div>
             @if (w.state && !w.benches.length && !w.closed.length) {
-              <div class="empty">{{ filter() ? ('overview.noMatch' | t) : ('overview.noBenches' | t) }}</div>
+              <div class="empty">
+                {{ filter() ? ('overview.noMatch' | t) : w.hiddenParked ? ('overview.allParked' | t) : ('overview.noBenches' | t) }}
+              </div>
             }
           </section>
         } @empty {
@@ -281,6 +351,16 @@ interface WsView {
     .bench.closed {
       border-top-color: var(--divider);
     }
+    /* Parked: quieter by colour (never opacity), with its mark. */
+    .bench.parked {
+      border-top-color: color-mix(in srgb, var(--bench, var(--divider)) 45%, transparent);
+    }
+    .bench.closed.parked {
+      border-top-color: var(--divider);
+    }
+    .bench.parked .bench-name {
+      color: var(--text-dim);
+    }
     .bench-head {
       display: flex;
       align-items: center;
@@ -294,6 +374,20 @@ interface WsView {
       font-size: 15px;
       color: var(--text);
       text-decoration: none;
+      /* The name keeps its room; the marks after it give way first. */
+      flex: 0 0 auto;
+      max-width: 50%;
+    }
+    .bench-head .chip {
+      flex-shrink: 1;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .bench-head .chip.mark {
+      flex-shrink: 0;
+    }
+    .chip > .ellipsis {
+      min-width: 0;
     }
     @media (pointer: coarse) {
       /* Names stay text-sized, their targets finger-sized. */
@@ -312,7 +406,10 @@ interface WsView {
     }
     .dot.ring {
       background: transparent;
-      border: 2px solid;
+      border: 2px solid var(--bench, var(--divider));
+    }
+    .bench.parked .dot.ring {
+      border-color: color-mix(in srgb, var(--bench, var(--divider)) 45%, transparent);
     }
     .dot.tag {
       width: 7px;
@@ -383,34 +480,22 @@ export class Overview {
   protected readonly store = inject(WorkspacesStore);
   protected readonly actions = inject(BenchActions);
   protected readonly filter = signal('');
+  /** "Hide parked benches": parked closed benches are left out. */
+  protected readonly hideParked = signal(storedHideParked());
   protected readonly colors = BENCH_COLORS;
   protected readonly t = t;
   private readonly previews = signal<Record<string, Record<string, string[]>>>({});
 
   protected readonly views = computed<WsView[]>(() => {
     const only = this.workspace();
-    const q = this.filter().trim().toLowerCase();
+    const q = this.filter();
+    const hideParked = this.hideParked();
     return this.store
       .workspaces()
       .filter((w) => !only || w.id === only)
       .map((info) => {
         const state = this.store.state(info.id);
-        const match = (name: string, tabs: Tab[]) =>
-          !q ||
-          name.toLowerCase().includes(q) ||
-          tabs.some(
-            (t) =>
-              t.title.toLowerCase().includes(q) ||
-              (t.tags ?? []).some((g) => g.label.toLowerCase().includes(q)) ||
-              tabDetail(t, '').toLowerCase().includes(q),
-          );
-        return {
-          info,
-          state,
-          benches: (state?.benches ?? []).filter((b) => match(b.name, b.tabs)),
-          closed: (state?.closed ?? []).filter((b) => match(b.name, b.tabs)),
-          canChange: this.store.canChange(info.id),
-        };
+        return { info, state, ...listBenches(state, q, hideParked), canChange: this.store.canChange(info.id) };
       });
   });
 
@@ -444,6 +529,15 @@ export class Overview {
     inject(DestroyRef).onDestroy(() => this.previews.set({}));
   }
 
+  protected setHideParked(on: boolean): void {
+    this.hideParked.set(on);
+    try {
+      localStorage.setItem(HIDE_PARKED_KEY, on ? '1' : '0');
+    } catch {
+      // Not kept (storage off): it still holds for this page.
+    }
+  }
+
   protected ref(b: Bench) {
     return running(b.id);
   }
@@ -466,6 +560,11 @@ export class Overview {
 
   protected detail(tab: Tab, home: string): string {
     return tab.private ? '' : tabDetail(tab, home);
+  }
+
+  /** A parked bench's colour: dimmed by alpha, never `opacity`. */
+  protected quiet(color: string): string {
+    return quietColor(color);
   }
 
   protected ink(color: string): string {

@@ -97,6 +97,18 @@ pub fn hide(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `shed park NAME`, `shed unpark NAME`: a running bench through the
+/// keeper's tree, a closed one in its saved file.
+pub fn park(name: &str, parked: bool) -> anyhow::Result<()> {
+    let tree = tree()?;
+    let bench = match tree.benches.iter().find(|b| b.name == name) {
+        Some(b) => shed_proto::BenchRef::Running(b.id),
+        None => shed_proto::BenchRef::Saved(name.to_string()),
+    };
+    println!("{}", request_done(crate::BenchEdit::Parked(parked).to_msg(&bench))?);
+    Ok(())
+}
+
 /// `shed save NAME [--as COPY]`.
 pub fn save(name: &str, as_name: Option<String>) -> anyhow::Result<()> {
     let bench = running_bench(&tree()?, name)?;
@@ -123,7 +135,8 @@ pub fn status() -> anyhow::Result<()> {
     for bench in &s.tree.benches {
         let color = bench.color.name().unwrap_or("custom");
         let state = if s.open.contains(&bench.id) { "open" } else { "hidden" };
-        println!("bench {} ({color}, {state}), {} tab(s)", bench.name, bench.tabs.len());
+        let parked = if bench.parked { ", parked" } else { "" };
+        println!("bench {} ({color}, {state}{parked}), {} tab(s)", bench.name, bench.tabs.len());
         for tab in &bench.tabs {
             let tools: Vec<String> = tab.panes.iter().filter_map(|p| p.tool.as_ref()).map(|t| t.display()).collect();
             let tools = if tools.is_empty() { String::new() } else { format!(", running {}", tools.join(", ")) };
@@ -138,15 +151,16 @@ pub fn list() -> anyhow::Result<()> {
     let status = status_info().ok();
     let saved = shed_save::Store::default().list();
     let mut rows: Vec<(String, String, String)> = Vec::new();
+    let parked = |p: bool| if p { ", parked" } else { "" };
     if let Some(s) = &status {
         for b in &s.tree.benches {
             let state = if s.open.contains(&b.id) { "open" } else { "hidden" };
-            rows.push((b.name.clone(), state.into(), format!("{} tab(s)", b.tabs.len())));
+            rows.push((b.name.clone(), state.into(), format!("{} tab(s){}", b.tabs.len(), parked(b.parked))));
         }
     }
     for b in saved {
         if !rows.iter().any(|r| r.0 == b.name) {
-            rows.push((b.name, "closed".into(), format!("{} tab(s), saved {}", b.tabs, b.saved.replace('T', " "))));
+            rows.push((b.name, "closed".into(), format!("{} tab(s), saved {}{}", b.tabs, b.saved.replace('T', " "), parked(b.parked))));
         }
     }
     if rows.is_empty() {

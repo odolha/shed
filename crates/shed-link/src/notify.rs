@@ -118,6 +118,7 @@ mod tests {
             launcher: "api".into(),
             window: None,
             started: false,
+            parked: false,
             links: Vec::new(),
             bookmarks: Vec::new(),
         };

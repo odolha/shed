@@ -160,9 +160,10 @@ function makeDevbox(): WorkspaceState {
   privateTab.activePane = null;
   const benches: Bench[] = [
     { id: uid('b'), name: 'shed', color: '#5CB2FF', badge: null, cwd: shed, tabs: [shell, ai, proj, remote], activeTab: ai.id, shown: true, closing: false, started: true, links: [] },
-    { id: uid('b'), name: 'notes', color: '#7BE38E', badge: 'wip', cwd: notes, tabs: [notesTab, privateTab], activeTab: notesTab.id, shown: false, closing: false, started: false, links: [{ name: 'Docs', url: 'https://example.com/docs' }] },
+    { id: uid('b'), name: 'notes', color: '#7BE38E', badge: 'wip', cwd: notes, tabs: [notesTab, privateTab], activeTab: notesTab.id, shown: false, closing: false, started: false, links: [{ name: 'Docs', url: 'https://example.com/docs' }], parked: true },
   ];
   const site = `${HOME}/website`;
+  const blog = `${HOME}/old-blog`;
   const closed: ClosedBench[] = [
     {
       name: 'website',
@@ -172,6 +173,16 @@ function makeDevbox(): WorkspaceState {
       tabs: [terminalTab(site, [pane(site)], { title: 'dev server', name: 'dev server' }), projectTab(site)],
       saved: t0 - 86400 - 3600,
       links: [{ name: 'Preview', url: 'https://example.com/' }],
+    },
+    {
+      name: 'old-blog',
+      color: '#D9A47A',
+      badge: null,
+      cwd: blog,
+      tabs: [terminalTab(blog, [pane(blog)], { title: 'blog', name: 'blog' })],
+      saved: t0 - 30 * 86400,
+      links: [],
+      parked: true,
     },
   ];
   return { host: 'devbox', benches, closed, limits, home: HOME };
@@ -447,7 +458,7 @@ async function dispatch(call: Call): Promise<Reply> {
     case 'LoadBench': {
       const closed = closedByName(call.content.name);
       devbox.closed = devbox.closed.filter((b) => b !== closed);
-      const bench: Bench = { id: uid('b'), name: closed.name, color: closed.color, badge: closed.badge, cwd: closed.cwd, tabs: closed.tabs, activeTab: closed.tabs[0]?.id ?? '', shown: false, closing: false, started: call.content.start, links: closed.links };
+      const bench: Bench = { id: uid('b'), name: closed.name, color: closed.color, badge: closed.badge, cwd: closed.cwd, tabs: closed.tabs, activeTab: closed.tabs[0]?.id ?? '', shown: false, closing: false, started: call.content.start, links: closed.links, parked: closed.parked };
       devbox.benches.push(bench);
       for (const t of bench.tabs) startTab(t);
       return { type: 'Bench', content: bench.id };
@@ -456,7 +467,7 @@ async function dispatch(call: Call): Promise<Reply> {
       const bench = benchById(call.content.bench);
       devbox.benches = devbox.benches.filter((b) => b !== bench);
       for (const t of bench.tabs) stopTab(t);
-      devbox.closed.push({ name: bench.name, color: bench.color, badge: bench.badge, cwd: bench.cwd, tabs: bench.tabs, saved: now(), links: bench.links });
+      devbox.closed.push({ name: bench.name, color: bench.color, badge: bench.badge, cwd: bench.cwd, tabs: bench.tabs, saved: now(), links: bench.links, parked: bench.parked });
       return DONE;
     }
     case 'DeleteBench':
@@ -481,6 +492,9 @@ async function dispatch(call: Call): Promise<Reply> {
       return DONE;
     case 'SetBadge':
       benchRef(call.content.bench).badge = call.content.badge?.trim() || null;
+      return DONE;
+    case 'SetParked':
+      benchRef(call.content.bench).parked = call.content.parked;
       return DONE;
     case 'Previews': {
       const out: Preview[] = [];

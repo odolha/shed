@@ -241,6 +241,23 @@ fun Chip(text: String, color: Color, modifier: Modifier = Modifier, filled: Bool
     )
 }
 
+/** A parked bench's mark beside its name: the parking sign and "Parked", quiet. */
+@Composable
+fun ParkedMark(modifier: Modifier = Modifier) {
+    val shed = LocalShed.current
+    Row(
+        modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(shed.textDim.copy(alpha = 0.16f))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(ShedIcons.Park, null, tint = shed.textDim, modifier = Modifier.size(12.dp))
+        Spacer(Modifier.width(3.dp))
+        Text(stringResource(R.string.bench_parked), color = shed.textDim, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
 @Composable
 fun Dot(color: Color, size: Int = 8) {
     Box(Modifier.size(size.dp).clip(CircleShape).background(color))

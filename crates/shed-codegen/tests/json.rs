@@ -119,6 +119,7 @@ fn state() -> WorkspaceState {
             tabs: vec![],
             saved: 1_763_500_000,
             links: vec![],
+            parked: true,
         }],
         limits: Some(Limits {
             five_hour: Some(LimitWindow { used: 0.5, resets: 1_763_510_000 }),

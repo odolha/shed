@@ -576,6 +576,11 @@ export interface Bench {
 	/** Its startup ran since it opened. */
 	started?: boolean;
 	links?: Link[];
+	/**
+	 * Put aside: listed apart, or left out, unless it runs (a running
+	 * one is listed as usual, with its mark).
+	 */
+	parked?: boolean;
 }
 
 export interface BenchOnly {
@@ -642,6 +647,8 @@ export interface ClosedBench {
 	/** When it was saved, Unix seconds. */
 	saved: number;
 	links?: Link[];
+	/** Put aside: connectors can leave it out of their lists. */
+	parked?: boolean;
 }
 
 export interface ClosedName {
@@ -1453,6 +1460,11 @@ export type Call =
 	| { type: "SetBenchColor", content: SetBenchColor }
 	| { type: "SetBadge", content: SetBadge }
 	/**
+	 * Parks a bench (puts it aside), running or closed, or makes it
+	 * active again. → `Done`
+	 */
+	| { type: "SetParked", content: SetParked }
+	/**
 	 * The last lines of every tab's active pane, running and closed, for
 	 * cards. → `Previews`
 	 */
@@ -1829,6 +1841,11 @@ export interface SetBenchColor {
 export interface SetDivider {
 	tab: string;
 	divider: Divider;
+}
+
+export interface SetParked {
+	bench: BenchRef;
+	parked: boolean;
 }
 
 export interface SetPrivate {

@@ -234,6 +234,7 @@ pub(crate) async fn call(ctx: Arc<Ctx>, call: Call) -> Result<Reply, ApiError> {
             ctx.edit(&bench_ref(&a.bench)?, BenchEdit::Color(color)).await
         }
         Call::SetBadge(a) => ctx.edit(&bench_ref(&a.bench)?, BenchEdit::Badge(a.badge.filter(|b| !b.trim().is_empty()))).await,
+        Call::SetParked(a) => ctx.edit(&bench_ref(&a.bench)?, BenchEdit::Parked(a.parked)).await,
         Call::Previews => previews(&ctx, &tree).await,
 
         // ---- tabs

@@ -269,4 +269,9 @@ class Settings(private val prefs: SharedPreferences) {
     var pushEnabled: Boolean
         get() = prefs.getBoolean("pushEnabled", false)
         set(value) = prefs.edit { putBoolean("pushEnabled", value) }
+
+    /** "Hide parked benches": the workspaces list leaves parked benches out, unless they run. */
+    var hideParked: Boolean
+        get() = prefs.getBoolean("hideParked", false)
+        set(value) = prefs.edit { putBoolean("hideParked", value) }
 }

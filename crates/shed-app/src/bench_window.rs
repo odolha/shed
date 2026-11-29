@@ -2319,6 +2319,7 @@ mod tests {
             aliases: Default::default(),
             closing: false,
             started: false,
+            parked: false,
             launcher: name.into(),
             window: None,
             links: Vec::new(),

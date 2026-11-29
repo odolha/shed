@@ -263,9 +263,11 @@ bench board blue "~/projects/board" "$(tab "dev server" "right 0.55 (0) (1)" "";
 bench api violet "~/projects/api" "$(tab "tests" "0" ""; pane "~/projects/api" "./watch.sh")$(tab "db" "0" 'tags = [{ label = "local", color = "#5FD38D" }]'; pane "~/projects/api" "clear" "ls src")$(printf '\n[[tabs]]\nid = "%s"\nactive_pane = 0\n\n[tabs.project]\nroot = "~/projects/api"\nopen = ["src/db.rs", "src/routes.rs"]\nactive = 1\n' "$(uuid)")$(place 2600.0 0.0)"
 sed -i 's/^active_tab = 0$/active_tab = 2/' "$root/xdg/data/shed/benches/api.toml"
 bench infra amber "~/projects/infra" "$(tab "prod" "0" 'tags = [{ label = "prod", color = "#F0566A", tint = true }]'; pane "~/projects/infra" "clear" "ls k8s" "./rollout.sh")$(tab "staging" "0" ""; pane "~/projects/infra" "clear" "ls k8s")"
+# Put aside: parked benches show quieter, and running ones stay listed.
+sed -i 's/^active_tab = 0$/active_tab = 0\nparked = true/' "$root/xdg/data/shed/benches/infra.toml"
 docs_ai=$(uuid)
 bench docs teal "~/projects/docs" "$(tab "guides" "0" ""; pane "~/projects/docs" "clear" "ls guides")$(printf '\n[[tabs]]\nid = "%s"\nactive_pane = 0\n\n[tabs.ai]\nfolder = "~/projects/docs"\nsession = "%s"\nmode = "auto"\n' "$docs_ai" "$session")$(place 0.0 900.0)"
-sed -i 's/^active_tab = 0$/active_tab = 1/' "$root/xdg/data/shed/benches/docs.toml"
+sed -i 's/^active_tab = 0$/active_tab = 1\nparked = true/' "$root/xdg/data/shed/benches/docs.toml"
 # The docs bench's bookmarks: files, a folder, and two messages of its session.
 mark() { printf '\n[[bookmarks]]\nid = "%s"\nlabel = "%s"\ncreated = %s\n%b\n' "$(uuid)" "$1" "$now" "$2"; }
 {

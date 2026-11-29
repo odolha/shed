@@ -17,6 +17,12 @@ import dev.shed.api.BenchOnly
 import dev.shed.api.BenchRef
 import dev.shed.api.LoadBench
 import dev.shed.api.RenameBench
+import dev.shed.api.SetParked
+import dev.shed.data.Settings
+import dev.shed.ui.common.ParkedMark
+import dev.shed.ui.common.ShedIcons
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LocalContentColor
 import dev.shed.net.Connection
 import dev.shed.ui.common.ChoiceMenu
 import dev.shed.ui.common.ConfirmDialog
@@ -102,6 +108,8 @@ enum class BenchMenu(@StringRes override val label: Int) : MenuChoice {
     Load(R.string.bench_load),
     LoadStart(R.string.bench_load_start),
     Rename(R.string.bench_rename),
+    Park(R.string.bench_park),
+    Unpark(R.string.bench_unpark),
     Close(R.string.bench_close),
     ;
 
@@ -110,17 +118,32 @@ enum class BenchMenu(@StringRes override val label: Int) : MenuChoice {
         Load -> Icons.Default.FolderOpen
         LoadStart -> Icons.Default.PlayArrow
         Rename -> Icons.Default.Edit
+        Park -> ShedIcons.Park
+        Unpark -> ShedIcons.ParkOff
         Close -> Icons.Default.Close
     }
     override val danger: Boolean get() = this == Close
 }
 
-/** A running bench's menu (Open, Rename…, Close…) or a closed one's (Open, Load, Load and Start, Rename…); view only: Open. */
-fun benchMenu(running: Boolean, canChange: Boolean): List<BenchMenu> = when {
-    !canChange -> listOf(BenchMenu.Open)
-    running -> listOf(BenchMenu.Open, BenchMenu.Rename, BenchMenu.Close)
-    else -> listOf(BenchMenu.Open, BenchMenu.Load, BenchMenu.LoadStart, BenchMenu.Rename)
+/**
+ * A running bench's menu (Open, Rename…, Park or Unpark, Close…) or a closed
+ * one's (Open, Load, Load and Start, Rename…, Park or Unpark); view only: Open.
+ */
+fun benchMenu(running: Boolean, canChange: Boolean, parked: Boolean = false): List<BenchMenu> {
+    val park = if (parked) BenchMenu.Unpark else BenchMenu.Park
+    return when {
+        !canChange -> listOf(BenchMenu.Open)
+        running -> listOf(BenchMenu.Open, BenchMenu.Rename, park, BenchMenu.Close)
+        else -> listOf(BenchMenu.Open, BenchMenu.Load, BenchMenu.LoadStart, BenchMenu.Rename, park)
+    }
 }
+
+/**
+ * The closed benches listed: with "Hide parked benches" on, no parked ones.
+ * Running benches (open or hidden) are always listed, parked or not.
+ */
+fun listedClosed(closed: List<ClosedBench>, hideParked: Boolean): List<ClosedBench> =
+    if (hideParked) closed.filter { it.parked != true } else closed
 
 /** Every workspace linked to the nexus, online or not, with its benches; pulling down connects again for a fresh look. */
 @Composable
@@ -129,6 +152,9 @@ fun WorkspacesScreen(nav: NavController) {
     val workspaces by socket.workspaces.collectAsState()
     val states by socket.states.collectAsState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val settings = remember { Settings(context) }
+    var hideParked by remember { mutableStateOf(settings.hideParked) }
     var pulled by remember { mutableStateOf(false) }
     fun refresh() {
         pulled = true
@@ -142,6 +168,13 @@ fun WorkspacesScreen(nav: NavController) {
         title = stringResource(R.string.app_name),
         onBack = null,
         actions = {
+            IconToggleButton(checked = hideParked, onCheckedChange = { hideParked = it; settings.hideParked = it }) {
+                Icon(
+                    ShedIcons.ParkOff,
+                    stringResource(R.string.workspaces_hide_parked),
+                    tint = if (hideParked) LocalShed.current.accent else LocalContentColor.current,
+                )
+            }
             IconButton(onClick = { nav.navigate(Routes.DEVICES) }) {
                 Icon(Icons.Default.Devices, stringResource(R.string.devices_title))
             }
@@ -159,14 +192,14 @@ fun WorkspacesScreen(nav: NavController) {
                 if (workspaces.isEmpty()) {
                     item { EmptyNote(stringResource(R.string.workspaces_empty)) }
                 }
-                items(workspaces, key = { it.id }) { ws -> WorkspaceCard(nav, ws, states[ws.id]) }
+                items(workspaces, key = { it.id }) { ws -> WorkspaceCard(nav, ws, states[ws.id], hideParked) }
             }
         }
     }
 }
 
 @Composable
-private fun WorkspaceCard(nav: NavController, ws: WorkspaceInfo, state: WorkspaceState?) {
+private fun WorkspaceCard(nav: NavController, ws: WorkspaceInfo, state: WorkspaceState?, hideParked: Boolean) {
     val shed = LocalShed.current
     val context = LocalContext.current
     val runner = rememberRunner()
@@ -177,6 +210,7 @@ private fun WorkspaceCard(nav: NavController, ws: WorkspaceInfo, state: Workspac
     var renameFrom by remember { mutableStateOf("") }
     var closing by remember { mutableStateOf<Bench?>(null) }
     val canChange = ws.online && ws.policy == Policy.Full
+    fun park(ref: BenchRef, parked: Boolean) = runner.run { session.socket.call(ws.id, Call.SetParked(SetParked(ref, parked))) }
     fun load(name: String, start: Boolean) = runner.run {
         val reply = session.socket.call(ws.id, Call.LoadBench(LoadBench(name, start)))
         if (reply is Reply.Bench) nav.navigate(Routes.bench(ws.id, reply.content))
@@ -228,27 +262,43 @@ private fun WorkspaceCard(nav: NavController, ws: WorkspaceInfo, state: Workspac
                     )
                 }
                 for (bench in state.benches) {
-                    BenchRow(bench, state.home ?: "", benchMenu(running = true, canChange), onClick = { nav.navigate(Routes.bench(ws.id, bench.id)) }) {
+                    BenchRow(bench, state.home ?: "", benchMenu(running = true, canChange, bench.parked == true), onClick = { nav.navigate(Routes.bench(ws.id, bench.id)) }) {
                         when (it) {
                             BenchMenu.Rename -> { renameFrom = bench.name; renaming = BenchRef.Running(bench.id) }
+                            BenchMenu.Park, BenchMenu.Unpark -> park(BenchRef.Running(bench.id), it == BenchMenu.Park)
                             BenchMenu.Close -> closing = bench
                             else -> nav.navigate(Routes.bench(ws.id, bench.id))
                         }
                     }
                 }
-                if (state.closed.isNotEmpty()) {
-                    TextButton(onClick = { showClosed = !showClosed }, modifier = Modifier.padding(horizontal = 4.dp)) {
-                        Icon(if (showClosed) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
-                        HSpace(4)
-                        Text(pluralStringResource(R.plurals.workspace_closed, state.closed.size, state.closed.size))
+                val listed = listedClosed(state.closed, hideParked)
+                val hidden = state.closed.size - listed.size
+                if (listed.isNotEmpty() || hidden > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (listed.isNotEmpty()) {
+                            TextButton(onClick = { showClosed = !showClosed }, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                Icon(if (showClosed) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                                HSpace(4)
+                                Text(pluralStringResource(R.plurals.workspace_closed, listed.size, listed.size))
+                            }
+                        }
+                        if (hidden > 0) {
+                            Text(
+                                pluralStringResource(R.plurals.workspace_parked_hidden, hidden, hidden),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = shed.textDim,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                     if (showClosed) {
-                        for (closed in state.closed) {
-                            ClosedRow(closed, state.home ?: "", benchMenu(running = false, canChange), onClick = { nav.navigate(Routes.closed(ws.id, closed.name)) }) {
+                        for (closed in listed) {
+                            ClosedRow(closed, state.home ?: "", benchMenu(running = false, canChange, closed.parked == true), onClick = { nav.navigate(Routes.closed(ws.id, closed.name)) }) {
                                 when (it) {
                                     BenchMenu.Load -> load(closed.name, false)
                                     BenchMenu.LoadStart -> load(closed.name, true)
                                     BenchMenu.Rename -> { renameFrom = closed.name; renaming = BenchRef.Closed(closed.name) }
+                                    BenchMenu.Park, BenchMenu.Unpark -> park(BenchRef.Closed(closed.name), it == BenchMenu.Park)
                                     else -> nav.navigate(Routes.closed(ws.id, closed.name))
                                 }
                             }
@@ -311,7 +361,9 @@ private fun Modifier.rowPress(label: String, onClick: () -> Unit, onLongPress: (
 @Composable
 private fun BenchRow(bench: Bench, home: String, menu: List<BenchMenu>, onClick: () -> Unit, onMenu: (BenchMenu) -> Unit) {
     val shed = LocalShed.current
-    val color = benchColor(bench.color)
+    val parked = bench.parked == true
+    // Parked: quieter, by colour (never alpha on the whole row), with its mark.
+    val color = benchColor(bench.color).let { if (parked) it.copy(alpha = 0.45f) else it }
     val (working, waiting) = aiCounts(bench)
     var open by remember { mutableStateOf(false) }
     Box {
@@ -331,7 +383,7 @@ private fun BenchRow(bench: Bench, home: String, menu: List<BenchMenu>, onClick:
                 Text(
                     bench.name,
                     fontWeight = FontWeight.Medium,
-                    color = shed.ink(color),
+                    color = if (parked) shed.textDim else shed.ink(color),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -339,6 +391,10 @@ private fun BenchRow(bench: Bench, home: String, menu: List<BenchMenu>, onClick:
                 bench.badge?.takeIf { it.isNotEmpty() }?.let {
                     HSpace(6)
                     Chip(it, color)
+                }
+                if (parked) {
+                    HSpace(6)
+                    ParkedMark()
                 }
             }
             Text(
@@ -373,10 +429,16 @@ private fun ClosedRow(bench: ClosedBench, home: String, menu: List<BenchMenu>, o
         Modifier.fillMaxWidth().heightIn(min = 48.dp).rowPress(stringResource(R.string.more), onClick) { open = true }.padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Dot(color.copy(alpha = 0.6f))
+        Dot(color.copy(alpha = if (bench.parked == true) 0.3f else 0.6f))
         HSpace(12)
         Column(Modifier.weight(1f)) {
-            Text(bench.name, color = shed.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(bench.name, color = shed.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (bench.parked == true) {
+                    HSpace(6)
+                    ParkedMark()
+                }
+            }
             Text(
                 tildePath(bench.cwd, home) + " · " + ago(context, bench.saved.toLong()),
                 style = MaterialTheme.typography.bodySmall,

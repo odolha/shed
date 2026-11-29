@@ -69,6 +69,11 @@ A bench is always in one of three states:
 | **Hidden** | Running, without a window | In Shed |
 | **Closed** | Saved, nothing running | In Shed |
 
+Apart from its state, a bench is **active** or **parked**. Parking a bench
+puts it aside, for one you do not use these days: Shed can leave it out of
+its list unless it runs. A parked bench opens and works as any other, and stays parked
+until you unpark it; new benches are active.
+
 A bench is saved with everything needed to bring it back: its tabs and their
 layout, each pane's folder, scrollback and setup, the files open in its project
 tabs, its AI sessions with their drafts and queued messages, its links. Opening a
@@ -131,7 +136,9 @@ over the bench. Shed remembers the choice (`compact_pegboard` in `shed.toml`).
   for every name and tag you type, in Shed and in bench windows).
 - Click the **colour dot** to pick another colour.
 - **⋯**, or a right-click anywhere on the bench, has everything else: new tab,
-  rename, badge, colours, hide, close, delete.
+  rename, badge, colours, **Park** (or **Unpark**), hide, close, delete.
+- A **parked** bench is drawn quieter: its name and colour dot dimmed, its
+  previews dimmer, and a **Parked** mark (a parking sign) beside its state.
 - **New bench**, top right, makes a bench and opens it.
 
 **Tabs** (the cards):
@@ -161,8 +168,12 @@ Type in the field at the top to filter: by bench, tab, tag, folder or the progra
 running. Up and Down move through the tabs shown; Enter goes to the selected one;
 Escape clears the filter. The toggle beside the field, **Open benches only**,
 leaves closed benches out of the list (hidden ones, still running, stay); the
-filter and the keys then work on what is left. Shed remembers it (`open_only`
-under `[pegboard]` in `shed.toml`).
+filter and the keys then work on what is left. The toggle after it, **Hide
+parked benches** (the parking sign struck through), leaves parked benches out,
+except those running (open or hidden), which stay listed with their mark: open
+a parked bench (`shed load NAME`, or its pinned launcher) and it shows up
+until it closes again. Shed remembers both (`open_only` and `hide_parked` under
+`[pegboard]` in `shed.toml`).
 
 **Order**: drag a bench by its grip (the dots left of its colour) onto another
 bench to put it there, or use **Move Up** and **Move Down** in its menu. The order
@@ -1249,8 +1260,10 @@ drag and drop, launchers or desktop notifications.
 tabs, as the Shed window does; the selected one's screen shows on the right
 when there is room. Enter opens a bench (a closed one loads), `L` loads it
 with its startup, `n` makes one (a name, then a folder), `r` renames, `c`
-colours, `x` closes (saved; asks), `D` deletes (asks), `/` filters, Esc goes
-back to the bench you were in.
+colours, `p` parks or unparks, `x` closes (saved; asks), `D` deletes (asks),
+`/` filters, Esc goes back to the bench you were in. A parked bench says
+"parked" beside its state; `H` hides parked benches that do not run, or lists
+them again (it starts as `hide_parked` in `shed.toml` says).
 
 **A bench** has a tab bar on top (its name in its colour, then each tab: `▤`
 project, `✻` AI, `⇄` remote; `●` an AI tab at work, `!` one waiting for you)
@@ -1614,7 +1627,11 @@ What the web app shows:
   colours, each tab with its icon, tags, what runs in it and, for terminals,
   its last lines; AI tabs that work or wait for you say so. Usage limits are
   beside each workspace. Closed benches can be opened (or opened with their
-  startup), renamed, recoloured or deleted. A workspace that is offline still
+  startup), renamed, recoloured or deleted. A bench's menu has **Park** (or
+  **Unpark**): a parked bench is drawn quieter, with a **Parked** mark. The
+  parking-sign button beside the filter is **Hide parked benches**: closed
+  parked benches are left out (running ones stay listed); this browser keeps
+  your choice. A workspace that is offline still
   shows, read only, as it was when it was last seen. A workspace set to allow
   viewing only says **View only**, and nothing there can be changed.
 - **A bench**: its tabs on a bar in its colour; **+** makes a terminal,
@@ -1622,7 +1639,7 @@ What the web app shows:
   path shows, `..` goes up, and a path can be typed, `~/…` too); a tab's
   menu (right-click, or the arrow after the tabs) renames it, makes it private
   or closes it, after asking; a remote tab's also has **Reconnect**. The bench's name opens its menu: rename, badge,
-  colour, Run Startup, Run Teardown, the logbook, Close Bench…. A link to a tab
+  Park or Unpark, colour, Run Startup, Run Teardown, the logbook, Close Bench…. A link to a tab
   (`…/w/<workspace>/b/<bench>/t/<tab>`) opens that tab.
 - **AI tabs**, as in Shed: the conversation with its steps (click one for its
   detail, change and result), thinking folded, permission cards (**Allow**,
@@ -1765,8 +1782,12 @@ still work.
 - **Workspaces**: each linked computer, online or when it was last seen, with
   its benches (in their colours), how many AI tabs work or wait for you, and
   your usage limits. Closed benches can be loaded from there. A long press on
-  a bench offers Open, Rename Bench… and Close Bench… (asks first); on a
-  closed one, Open, Load, Load and Start and Rename Bench…. Pull the list
+  a bench offers Open, Rename Bench…, **Park** (or **Unpark**) and Close
+  Bench… (asks first); on a closed one, Open, Load, Load and Start, Rename
+  Bench… and Park or Unpark (also in a bench's own menu). A parked bench is
+  drawn quieter, with a **Parked** mark. The parking-sign button at the top is
+  **Hide parked benches**: closed parked benches are left out (the workspace
+  says how many), running ones stay; the app keeps your choice. Pull the list
   down to connect again and see everything afresh.
 - **A bench**: its tabs in order, with tags; **New Tab** opens a terminal,
   project, AI or remote tab in a folder you pick (its full path shown, **..**
@@ -1887,7 +1908,8 @@ same keeper, so they show up there as benches of their own.
 | `shed load NAME [--start\|--quiet]` | Opens a bench: raises it, shows it, or loads it if closed (quietly, unless `--start` or `start_on_open`) |
 | `shed load --workspace WS NAME` | Opens another workspace's bench: Shed's window switches to WS (its name or id at the nexus) first; what that workspace's launchers run |
 | `shed hide NAME` | Hides a running bench: closes its window, keeps it running |
-| `shed list` | Lists benches: open, hidden and closed |
+| `shed list` | Lists benches: open, hidden and closed, and which are parked |
+| `shed park NAME`, `shed unpark NAME` | Parks a bench, running or closed (put aside: see [the Shed window](#the-shed-window)), or makes it active again |
 | `shed save NAME [--as COPY]` | Saves a bench now; `--as` saves a copy, handy as a template |
 | `shed delete NAME [--yes]` | Deletes a bench (after asking, unless `--yes`) |
 | `shed setup [--edit]` | Shows (or edits) this tab's startup and teardown |
@@ -1956,6 +1978,7 @@ option_as_alt = false          # Option sends Alt to the shell instead of typing
 
 [pegboard]
 open_only = false              # the Shed window lists open benches only (the toggle beside its filter)
+hide_parked = false            # and leaves out parked benches that do not run (the toggle after it)
 
 [desktop]
 taskbar_follows_workspace = false  # Cinnamon, GNOME: each workspace keeps its own pinned benches

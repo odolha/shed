@@ -65,6 +65,9 @@ pub struct SavedBench {
     pub saved: String,
     #[serde(default)]
     pub active_tab: usize,
+    /// Put aside (see `shed_model::Bench::parked`); older files: active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked: bool,
     #[serde(default, skip_serializing_if = "Aliases::is_empty")]
     pub aliases: Aliases,
     /// Where its window was last.
@@ -451,6 +454,7 @@ impl SavedBench {
             window: bench.window,
             links: bench.links.clone(),
             bookmarks: bench.bookmarks.iter().map(SavedBookmark::of).collect(),
+            parked: bench.parked,
             tabs,
         }
     }
@@ -557,6 +561,7 @@ impl SavedBench {
             aliases: self.aliases.clone(),
             closing: false,
             started: false,
+            parked: self.parked,
             launcher: self.launcher(),
             window: self.window,
             links: self.all_links(),
@@ -806,6 +811,7 @@ pub struct StoredInfo {
     pub color: String,
     pub saved: String,
     pub tabs: usize,
+    pub parked: bool,
 }
 
 impl Store {
@@ -892,7 +898,7 @@ impl Store {
             .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
             .filter_map(|e| std::fs::read_to_string(e.path()).ok())
             .filter_map(|text| SavedBench::from_toml(&text).ok())
-            .map(|b| StoredInfo { tabs: b.tabs.len(), launcher: b.launcher(), name: b.name, id: b.id, color: b.color, saved: b.saved })
+            .map(|b| StoredInfo { tabs: b.tabs.len(), launcher: b.launcher(), name: b.name, id: b.id, color: b.color, saved: b.saved, parked: b.parked })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
@@ -1111,11 +1117,30 @@ mod tests {
             aliases: [("up".to_string(), "docker compose up -d".to_string())].into(),
             closing: false,
             started: false,
+            parked: false,
             launcher: "backend".into(),
             window: Some(WindowPlace { x: 40.0, y: 30.0, width: 1200.0, height: 800.0, state: WindowState::Maximized }),
             links: vec![shed_model::ProjectLink { name: "local".into(), url: "http://localhost:3000/".into() }],
             bookmarks: Vec::new(),
         }
+    }
+
+    #[test]
+    fn parked_benches_stay_parked_and_older_files_are_active() {
+        let mut bench = sample();
+        let text = SavedBench::from_bench(&bench, |_| PaneExtras::default()).to_toml();
+        assert!(!text.contains("parked"), "an active bench writes nothing: {text}");
+        assert!(!SavedBench::from_toml(&text).unwrap().to_bench().unwrap().0.parked, "files without it are active");
+        bench.parked = true;
+        let saved = SavedBench::from_bench(&bench, |_| PaneExtras::default());
+        let text = saved.to_toml();
+        assert!(text.contains("parked = true"), "{text}");
+        let loaded = SavedBench::from_toml(&text).unwrap();
+        assert!(loaded.parked && loaded.to_bench().unwrap().0.parked);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("benches"));
+        store.save(&saved, &[]).unwrap();
+        assert!(store.list()[0].parked);
     }
 
     #[test]

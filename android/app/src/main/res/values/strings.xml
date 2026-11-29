@@ -73,6 +73,11 @@
         <item quantity="one">%1$d closed bench</item>
         <item quantity="other">%1$d closed benches</item>
     </plurals>
+    <plurals name="workspace_parked_hidden">
+        <item quantity="one">%1$d parked bench hidden</item>
+        <item quantity="other">%1$d parked benches hidden</item>
+    </plurals>
+    <string name="workspaces_hide_parked">Hide parked benches</string>
     <string name="limit_five_hour">5-hour limit</string>
     <string name="limit_week">Weekly limit</string>
     <string name="limit_resets">Resets %1$s · %2$s left</string>
@@ -100,6 +105,9 @@
     <string name="bench_run_teardown">Run Teardown</string>
     <string name="bench_save">Save Now</string>
     <string name="bench_close">Close Bench…</string>
+    <string name="bench_park">Park</string>
+    <string name="bench_unpark">Unpark</string>
+    <string name="bench_parked">Parked</string>
     <string name="bench_close_title">Close “%1$s”?</string>
     <string name="bench_close_text">Its teardown runs and its shells and Claude Code sessions stop on the workspace. The bench is saved and can be loaded again.</string>
     <string name="bench_closed_subtitle">Closed · %1$s</string>

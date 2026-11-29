@@ -37,6 +37,7 @@ import dev.shed.api.ClosedName
 import dev.shed.api.LoadBench
 import dev.shed.api.RenameBench
 import dev.shed.api.Reply
+import dev.shed.api.SetParked
 import dev.shed.api.TabKind
 import dev.shed.net.Connection
 import dev.shed.ui.LocalSession
@@ -47,6 +48,7 @@ import dev.shed.ui.common.ConfirmDialog
 import dev.shed.ui.common.EmptyNote
 import dev.shed.ui.common.HSpace
 import dev.shed.ui.common.Loading
+import dev.shed.ui.common.ShedIcons
 import dev.shed.ui.common.ShedScaffold
 import dev.shed.ui.common.TextDialog
 import dev.shed.ui.common.benchColor
@@ -118,7 +120,10 @@ fun ClosedBenchScreen(nav: NavController, ws: String, name: String) {
 
     ShedScaffold(
         title = bench.name,
-        subtitle = stringResource(R.string.bench_closed_subtitle, tildePath(bench.cwd, state.home.orEmpty())),
+        subtitle = listOfNotNull(
+            stringResource(R.string.bench_closed_subtitle, tildePath(bench.cwd, state.home.orEmpty())),
+            stringResource(R.string.bench_parked).takeIf { bench.parked == true },
+        ).joinToString(" · "),
         accent = benchColor(bench.color),
         onBack = { nav.popBackStack() },
         actions = {
@@ -127,6 +132,11 @@ fun ClosedBenchScreen(nav: NavController, ws: String, name: String) {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.more)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         MenuItem(Icons.Default.Edit, stringResource(R.string.bench_rename)) { menu = false; renaming = true }
+                        val parked = bench.parked == true
+                        MenuItem(if (parked) ShedIcons.ParkOff else ShedIcons.Park, stringResource(if (parked) R.string.bench_unpark else R.string.bench_park)) {
+                            menu = false
+                            runner.run { session.socket.call(ws, Call.SetParked(SetParked(BenchRef.Closed(bench.name), !parked))) }
+                        }
                         MenuItem(Icons.Default.Delete, stringResource(R.string.bench_delete), shed.danger) { menu = false; deleting = true }
                     }
                 }

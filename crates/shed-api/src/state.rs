@@ -51,6 +51,10 @@ pub struct Bench {
     pub started: bool,
     #[serde(default)]
     pub links: Vec<Link>,
+    /// Put aside: listed apart, or left out, unless it runs (a running
+    /// one is listed as usual, with its mark).
+    #[serde(default)]
+    pub parked: bool,
 }
 
 #[typeshare]
@@ -68,6 +72,9 @@ pub struct ClosedBench {
     pub saved: u32,
     #[serde(default)]
     pub links: Vec<Link>,
+    /// Put aside: connectors can leave it out of their lists.
+    #[serde(default)]
+    pub parked: bool,
 }
 
 #[typeshare]

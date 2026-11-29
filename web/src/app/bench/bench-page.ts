@@ -30,6 +30,9 @@ import { BENCH_COLORS, BenchActions } from './bench-actions';
         @if (b.badge) {
           <span class="chip">{{ b.badge }}</span>
         }
+        @if (b.parked) {
+          <span class="chip" [shedTip]="'bench.parkedTip' | t"><shed-icon name="park" [size]="13" />{{ 'bench.parked' | t }}</span>
+        }
         @if (!online()) {
           <span class="chip">{{ 'common.offline' | t }} · {{ 'common.lastSeen' | t: { ago: (info()?.seen | ago) } }}</span>
         } @else if (info()?.policy === 'view') {
@@ -58,6 +61,9 @@ import { BENCH_COLORS, BenchActions } from './bench-actions';
           </button>
           <button class="menu-item" (click)="actions.badge(workspace(), ref(), b.badge)">
             <shed-icon name="tag" />{{ 'bench.badge' | t }}
+          </button>
+          <button class="menu-item" (click)="actions.park(workspace(), ref(), !b.parked)">
+            <shed-icon [name]="b.parked ? 'park-off' : 'park'" />{{ (b.parked ? 'bench.unpark' : 'bench.park') | t }}
           </button>
           <div class="menu-label">{{ 'bench.color' | t }}</div>
           <div class="swatches">

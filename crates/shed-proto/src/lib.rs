@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use shed_model::{AiTab, Aliases, Bench, BenchColor, BenchId, PaneId, PaneNode, PaneSetup, Project, Shed, SplitDir, TabId, Tag, WindowPlace};
 
 /// Bumped on any incompatible change; a window refuses a keeper with another version.
-pub const PROTOCOL_VERSION: u32 = 63;
+pub const PROTOCOL_VERSION: u32 = 64;
 
 /// Frames larger than this are a protocol error, not a reason to allocate.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -253,6 +253,8 @@ pub enum ClientMsg {
     /// A file or folder was renamed or moved (in a project tab): the
     /// running bench's bookmarks of it, or of what is in it, follow.
     MoveBookmarks { bench: BenchId, from: PathBuf, to: PathBuf },
+    /// Parks a running bench (puts it aside) or makes it active again.
+    SetParked { bench: BenchId, parked: bool },
 }
 
 /// A kind of tab to open, and where it works.
@@ -326,6 +328,8 @@ pub enum SavedEdit {
     NewAiTab { folder: PathBuf },
     /// The bench's links, all of them.
     Links(Vec<shed_model::ProjectLink>),
+    /// Parked (put aside) or active.
+    Parked(bool),
 }
 
 /// A bench, running or closed.

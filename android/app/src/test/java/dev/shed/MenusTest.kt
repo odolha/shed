@@ -2,6 +2,7 @@ package dev.shed
 
 import dev.shed.api.BenchRef
 import dev.shed.api.Call
+import dev.shed.api.ClosedBench
 import dev.shed.api.CommandTab
 import dev.shed.api.LogEntry
 import dev.shed.api.NewTab
@@ -15,6 +16,7 @@ import dev.shed.ui.project.fileMenu
 import dev.shed.ui.project.fullPath
 import dev.shed.ui.workspaces.BenchMenu
 import dev.shed.ui.workspaces.benchMenu
+import dev.shed.ui.workspaces.listedClosed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -58,11 +60,24 @@ class MenusTest {
 
     @Test
     fun benches() {
-        assertEquals(listOf(BenchMenu.Open, BenchMenu.Rename, BenchMenu.Close), benchMenu(running = true, canChange = true))
-        assertEquals(listOf(BenchMenu.Open, BenchMenu.Load, BenchMenu.LoadStart, BenchMenu.Rename), benchMenu(running = false, canChange = true))
+        assertEquals(listOf(BenchMenu.Open, BenchMenu.Rename, BenchMenu.Park, BenchMenu.Close), benchMenu(running = true, canChange = true))
+        assertEquals(listOf(BenchMenu.Open, BenchMenu.Load, BenchMenu.LoadStart, BenchMenu.Rename, BenchMenu.Park), benchMenu(running = false, canChange = true))
+        // A parked bench offers Unpark instead.
+        assertEquals(listOf(BenchMenu.Open, BenchMenu.Rename, BenchMenu.Unpark, BenchMenu.Close), benchMenu(running = true, canChange = true, parked = true))
+        assertEquals(listOf(BenchMenu.Open, BenchMenu.Load, BenchMenu.LoadStart, BenchMenu.Rename, BenchMenu.Unpark), benchMenu(running = false, canChange = true, parked = true))
         assertEquals(listOf(BenchMenu.Open), benchMenu(running = true, canChange = false))
-        assertEquals(listOf(BenchMenu.Open), benchMenu(running = false, canChange = false))
+        assertEquals(listOf(BenchMenu.Open), benchMenu(running = false, canChange = false, parked = true))
         // Closing asks first, in red; nothing else does.
         assertEquals(listOf(BenchMenu.Close), BenchMenu.entries.filter { it.danger })
+    }
+
+    @Test
+    fun hideParked() {
+        val closed = listOf(
+            ClosedBench("website", "coral", cwd = "/srv/site", tabs = emptyList(), saved = 0u),
+            ClosedBench("old-blog", "brown", cwd = "/srv/blog", tabs = emptyList(), saved = 0u, parked = true),
+        )
+        assertEquals(closed, listedClosed(closed, hideParked = false))
+        assertEquals(listOf("website"), listedClosed(closed, hideParked = true).map { it.name })
     }
 }

@@ -245,6 +245,10 @@ pub struct Bench {
     /// Files, folders and AI messages to come back to.
     #[serde(default)]
     pub bookmarks: Vec<crate::Bookmark>,
+    /// Put aside: the Shed window can leave it out of its list, and pinned
+    /// benches leave it out, unless it runs. It opens and works as any other.
+    #[serde(default)]
+    pub parked: bool,
 }
 
 /// A bench name made safe for app IDs and file names.
@@ -1102,6 +1106,7 @@ mod tests {
             aliases: Aliases::new(),
             closing: false,
             started: false,
+            parked: false,
             launcher: "main".into(),
             window: None,
             links: Vec::new(),

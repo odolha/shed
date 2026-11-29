@@ -1093,6 +1093,20 @@ impl Keeper {
             }
             ClientMsg::SetBenchColor { bench, color } => self.edit_bench(bench, |b| b.color = color),
             ClientMsg::SetBadge { bench, badge } => self.edit_bench(bench, |b| b.badge = badge),
+            // Answered, for `shed park`; saved soon, as it is meant to stay.
+            ClientMsg::SetParked { bench, parked } => {
+                let mut st = self.lock();
+                let Some(b) = st.tree.bench_mut(bench) else {
+                    st.send(client, KeeperMsg::Error(format!("no bench {bench}")));
+                    return;
+                };
+                b.parked = parked;
+                let done = format!("{} {}", if parked { "parked" } else { "unparked" }, b.name);
+                st.broadcast_tree();
+                st.send(client, KeeperMsg::Done(done));
+                drop(st);
+                self.save_soon.notify_one();
+            }
             ClientMsg::SetBenchLinks { bench, links } => self.edit_bench(bench, |b| b.links = links),
             // Bookmarks are saved within a second, as the user means them to stay.
             ClientMsg::AddBookmark { bench, bookmark } => {
@@ -1604,6 +1618,10 @@ impl Keeper {
             SavedEdit::Badge(badge) => {
                 saved.badge = badge;
                 format!("rebadged {name}")
+            }
+            SavedEdit::Parked(parked) => {
+                saved.parked = parked;
+                format!("{} {name}", if parked { "parked" } else { "unparked" })
             }
             SavedEdit::Links(links) => {
                 saved.set_links(links);
@@ -2656,6 +2674,7 @@ impl Keeper {
             aliases: Default::default(),
             closing: false,
             started: false,
+            parked: false,
             window: None,
             links: Vec::new(),
             bookmarks: Vec::new(),

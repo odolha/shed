@@ -22,7 +22,10 @@ pub struct BenchesState {
     /// Typing goes to the filter.
     pub filtering: bool,
     /// Where each bench's row was drawn.
-    rows: Vec<(u16, usize)>,
+    pub(crate) rows: Vec<(u16, usize)>,
+    /// Parked benches are left out unless they run (`H`; from
+    /// `[pegboard] hide_parked` at start).
+    pub hide_parked: bool,
 }
 
 impl BenchesState {
@@ -34,7 +37,9 @@ impl BenchesState {
 
 impl App {
     pub(crate) fn listed(&self) -> Vec<ListedBench> {
-        shed_client::pegboard::list(&self.tree, |_| false, &self.pegboard.stored, &self.pegboard.order, &self.benches.filter.text)
+        let mut list = shed_client::pegboard::list(&self.tree, |_| false, &self.pegboard.stored, &self.pegboard.order, &self.benches.filter.text);
+        list.retain(|b| shed_client::pegboard::keep(b, false, self.benches.hide_parked));
+        list
     }
 
     fn selected_bench(&self) -> Option<ListedBench> {
@@ -77,6 +82,17 @@ impl App {
                 if let Some(b) = self.selected_bench() {
                     self.color_menu(b.bench_ref());
                 }
+            }
+            KeyCode::Char('p') => {
+                if let Some(b) = self.selected_bench() {
+                    self.send(shed_client::BenchEdit::Parked(!b.bench.parked).to_msg(&b.bench_ref()));
+                    self.send(ClientMsg::Pegboard);
+                }
+            }
+            KeyCode::Char('H') => {
+                self.benches.hide_parked = !self.benches.hide_parked;
+                self.benches.sel = 0;
+                self.note(if self.benches.hide_parked { "Parked benches hidden, unless they run (H shows them)" } else { "Parked benches listed (H hides them)" });
             }
             KeyCode::Char('x') => {
                 let Some(b) = self.selected_bench() else { return };
@@ -159,7 +175,13 @@ impl App {
         let head = Line::from(vec![
             Span::styled(" Benches ", c.chip(c.accent)),
             Span::raw("  "),
-            Span::styled("Enter open · n new · r rename · c colour · x close · D delete · / filter · L load and start", c.dim()),
+            Span::styled(
+                format!(
+                    "Enter open · n new · r rename · c colour · p park · x close · D delete · / filter · L load and start · H {} parked",
+                    if self.benches.hide_parked { "show" } else { "hide" }
+                ),
+                c.dim(),
+            ),
         ]);
         f.render_widget(Paragraph::new(head), Rect { height: 1, ..area });
         let mut y = area.y + 2;
@@ -171,7 +193,11 @@ impl App {
             }
         }
         if list.is_empty() {
-            let text = if self.benches.filter.text.is_empty() { "No benches yet: n makes one." } else { "No bench matches." };
+            let text = match (self.benches.filter.text.is_empty(), self.benches.hide_parked) {
+                (false, _) => "No bench matches.",
+                (true, true) => "No active benches: H lists parked ones.",
+                (true, false) => "No benches yet: n makes one.",
+            };
             f.render_widget(Paragraph::new(Line::styled(format!("  {text}"), c.dim())), Rect { y, height: 1, ..list_area });
         }
         self.benches.rows.clear();
@@ -189,18 +215,23 @@ impl App {
             }
             let selected = i == self.benches.sel;
             let here = self.bench == Some(b.bench.id);
-            let state = match b.status {
+            let mut state = match b.status {
                 BenchStatus::Closed => format!("closed{}", b.saved.as_deref().map(|s| format!(" · saved {s}")).unwrap_or_default()),
                 _ if here => "running · shown here".to_string(),
                 _ => "running".to_string(),
             };
+            if b.bench.parked {
+                state = format!("parked · {state}");
+            }
             let accent = b.bench.color.accent();
             let marker = if selected { "▶ " } else { "  " };
             let name = format!(" {} ", fit(&b.bench.name, 30));
             let count = format!("  {} tab{}  ", b.bench.tabs.len(), if b.bench.tabs.len() == 1 { "" } else { "s" });
-            let mut spans = vec![Span::styled(marker, c.accent()), Span::styled(name.clone(), c.chip(accent)), Span::styled(count.clone(), c.dim())];
+            // Parked: its name quieter, not on a chip of its colour.
+            let name_style = if b.bench.parked { c.fg(c.ink(accent)) } else { c.chip(accent) };
+            let mut spans = vec![Span::styled(marker, c.accent()), Span::styled(name.clone(), name_style), Span::styled(count.clone(), c.dim())];
             let left = w.saturating_sub(2 + width(&name) + width(&count));
-            let state_style = if b.status == BenchStatus::Closed { c.dim() } else { c.added() };
+            let state_style = if b.status == BenchStatus::Closed || b.bench.parked { c.dim() } else { c.added() };
             spans.push(Span::styled(fit(&state, left), state_style));
             let mut line = Line::from(spans);
             if selected {

@@ -60,6 +60,8 @@ pub struct PegboardConfig {
     /// Only open benches (with a window or hidden) are listed: closed
     /// ones are left out.
     pub open_only: bool,
+    /// Parked benches are left out, unless they run (open or hidden).
+    pub hide_parked: bool,
 }
 
 /// How Shed fits the desktop's panel (Linux: Cinnamon and GNOME).

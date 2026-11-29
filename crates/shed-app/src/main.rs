@@ -178,6 +178,11 @@ enum Command {
     },
     /// Hide a running bench: its window closes, its tools keep running.
     Hide { name: String },
+    /// Park a bench, running or closed: put aside, it can be left out of
+    /// Shed's list and of synced pinned benches (unless it runs).
+    Park { name: String },
+    /// Make a parked bench active again.
+    Unpark { name: String },
     /// Save a running bench now (it also saves itself every minute).
     Save {
         name: String,
@@ -414,6 +419,8 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Load { name, start: true, .. }) => run_app(ShowTarget::LoadAndStart { name }),
         Some(Command::Load { name, .. }) => run_app(ShowTarget::Load { name }),
         Some(Command::Hide { name }) => cli::hide(&name),
+        Some(Command::Park { name }) => cli::park(&name, true),
+        Some(Command::Unpark { name }) => cli::park(&name, false),
         Some(Command::Save { name, as_name }) => cli::save(&name, as_name),
         Some(Command::Delete { name, yes }) => {
             if !yes {

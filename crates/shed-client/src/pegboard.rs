@@ -67,6 +67,14 @@ pub fn list(tree: &Shed, has_window: impl Fn(BenchId) -> bool, stored: &[StoredB
         .collect()
 }
 
+/// Whether the pegboard's switches let a bench through: `open_only` leaves
+/// closed benches out, `hide_parked` parked ones, except those running
+/// (open or hidden), which stay listed.
+pub fn keep(entry: &ListedBench, open_only: bool, hide_parked: bool) -> bool {
+    let running = entry.status != BenchStatus::Closed;
+    (running || !open_only) && (running || !hide_parked || !entry.bench.parked)
+}
+
 /// Every listed tab in order, as (index of its bench in `listed`, tab).
 pub fn flat(listed: &[ListedBench]) -> Vec<(usize, TabId)> {
     listed.iter().enumerate().flat_map(|(i, e)| e.tabs.iter().map(move |t| (i, *t))).collect()
@@ -111,6 +119,7 @@ mod tests {
             launcher: name.into(),
             window: None,
             started: false,
+            parked: false,
             links: Vec::new(),
             bookmarks: Vec::new(),
         }
@@ -140,5 +149,20 @@ mod tests {
         assert_eq!(found[0].tabs, [api.tabs[1].id]);
         assert_eq!(list(&tree, |_| true, &stored, &[], "web")[0].tabs.len(), 1);
         assert!(list(&tree, |_| true, &stored, &[], "nothing").is_empty());
+    }
+
+    #[test]
+    fn parked_benches_are_hidden_unless_they_run() {
+        let (mut api, mut web, mut old, new) = (bench("api", &["/srv/api"]), bench("web", &["/srv/web"]), bench("old", &["/srv/old"]), bench("new", &["/srv/new"]));
+        (api.parked, web.parked, old.parked) = (true, true, true);
+        let tree = Shed { benches: vec![api.clone(), web.clone()], ..Default::default() };
+        let stored = [old, new].map(|bench| StoredBench { bench, saved: "2026-11-01T12:00:00Z".into() });
+        let all = list(&tree, |b| b == api.id, &stored, &[], "");
+        let names = |open_only, hide_parked| all.iter().filter(|e| keep(e, open_only, hide_parked)).map(|e| e.bench.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names(false, false), ["api", "new", "old", "web"]);
+        // Parked and open (api) or hidden (web): still listed; parked and closed (old): not.
+        assert_eq!(names(false, true), ["api", "new", "web"]);
+        assert_eq!(names(true, false), ["api", "web"]);
+        assert_eq!(names(true, true), ["api", "web"]);
     }
 }

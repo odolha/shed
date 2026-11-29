@@ -26,6 +26,8 @@ pub enum BenchEdit {
     PaneSetup { pane: PaneId, setup: PaneSetup },
     /// The bench's aliases (`tab: None`) or a tab's.
     Aliases { tab: Option<TabId>, aliases: Aliases },
+    /// Parked (put aside) or active.
+    Parked(bool),
 }
 
 impl BenchEdit {
@@ -48,6 +50,7 @@ impl BenchEdit {
                     BenchEdit::Aliases { tab, aliases } => {
                         ClientMsg::SetAliases { level: tab.map_or(AliasTarget::Bench(bench), AliasTarget::Tab), aliases }
                     }
+                    BenchEdit::Parked(parked) => ClientMsg::SetParked { bench, parked },
                 }
             }
             BenchRef::Saved(name) => {
@@ -63,6 +66,7 @@ impl BenchEdit {
                     BenchEdit::TabPrivate { tab, private } => SavedEdit::TabPrivate { tab, private },
                     BenchEdit::PaneSetup { pane, setup } => SavedEdit::PaneSetup { pane, setup },
                     BenchEdit::Aliases { tab, aliases } => SavedEdit::Aliases { tab, aliases },
+                    BenchEdit::Parked(parked) => SavedEdit::Parked(parked),
                 };
                 ClientMsg::EditSaved { name: name.clone(), edit }
             }
@@ -91,6 +95,8 @@ mod tests {
             BenchEdit::TabPrivate { tab, private: true }.to_msg(&running),
             ClientMsg::SetPrivate { tab, private: true }
         );
+        assert_eq!(BenchEdit::Parked(true).to_msg(&running), ClientMsg::SetParked { bench: id, parked: true });
+        assert_eq!(BenchEdit::Parked(false).to_msg(&closed), ClientMsg::EditSaved { name: "api".into(), edit: SavedEdit::Parked(false) });
         let aliases = Aliases::default();
         assert_eq!(
             BenchEdit::Aliases { tab: None, aliases: aliases.clone() }.to_msg(&running),

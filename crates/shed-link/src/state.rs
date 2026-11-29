@@ -43,6 +43,7 @@ pub(crate) fn workspace(i: &Inputs) -> api::WorkspaceState {
                 tabs,
                 saved: unix_time(&saved),
                 links,
+                parked: b.parked,
             }),
             None => benches.push(api::Bench {
                 id: b.id.to_string(),
@@ -56,6 +57,7 @@ pub(crate) fn workspace(i: &Inputs) -> api::WorkspaceState {
                 closing: b.closing,
                 started: b.started,
                 links,
+                parked: b.parked,
             }),
         }
     }
@@ -237,6 +239,7 @@ mod tests {
             started: true,
             links: Vec::new(),
             bookmarks: Vec::new(),
+            parked: false,
         }
     }
 

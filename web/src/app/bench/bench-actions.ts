@@ -87,6 +87,11 @@ export class BenchActions {
     );
   }
 
+  /** Parks a bench (running or closed), or makes it active again. */
+  async park(ws: string, ref: BenchRef, parked: boolean): Promise<void> {
+    await this.notices.run(this.store.request(ws, { type: 'SetParked', content: { bench: ref, parked } }));
+  }
+
   async close(ws: string, bench: Bench): Promise<boolean> {
     const ok = await this.dialogs.confirm({
       title: t('bench.close.title', { name: bench.name }),

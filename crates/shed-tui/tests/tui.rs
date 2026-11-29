@@ -279,3 +279,50 @@ fn bookmarks_are_listed_and_gone_to() {
     let second = h.app.current_bench().unwrap().bookmarks[1].clone();
     assert!(matches!(second.kind, shed_model::BookmarkKind::File { line: Some(l), .. } if l > 60), "{second:?}");
 }
+
+#[test]
+fn benches_park_and_parked_ones_hide_unless_they_run() {
+    use shed_model::{Bench, BenchColor, BenchId, Pane, PaneId, Tab};
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // A closed bench, parked.
+    let tab = Tab::with_pane(Pane::new(PaneId::new(), work.clone()));
+    let old = Bench {
+        id: BenchId::new(),
+        name: "old".into(),
+        color: BenchColor::Teal,
+        badge: None,
+        cwd: work.clone(),
+        active_tab: tab.id,
+        tabs: vec![tab],
+        aliases: Default::default(),
+        closing: false,
+        launcher: "old".into(),
+        window: None,
+        started: false,
+        links: Vec::new(),
+        bookmarks: Vec::new(),
+        parked: true,
+    };
+    let saved = shed_save::SavedBench::from_bench(&old, |_| Default::default());
+    shed_save::Store::new(dir.path().join("benches")).save(&saved, &[]).unwrap();
+    let mut h = Harness::new(dir.path());
+    h.app.start(ShowTarget::NewBench { name: Some("tui-park".into()), cwd: Some(work) });
+    h.until("the bench", |a| a.screen == Screen::Bench && tabs(a) == 1);
+    h.key(KeyCode::Char('b'), KeyModifiers::CONTROL);
+    h.key(KeyCode::Char('s'), KeyModifiers::NONE);
+    h.until_screen("parked · closed");
+
+    // H leaves the parked closed bench out.
+    h.key(KeyCode::Char('H'), KeyModifiers::NONE);
+    h.draw();
+    assert!(!h.screen_text().contains(" old "), "{}", h.screen_text());
+    // p parks the running one, which stays listed.
+    h.key(KeyCode::Char('p'), KeyModifiers::NONE);
+    h.until("parked", |a| a.current_bench().is_some_and(|b| b.parked));
+    h.until_screen("parked · running");
+    // H again lists every bench.
+    h.key(KeyCode::Char('H'), KeyModifiers::NONE);
+    h.until_screen("parked · closed");
+}

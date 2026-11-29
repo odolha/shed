@@ -77,6 +77,8 @@ import dev.shed.api.RenameBench
 import dev.shed.api.RenameTab
 import dev.shed.api.Reply
 import dev.shed.api.SetBenchColor
+import dev.shed.api.SetParked
+import dev.shed.ui.common.ShedIcons
 import dev.shed.api.Tab
 import dev.shed.api.TabKind
 import dev.shed.api.TabOnly
@@ -144,7 +146,7 @@ fun BenchScreen(nav: NavController, ws: String, benchId: String) {
 
     ShedScaffold(
         title = bench.name,
-        subtitle = tildePath(bench.cwd, home),
+        subtitle = listOfNotNull(tildePath(bench.cwd, home), stringResource(R.string.bench_parked).takeIf { bench.parked == true }).joinToString(" · "),
         accent = color,
         onBack = { nav.popBackStack() },
         actions = {
@@ -157,6 +159,11 @@ fun BenchScreen(nav: NavController, ws: String, benchId: String) {
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         MenuItem(Icons.Default.Edit, stringResource(R.string.bench_rename)) { menu = false; renaming = true }
                         MenuItem(Icons.Default.Palette, stringResource(R.string.bench_color)) { menu = false; coloring = true }
+                        val parked = bench.parked == true
+                        MenuItem(if (parked) ShedIcons.ParkOff else ShedIcons.Park, stringResource(if (parked) R.string.bench_unpark else R.string.bench_park)) {
+                            menu = false
+                            runner.run { session.socket.call(ws, Call.SetParked(SetParked(BenchRef.Running(bench.id), !parked))) }
+                        }
                         MenuItem(Icons.Default.PlayArrow, stringResource(R.string.bench_run_startup)) {
                             menu = false
                             runner.run { session.socket.call(ws, Call.RunStartup(BenchOnly(bench.id))) }

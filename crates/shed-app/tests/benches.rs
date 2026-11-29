@@ -314,6 +314,45 @@ fn bench_links_are_kept_open_or_closed() {
 }
 
 #[test]
+fn benches_park_and_unpark_open_or_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = start_in(dir.path(), "shedd.sock");
+    let mut c = Client::connect(&env.socket);
+    let bench = show_and_attach(&mut c, ShowTarget::NewBench { name: Some("old".into()), cwd: None });
+    tree_until(&mut c, "old", |t| t.bench(bench).is_some_and(|b| !b.parked));
+    let done = |c: &mut Client| {
+        c.until("answer", |f, _| match f {
+            Frame::Keeper(KeeperMsg::Done(text)) => Some(text.clone()),
+            Frame::Keeper(KeeperMsg::Error(e)) => panic!("{e}"),
+            _ => None,
+        })
+    };
+
+    // Running: in the tree, and saved with it.
+    c.msg(ClientMsg::SetParked { bench, parked: true });
+    assert_eq!(done(&mut c), "parked old");
+    tree_until(&mut c, "parked", |t| t.bench(bench).is_some_and(|b| b.parked));
+    c.msg(ClientMsg::CloseBench { bench });
+    tree_until(&mut c, "closed", |t| t.bench(bench).is_none());
+    let file = dir.path().join("benches/old.toml");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("parked = true"));
+
+    // Closed: in its file; it opens as it was left.
+    c.msg(ClientMsg::EditSaved { name: "old".into(), edit: shed_proto::SavedEdit::Parked(false) });
+    assert_eq!(done(&mut c), "unparked old");
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("parked"));
+    c.msg(ClientMsg::EditSaved { name: "old".into(), edit: shed_proto::SavedEdit::Parked(true) });
+    done(&mut c);
+    // Parked changes nothing else: it opens and runs as any bench.
+    show_and_attach(&mut c, ShowTarget::Load { name: "old".into() });
+    let tree = tree_until(&mut c, "loaded", |t| t.bench(bench).is_some());
+    assert!(tree.bench(bench).unwrap().parked);
+    c.msg(ClientMsg::SetParked { bench, parked: false });
+    assert_eq!(done(&mut c), "unparked old");
+    tree_until(&mut c, "active again", |t| t.bench(bench).is_some_and(|b| !b.parked));
+}
+
+#[test]
 fn bookmarks_are_added_renamed_removed_and_kept() {
     use shed_model::{Bookmark, MessageRole};
     let dir = tempfile::tempdir().unwrap();

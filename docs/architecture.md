@@ -863,11 +863,21 @@ tab bar's button (`BarLayout::bookmarks_button`). `shed tui` has the same
 conversations arrive). The nexus API does not carry them yet.
 
 A closed bench is changed in its file: Shed sends the keeper an edit (`EditSaved`:
-rename, colour, badge, a tab's name, tags or place, a new or removed tab, a pane's
+rename, colour, badge, parked, a tab's name, tags or place, a new or removed tab, a pane's
 setup, aliases), which loads the file, applies it and saves it back, leaving the
 scrollback as it was. A running bench is changed in the tree instead, and the keeper
 refuses file edits to it. Clients say what changes (`shed_client::BenchEdit`) and
 `BenchEdit::to_msg` picks the message for a running or a closed bench.
+
+A bench's **parked** flag (`Bench::parked`, `parked = true` in its saved file,
+left out while false so older files read as active) goes the same way:
+`SetParked` for a running bench (answered with `Done`, for `shed park`, and
+saved within a second) or `SavedEdit::Parked`. Nothing in the keeper reads it:
+it only changes what lists show. `shed_client::pegboard::keep` is the list's
+switches (`[pegboard] open_only`, `hide_parked`): a parked bench is left out
+only while closed, so one opened stays listed. The Shed window, `shed tui`
+(`H`, starting from the config) and `shed list` use it; the nexus API carries it
+as `parked` on `Bench` and `ClosedBench` and `SetParked` as a call.
 
 The Shed window asks the keeper for the closed benches and every card's preview
 (`Pegboard`) four times a second while it is the active window, once a second
@@ -1628,7 +1638,9 @@ has one (`PushInfo::ntfy_topic`: Settings tells the user to subscribe to it in
 the ntfy app, and the app leaves UnifiedPush; ntfy's `Click` opens the
 `shed://` link through the activity's intent filter), else UnifiedPush: the
 connector library keeps the RFC 8291 keys and decrypts; the app hands the
-distributor's endpoint to `POST /api/v1/push/subscribe`.
+distributor's endpoint to `POST /api/v1/push/subscribe`. The app's own
+preferences (the theme, the lock, "Hide parked benches") are `Settings`, in
+SharedPreferences; Park and Unpark send `SetParked`.
 
 ## The code
 
@@ -1667,7 +1679,10 @@ so the app has no terminal emulator. The socket sends `Visible` (the page
 shown and focused) after the welcome and on every change; live notifications
 (`LiveNotifications`, `src/api/notifications.ts`) become toasts that open
 their tab, and pushes when no app is in view are the service worker's
-(`public/sw.js`). `web/mock/` is a pretend nexus to develop against.
+(`public/sw.js`). Its own list preferences stay in the browser
+(`localStorage`: "Hide parked benches" is `shed.hideParked`); parking itself is
+the `SetParked` call, the bench's `parked` comes in the state. `web/mock/` is a
+pretend nexus to develop against.
 
 `browser/chrome/` is the browser extension (built into `shed`, written out by
 `shed browser setup`). `vendor/` holds the patched copies of `alacritty_terminal`, `gpui_ce_wgpu`,

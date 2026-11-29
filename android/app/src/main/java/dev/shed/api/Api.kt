@@ -702,7 +702,10 @@ data class Bench (
 	val closing: Boolean? = null,
 	/// Its startup ran since it opened.
 	val started: Boolean? = null,
-	val links: List<Link>? = null
+	val links: List<Link>? = null,
+	/// Put aside: listed apart, or left out, unless it runs (a running
+	/// one is listed as usual, with its mark).
+	val parked: Boolean? = null
 )
 
 @Serializable
@@ -777,7 +780,9 @@ data class ClosedBench (
 	val tabs: List<Tab>,
 	/// When it was saved, Unix seconds.
 	val saved: UInt,
-	val links: List<Link>? = null
+	val links: List<Link>? = null,
+	/// Put aside: connectors can leave it out of their lists.
+	val parked: Boolean? = null
 )
 
 @Serializable
@@ -1747,6 +1752,11 @@ sealed class Call {
 	@Serializable
 	@SerialName("SetBadge")
 	data class SetBadge(val content: dev.shed.api.SetBadge): Call()
+	/// Parks a bench (puts it aside), running or closed, or makes it
+	/// active again. → `Done`
+	@Serializable
+	@SerialName("SetParked")
+	data class SetParked(val content: dev.shed.api.SetParked): Call()
 	/// The last lines of every tab's active pane, running and closed, for
 	/// cards. → `Previews`
 	@Serializable
@@ -2288,6 +2298,12 @@ data class SetBenchColor (
 data class SetDivider (
 	val tab: String,
 	val divider: Divider
+)
+
+@Serializable
+data class SetParked (
+	val bench: BenchRef,
+	val parked: Boolean
 )
 
 @Serializable

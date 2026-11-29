@@ -36,6 +36,9 @@ pub enum Call {
     RenameBench(RenameBench),
     SetBenchColor(SetBenchColor),
     SetBadge(SetBadge),
+    /// Parks a bench (puts it aside), running or closed, or makes it
+    /// active again. → `Done`
+    SetParked(SetParked),
     /// The last lines of every tab's active pane, running and closed, for
     /// cards. → `Previews`
     Previews,
@@ -348,6 +351,14 @@ pub struct SetBadge {
     pub bench: BenchRef,
     #[serde(default)]
     pub badge: Option<String>,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetParked {
+    pub bench: BenchRef,
+    pub parked: bool,
 }
 
 #[typeshare]

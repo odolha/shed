@@ -111,6 +111,8 @@ pub struct Pegboard {
     ui: UiColors,
     /// Only open benches are listed ("Open benches only"), as of the last `sync`.
     open_only: bool,
+    /// Parked benches that do not run are left out ("Hide parked benches").
+    hide_parked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -280,6 +282,7 @@ impl Pegboard {
             shown: Vec::new(),
             ui,
             open_only: false,
+            hide_parked: false,
             _subscriptions: subscriptions,
         };
         board.sync(cx);
@@ -360,14 +363,15 @@ impl Pegboard {
             card.update(cx, |_, cx| crate::pulse::animate(cx, working));
         }
         self.cards.retain(|id, _| ids.contains(id));
-        let (ui, open_only) = {
+        let (ui, open_only, hide_parked) = {
             let settings = &self.state.read(cx).settings;
-            (settings.ui.clone(), settings.config.pegboard.open_only)
+            (settings.ui.clone(), settings.config.pegboard.open_only, settings.config.pegboard.hide_parked)
         };
-        if ids != self.shown || ui != self.ui || open_only != self.open_only {
+        if ids != self.shown || ui != self.ui || open_only != self.open_only || hide_parked != self.hide_parked {
             self.shown = ids;
             self.ui = ui;
             self.open_only = open_only;
+            self.hide_parked = hide_parked;
             cx.notify();
         }
     }
@@ -490,13 +494,13 @@ impl Pegboard {
     }
 
     /// Every bench in order, each with the tabs the filter matches; only
-    /// open ones while "Open benches only" is on.
+    /// open ones while "Open benches only" is on, and no parked ones that
+    /// do not run while "Hide parked benches" is.
     fn entries(&self, cx: &Context<Self>) -> Vec<Entry> {
-        let open_only = self.state.read(cx).settings.config.pegboard.open_only;
+        let pegboard = &self.state.read(cx).settings.config.pegboard;
+        let (open_only, hide_parked) = (pegboard.open_only, pegboard.hide_parked);
         let mut entries = self.list(&self.query, cx);
-        if open_only {
-            entries.retain(|e| e.status != Status::Closed);
-        }
+        entries.retain(|e| shed_client::pegboard::keep(e, open_only, hide_parked));
         entries
     }
 
@@ -518,6 +522,18 @@ impl Pegboard {
     fn set_open_only(&mut self, on: bool, cx: &mut Context<Self>) {
         self.selected = 0;
         self.state.update(cx, |state, cx| state.set_config_value(Some("pegboard"), "open_only", toml_edit::Value::from(on), cx));
+    }
+
+    /// Leaves parked benches out (but those running), or lists them.
+    fn set_hide_parked(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.selected = 0;
+        self.state.update(cx, |state, cx| state.set_config_value(Some("pegboard"), "hide_parked", toml_edit::Value::from(on), cx));
+    }
+
+    /// Parks a bench, running or closed, or makes it active again.
+    fn set_parked(&mut self, key: &BenchRef, parked: bool, cx: &mut Context<Self>) {
+        self.send(BenchEdit::Parked(parked).to_msg(key), cx);
+        self.refresh(cx);
     }
 
     /// Opens a bench, at `tab` if given: raises its window, gives a hidden
@@ -748,6 +764,16 @@ impl Pegboard {
         entries.push(MenuEntry::Separator);
         entries.extend(self.color_entries(&key, bench.color));
         entries.push(MenuEntry::Separator);
+        let (k, parked) = (key.clone(), bench.parked);
+        entries.push(
+            menu_item(if parked { "Unpark" } else { "Park" }, move |this, _, cx| this.set_parked(&k, !parked, cx))
+                .icon("park")
+                .tip(if parked {
+                    "Make the bench active again: listed with “Hide parked benches” on, and pinned when Shed syncs pinned benches"
+                } else {
+                    "Put the bench aside: “Hide parked benches” leaves it out of the list, and synced pinned benches leave it out, unless it runs"
+                }),
+        );
         if entry.status == Status::Open {
             let id = bench.id;
             entries.push(menu_item("Hide", move |this, _, cx| this.hide(id, cx)).icon("detach"));
@@ -994,6 +1020,8 @@ impl BenchCard {
             .child(div().size(px(7.0)).rounded_full().when(entry.status == Status::Closed, |d| d.border_1().border_color(hsla(state_color))).when(entry.status != Status::Closed, |d| d.bg(hsla(state_color))))
             .child(state_label);
         let tab_count = bench.tabs.len();
+        // Parked: quieter (by colour, never `opacity`), with its mark.
+        let parked = bench.parked;
 
         // The colour dot picks the colour; a double-click on the name renames.
         let (k, current) = (key.clone(), bench.color);
@@ -1003,7 +1031,7 @@ impl BenchCard {
             .rounded_full()
             .flex_none()
             .cursor_pointer()
-            .bg(hsla(accent))
+            .bg(if parked { hsla_alpha(accent, 0.45) } else { hsla(accent) })
             .hover(|s| s.border_2().border_color(hsla(ui.text_dim)))
             .tooltip(menu::tooltip("The bench's colour: click to choose"))
             .on_mouse_down(MouseButton::Left, self.on(move |this, e: &MouseDownEvent, _, cx| {
@@ -1025,7 +1053,7 @@ impl BenchCard {
                         div()
                             .id(SharedString::from(format!("name-{id}")))
                             .text_size(crate::theme::us(15.0))
-                            .text_color(hsla(ui.text))
+                            .text_color(hsla(if parked { ui.text_dim } else { ui.text }))
                             .cursor_text()
                             .child(bench.name.clone())
                             .on_click(self.on(move |this, e: &ClickEvent, window, cx| {
@@ -1063,6 +1091,7 @@ impl BenchCard {
             .child(name)
             .children(badge)
             .child(state_badge)
+            .when(parked, |d| d.child(parked_mark(id, ui, 11.0)))
             .child(div().text_size(crate::theme::us(12.0)).text_color(hsla(ui.text_dim)).child(format!(
                 "{}{tab_count} tab{}",
                 if state_note.is_empty() { String::new() } else { format!("{state_note} · ") },
@@ -1171,6 +1200,7 @@ impl BenchCard {
         let id = bench.id;
         let key = entry.bench_ref();
         let closed = entry.status == Status::Closed;
+        let parked = bench.parked;
         let group = SharedString::from(format!("bench-line-{id}"));
 
         // The dot is the bench's colour (click to change it): filled while
@@ -1182,8 +1212,8 @@ impl BenchCard {
             .size(px(10.0))
             .rounded_full()
             .cursor_pointer()
-            .when(closed, |d| d.border_2().border_color(hsla(accent)))
-            .when(!closed, |d| d.bg(hsla(accent)))
+            .when(closed, |d| d.border_2().border_color(if parked { hsla_alpha(accent, 0.45) } else { hsla(accent) }))
+            .when(!closed, |d| d.bg(if parked { hsla_alpha(accent, 0.45) } else { hsla(accent) }))
             .tooltip(menu::tooltip("Colour"))
             .on_mouse_down(MouseButton::Left, self.on(move |this, e: &MouseDownEvent, _, cx| {
                 let entries = this.color_entries(&k, current);
@@ -1198,7 +1228,7 @@ impl BenchCard {
                     .flex_none()
                     .text_size(crate::theme::us(15.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(hsla(if closed { ui.text_dim } else { ui.text }))
+                    .text_color(hsla(if closed || parked { ui.text_dim } else { ui.text }))
                     .cursor_pointer()
                     .tooltip(menu::tooltip("Click to open the bench, double-click to rename it"))
                     .child(bench.name.clone())
@@ -1242,6 +1272,7 @@ impl BenchCard {
             .child(dot)
             .child(name)
             .children(badge)
+            .when(parked, |d| d.child(parked_mark(id, ui, 11.0)))
             .when(!state.is_empty(), |d| d.child(div().flex_none().text_size(crate::theme::us(12.0)).text_color(hsla(ui.text_dim)).child(state)))
             .child(div().flex_1())
             .child(self.render_quiet_links(entry, ui));
@@ -1614,7 +1645,8 @@ impl BenchCard {
         let head = self.tab_head(tab, accent, ui);
         // A closed bench's screen is a memory: dimmer than live ones. (By
         // colour: `opacity` draws through a window-sized layer, per card.)
-        let color = if running { hsla(ui.text_dim) } else { hsla_alpha(ui.text_dim, 0.55) };
+        let quiet = !running || bench.parked;
+        let color = if quiet { hsla_alpha(ui.text_dim, 0.55) } else { hsla(ui.text_dim) };
         let preview = div().h(crate::theme::us(PREVIEW_LINES as f32 * 11.0)).overflow_hidden();
         // A project or a conversation has no screen: its icon stands in.
         let glyph = if ai.is_some() { "ai" } else { "project" };
@@ -1623,7 +1655,7 @@ impl BenchCard {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(svg().path(icon(glyph)).size(crate::theme::us(36.0)).text_color(hsla_alpha(ui.ink(accent), if running { 0.5 } else { 0.3 }))),
+                .child(svg().path(icon(glyph)).size(crate::theme::us(36.0)).text_color(hsla_alpha(ui.ink(accent), if quiet { 0.3 } else { 0.5 }))),
             None => preview.child(preview_text(lines, mono, color)),
         };
 
@@ -1675,6 +1707,25 @@ impl BenchCard {
             .child(div().truncate().text_size(crate::theme::us(11.0)).text_color(hsla(ui.text_dim)).child(foot.join(" · ")))
             .into_any_element()
     }
+}
+
+/// A parked bench's mark beside its name: the parking sign and "Parked".
+fn parked_mark(bench: BenchId, ui: &UiColors, size: f32) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("parked-{bench}")))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .px_1p5()
+        .py_0p5()
+        .rounded_md()
+        .text_size(crate::theme::us(size))
+        .bg(hsla_alpha(ui.text_dim, 0.12))
+        .text_color(hsla(ui.text_dim))
+        .tooltip(menu::tooltip("Parked: put aside. “Hide parked benches” leaves it out unless it runs; Unpark in its menu"))
+        .child(svg().path(icon("park")).size(crate::theme::us(size + 1.0)).text_color(hsla(ui.text_dim)))
+        .child("Parked")
 }
 
 /// A small button with an icon and a label, in `color`.
@@ -1778,16 +1829,41 @@ impl Pegboard {
             .on_click(cx.listener(move |this, _, _, cx| this.set_open_only(!on, cx)))
     }
 
+    /// "Hide parked benches": a mode toggle beside the filter.
+    fn hide_parked_toggle(&self, ui: &UiColors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let on = self.hide_parked;
+        let tint = if on { ui.accent } else { ui.text_dim };
+        div()
+            .id("hide-parked")
+            .flex_none()
+            .px_1p5()
+            .py_0p5()
+            .rounded_md()
+            .border_1()
+            .border_color(hsla(if on { ui.accent } else { ui.divider }))
+            .cursor_pointer()
+            .when(on, |d| d.bg(hsla_alpha(ui.accent, 0.2)))
+            .when(!on, |d| d.hover(|s| s.bg(hsla(ui.tab_hover))))
+            .tooltip(menu::tooltip(if on {
+                "Hide parked benches (on): parked benches are not listed, unless they run"
+            } else {
+                "Hide parked benches: leave parked benches out of the list, unless they run"
+            }))
+            .child(svg().path(icon("park-off")).size(crate::theme::us(15.0)).text_color(hsla(tint)))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_hide_parked(!on, cx)))
+    }
+
     fn render_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
         // From what `sync` kept: reading `AppState` here would draw the
         // window again at every change to it.
         let ui = self.ui.clone();
         let mut list = div().flex().flex_col().gap_3().children(self.shown.iter().filter_map(|id| self.cards.get(id).cloned()));
         if self.shown.is_empty() {
-            let empty = match (self.query.is_empty(), self.open_only) {
-                (false, _) => "Nothing matches.",
-                (true, true) => "No open benches. Closed ones are listed with “Open benches only” off.",
-                (true, false) => "No benches yet. Make one with “New bench”.",
+            let empty = match (self.query.is_empty(), self.open_only, self.hide_parked) {
+                (false, _, _) => "Nothing matches.",
+                (true, true, _) => "No open benches. Closed ones are listed with “Open benches only” off.",
+                (true, false, true) => "No active benches. Parked ones are listed with “Hide parked benches” off.",
+                (true, false, false) => "No benches yet. Make one with “New bench”.",
             };
             list = list.child(div().text_color(hsla(ui.text_dim)).child(empty));
         }
@@ -1802,6 +1878,7 @@ impl Pegboard {
             .child(svg().path(icon("pegboard")).size(crate::theme::us(18.0)).text_color(hsla(ui.text_dim)))
             .child(div().flex_1().max_w(px(480.0)).text_size(crate::theme::us(14.0)).child(self.filter.clone()))
             .child(self.open_only_toggle(&ui, cx))
+            .child(self.hide_parked_toggle(&ui, cx))
             .child(
                 div()
                     .flex_1()
@@ -1866,6 +1943,7 @@ mod tests {
             aliases: Default::default(),
             closing: false,
             started: false,
+            parked: false,
             launcher: name.into(),
             window: None,
             links: Vec::new(),
@@ -1973,6 +2051,51 @@ mod tests {
         // Moving a bench keeps the closed ones' places.
         open_only(cx, true);
         assert_eq!(board.update(cx, |b, cx| b.order(cx)), [api_id, old_id]);
+    }
+
+    /// "Hide parked benches" leaves parked closed benches out; a parked
+    /// bench that runs stays listed.
+    #[gpui::test]
+    fn parked_benches_hidden_unless_running(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let state = cx.new(|_| AppState::new(shed_client::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default()));
+        let (mut api, mut old, new) = (bench("api", &[("~/api", None)]), bench("old", &[("~/old", None)]), bench("new", &[("~/new", None)]));
+        (api.parked, old.parked) = (true, true);
+        let (api_id, old_id, new_id) = (api.id, old.id, new.id);
+        state.update(cx, |s, cx| {
+            s.tree = shed_model::Shed { benches: vec![api], ..Default::default() };
+            s.settings.config.pegboard.hide_parked = true;
+            cx.notify();
+        });
+        cx.update(|cx| {
+            let stored = [old, new].map(|bench| shed_proto::StoredBench { bench, saved: "2026-11-01T12:00:00Z".into() }).to_vec();
+            cx.set_global(PegboardData(PegboardInfo { stored, previews: Vec::new(), order: Vec::new() }))
+        });
+        let st = state.clone();
+        let (board, cx) = cx.add_window_view(|window, cx| Pegboard::new(st, window, cx));
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui::VisualTestContext| board.update(cx, |b, _| b.shown.clone());
+        assert_eq!(shown(cx), [api_id, new_id], "parked and running stays, parked and closed goes");
+        state.update(cx, |s, cx| {
+            s.settings.config.pegboard.hide_parked = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [api_id, new_id, old_id]);
+        // Its menu offers Unpark.
+        let labels = board.update(cx, |b, cx| {
+            b.bench_menu_of(api_id, cx)
+                .iter()
+                .filter_map(|e| match e {
+                    MenuEntry::Item { label, .. } => Some(label.to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        assert!(labels.iter().any(|l| l == "Unpark") && !labels.iter().any(|l| l == "Park"), "{labels:?}");
     }
 
     #[test]
