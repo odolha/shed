@@ -70,6 +70,10 @@ const NOTIFY_BURST: u32 = 10;
 const TUNNEL_BACKLOG: usize = 8 * 1024 * 1024;
 /// Tunnels a connector may have open at once.
 const MAX_TUNNELS: usize = 8;
+/// Requests a connector may have unanswered at once, over all workspaces:
+/// the apps keep a few going (a download asks for its pieces one after
+/// another), so this only stops one from piling answers up in the nexus.
+const MAX_PENDING: usize = 256;
 
 // --------------------------------------------------------------- the hub
 
@@ -440,9 +444,19 @@ impl Hub {
         }
     }
 
-    /// Forwards a request; false if the workspace is not connected.
+    /// Forwards a request; false if the workspace is not connected. One
+    /// past `MAX_PENDING` is answered `RateLimited` at once.
     fn request(&self, conn: u64, request: RawRequest) -> bool {
         let mut inner = self.lock();
+        let inner = &mut *inner;
+        let pending: usize = inner.links.values().map(|l| l.requests.values().filter(|p| p.conn == conn).count()).sum();
+        if pending >= MAX_PENDING && inner.links.contains_key(&request.workspace) {
+            if let Some(connector) = inner.connectors.get(&conn) {
+                let error = ApiError::new(ErrorCode::RateLimited, format!("at most {MAX_PENDING} requests at once"));
+                connector.out.send(RawServerFrame::Response(RawResponse { id: request.id, ok: None, error: Some(error) }).to_text());
+            }
+            return true;
+        }
         let Some(link) = inner.links.get_mut(&request.workspace) else { return false };
         let nid = link.next_id();
         let deadline = Instant::now() + self.timeout;

@@ -975,6 +975,24 @@ data class Explanation (
 	val text: String
 )
 
+/// A piece of a file's bytes, and what the file is (`Reply::FileBytes`).
+@Serializable
+data class FileBytes (
+	/// The bytes from `offset`, Base64 (fewer than asked for at the end).
+	val data: String,
+	val offset: Double,
+	/// The whole file's size, in bytes.
+	val size: Double,
+	/// When the file last changed, in Unix milliseconds (0 if not known):
+	/// pieces with another one are from another version of the file.
+	val modified: Double,
+	/// Guessed from its name (`application/pdf`, `image/png`…),
+	/// `application/octet-stream` when it says nothing.
+	val mediaType: String,
+	/// This piece reaches the end of the file.
+	val done: Boolean
+)
+
 @Serializable
 enum class FileKind(val string: String) {
 	@SerialName("text")
@@ -1648,6 +1666,20 @@ data class QuickOpen (
 	val limit: UInt? = null
 )
 
+/// A piece of a file to download (`Call::ReadFileBytes`).
+@Serializable
+data class ReadFileBytes (
+	/// A project or AI tab.
+	val tab: String,
+	/// Relative to its root.
+	val path: String,
+	/// Where the piece starts, in bytes (a whole number).
+	val offset: Double? = null,
+	/// How many bytes, at most `MAX_FILE_CHUNK` (more is read as that); 0
+	/// asks only for the size, type and last change.
+	val len: UInt
+)
+
 @Serializable
 data class RemoteTab (
 	val host: String,
@@ -2044,6 +2076,16 @@ sealed class Call {
 	@Serializable
 	@SerialName("HighlightCode")
 	data class HighlightCode(val content: dev.shed.api.HighlightCode): Call()
+	/// A piece of a project file's bytes, whatever the file is, to download
+	/// it: at most `MAX_FILE_CHUNK` bytes from `offset`. A connector asks
+	/// from 0 on until `done`; every answer says the file's size, type and
+	/// last change, so the first one (or a call with `len` 0) tells what to
+	/// expect, and a file that changed meanwhile shows. Files over
+	/// `MAX_DOWNLOAD` bytes and folders are refused. Changes nothing (a
+	/// view-only workspace answers too). → `FileBytes`
+	@Serializable
+	@SerialName("ReadFileBytes")
+	data class ReadFileBytes(val content: dev.shed.api.ReadFileBytes): Call()
 }
 
 /// A call on a workspace. Answered by one `Response` with the same id.
@@ -2136,6 +2178,9 @@ sealed class Reply {
 	@Serializable
 	@SerialName("CodeHighlights")
 	data class CodeHighlights(val content: List<List<List<Highlight>>>): Reply()
+	@Serializable
+	@SerialName("FileBytes")
+	data class FileBytes(val content: dev.shed.api.FileBytes): Reply()
 }
 
 @Serializable
@@ -2687,6 +2732,10 @@ sealed class ServerFrame {
 const val MAX_UPLOAD: UInt = 16777216u
 
 const val MAX_MARKDOWN_SOURCE: UInt = 65536u
+
+const val MAX_FILE_CHUNK: UInt = 1048576u
+
+const val MAX_DOWNLOAD: UInt = 2147483648u
 
 const val API_VERSION: UInt = 1u
 const val MIN_API_VERSION: UInt = 1u

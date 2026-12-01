@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use shed_api::calls::{Call, Reply, TabOnly};
+use shed_api::calls::{Call, FileBytes, MAX_FILE_CHUNK, ReadFileBytes, Reply, TabOnly};
 use shed_api::http::{DeviceKind, Revoke};
 use shed_api::state::WorkspaceState;
 use shed_api::topics::{AiTopic, Event, Topic};
@@ -232,4 +232,77 @@ async fn browsers_connect_from_allowed_origins_only() {
     let mut app = connect(&url, &[("cookie", cookie), ("origin", ORIGIN.into())]).await.unwrap();
     send(&mut app, &ClientFrame::Hello(ClientHello { api: API_VERSION, client: "web".into() })).await;
     assert!(matches!(next(&mut app).await, ServerFrame::Welcome(_)));
+}
+
+#[tokio::test]
+async fn a_download_comes_through_in_pieces_and_requests_at_once_are_capped() {
+    use base64::Engine;
+    let nexus = start().await;
+    let mut account = set_up(&nexus).await;
+    let (workspace, token) = pair(&nexus, &mut account, "desk").await;
+    let mut link = link(&nexus, &token).await;
+    let phone = phone_token(&nexus, &mut account).await;
+    let (mut app, _) = connector(&nexus, &phone).await;
+    let b64 = base64::engine::general_purpose::STANDARD;
+
+    // A file of two whole pieces and a bit, asked for piece by piece.
+    let file: Vec<u8> = (0..(2 * MAX_FILE_CHUNK as usize + 1000)).map(|i| (i % 253) as u8).collect();
+    let mut got = Vec::new();
+    for id in 1.. {
+        let ask = ReadFileBytes { tab: "t".into(), path: "big.pdf".into(), offset: got.len() as f64, len: MAX_FILE_CHUNK };
+        send(&mut app, &ClientFrame::Request(Request { id, workspace: workspace.clone(), call: Call::ReadFileBytes(ask.clone()) })).await;
+        let NexusFrame::Request(forwarded) = next(&mut link).await else { panic!("no request") };
+        assert_eq!(forwarded.call, Call::ReadFileBytes(ask));
+        let from = got.len();
+        let to = (from + MAX_FILE_CHUNK as usize).min(file.len());
+        let piece = FileBytes {
+            data: b64.encode(&file[from..to]),
+            offset: from as f64,
+            size: file.len() as f64,
+            modified: 1.0,
+            media_type: "application/pdf".into(),
+            done: to == file.len(),
+        };
+        send(&mut link, &LinkFrame::Response(Response::ok(forwarded.id, Reply::FileBytes(piece)))).await;
+        let response = until(&mut app, |f| match f {
+            ServerFrame::Response(r) => Some(r),
+            _ => None,
+        })
+        .await;
+        assert_eq!(response.id, id);
+        let Some(Reply::FileBytes(piece)) = response.ok else { panic!("not bytes: {:?}", response.error) };
+        got.extend(b64.decode(&piece.data).unwrap());
+        if piece.done {
+            break;
+        }
+    }
+    assert!(got == file, "the pieces make the file");
+
+    // A connector piling requests up is told to wait, past 256 at once;
+    // each answered makes room for another.
+    for id in 1000..1256 {
+        send(&mut app, &ClientFrame::Request(Request { id, workspace: workspace.clone(), call: Call::Previews })).await;
+    }
+    let mut forwarded = Vec::new();
+    for _ in 0..256 {
+        let NexusFrame::Request(r) = next(&mut link).await else { panic!("no request") };
+        forwarded.push(r.id);
+    }
+    send(&mut app, &ClientFrame::Request(Request { id: 2000, workspace: workspace.clone(), call: Call::Previews })).await;
+    let refused = until(&mut app, |f| match f {
+        ServerFrame::Response(r) => Some(r),
+        _ => None,
+    })
+    .await;
+    assert_eq!((refused.id, refused.error.map(|e| e.code)), (2000, Some(ErrorCode::RateLimited)));
+    send(&mut link, &LinkFrame::Response(Response::ok(forwarded[0], Reply::Done))).await;
+    let answered = until(&mut app, |f| match f {
+        ServerFrame::Response(r) => Some(r),
+        _ => None,
+    })
+    .await;
+    assert_eq!(answered, Response::ok(1000, Reply::Done));
+    send(&mut app, &ClientFrame::Request(Request { id: 2001, workspace: workspace.clone(), call: Call::Previews })).await;
+    let NexusFrame::Request(r) = next(&mut link).await else { panic!("no request") };
+    assert_eq!(r.call, Call::Previews);
 }

@@ -120,3 +120,104 @@ async fn a_view_only_workspace_changes_no_files() {
         assert_eq!(nexus.call(call.clone()).await.unwrap_err().code, ErrorCode::Forbidden, "{call:?}");
     }
 }
+
+/// Asks for a file's pieces from the start until `done`, as the apps do.
+async fn download(nexus: &mut FakeNexus, tab: &str, path: &str) -> Result<(Vec<u8>, FileBytes), shed_api::ApiError> {
+    let mut bytes = Vec::new();
+    loop {
+        let call = Call::ReadFileBytes(ReadFileBytes { tab: tab.into(), path: path.into(), offset: bytes.len() as f64, len: MAX_FILE_CHUNK });
+        let Reply::FileBytes(piece) = nexus.call(call).await? else { panic!("not bytes") };
+        assert_eq!(piece.offset, bytes.len() as f64);
+        bytes.extend(base64::engine::general_purpose::STANDARD.decode(&piece.data).unwrap());
+        assert!(bytes.len() as u32 <= piece.size as u32);
+        if piece.done {
+            return Ok((bytes, piece));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_files_download_in_pieces() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = keeper(dir.path());
+    let (listener, url) = listen().await;
+    let _link = link(&env, url, "token", Policy::Full);
+    let (mut nexus, _) = accept(&listener).await;
+    nexus.state_where("a first state", |_| true).await;
+    let root = env.home.join("project");
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    // Two pieces and a bit, so the last is short.
+    let pdf: Vec<u8> = (0..(2 * MAX_FILE_CHUNK + 12_345)).map(|i| (i % 251) as u8).collect();
+    std::fs::write(root.join("docs/manual.pdf"), &pdf).unwrap();
+    // Exactly one piece: done with it, not after an empty one.
+    let one: Vec<u8> = (0..MAX_FILE_CHUNK).map(|i| (i % 13) as u8).collect();
+    std::fs::write(root.join("one.bin"), &one).unwrap();
+    std::fs::write(root.join("empty.txt"), b"").unwrap();
+    let outside = env.home.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("out")).unwrap();
+    std::os::unix::fs::symlink(root.join("one.bin"), root.join("one-link")).unwrap();
+    // Over the cap (sparse: takes no room).
+    std::fs::File::create(root.join("huge.iso")).unwrap().set_len(MAX_DOWNLOAD as u64 + 1).unwrap();
+
+    let Reply::Bench(bench) = nexus.call(Call::NewBench(NewBench { name: Some("work".into()), cwd: Some(env.home.display().to_string()) })).await.unwrap() else {
+        panic!("not a bench")
+    };
+    let Reply::Tab(tab) = nexus
+        .call(Call::NewTab(NewTab { bench: BenchRef::Running(bench.clone()), kind: NewTabKind::Project(Folder { folder: root.display().to_string() }) }))
+        .await
+        .unwrap()
+    else {
+        panic!("not a tab")
+    };
+    nexus.state_where("the project tab", |s| s.benches.iter().flat_map(|b| &b.tabs).any(|t| t.id == tab)).await;
+
+    let (got, last) = download(&mut nexus, &tab, "docs/manual.pdf").await.unwrap();
+    assert!(got == pdf, "the pieces make the file");
+    assert_eq!((last.size, last.media_type.as_str()), (pdf.len() as f64, "application/pdf"));
+    let (got, last) = download(&mut nexus, &tab, "one.bin").await.unwrap();
+    assert!(got == one && last.offset == 0.0, "one piece");
+    assert_eq!(last.media_type, "application/octet-stream");
+    let (got, _) = download(&mut nexus, &tab, "empty.txt").await.unwrap();
+    assert!(got.is_empty());
+    // A link inside the project, to a file in it, is followed.
+    assert!(download(&mut nexus, &tab, "one-link").await.unwrap().0 == one);
+
+    // What it is, first: size, type, last change; asking for more than a
+    // piece gets a piece.
+    let ask = |path: &str, offset: f64, len: u32| Call::ReadFileBytes(ReadFileBytes { tab: tab.clone(), path: path.into(), offset, len });
+    let Reply::FileBytes(head) = nexus.call(ask("docs/manual.pdf", 0.0, 0)).await.unwrap() else { panic!() };
+    assert!(head.data.is_empty() && !head.done && head.modified > 0.0 && head.size == pdf.len() as f64);
+    let Reply::FileBytes(big) = nexus.call(ask("docs/manual.pdf", 0.0, u32::MAX)).await.unwrap() else { panic!() };
+    assert_eq!(base64::engine::general_purpose::STANDARD.decode(&big.data).unwrap().len(), MAX_FILE_CHUNK as usize);
+    let code = |r: Result<Reply, shed_api::ApiError>| r.unwrap_err().code;
+    assert_eq!(code(nexus.call(ask("docs/manual.pdf", pdf.len() as f64 + 1.0, 10)).await), ErrorCode::Invalid);
+    assert_eq!(code(nexus.call(ask("docs/manual.pdf", 1.5, 10)).await), ErrorCode::Invalid);
+    assert_eq!(code(nexus.call(ask("docs/manual.pdf", -1.0, 10)).await), ErrorCode::Invalid);
+
+    // Too large, said so; folders and what is not there.
+    let too_large = nexus.call(ask("huge.iso", 0.0, 10)).await.unwrap_err();
+    assert_eq!(too_large.code, ErrorCode::Invalid);
+    assert!(too_large.message.contains("at most 2 GB"), "{}", too_large.message);
+    assert_eq!(code(nexus.call(ask("docs", 0.0, 10)).await), ErrorCode::Invalid);
+    assert_eq!(code(nexus.call(ask("", 0.0, 10)).await), ErrorCode::Invalid);
+    assert_eq!(code(nexus.call(ask("nope.pdf", 0.0, 10)).await), ErrorCode::NotFound);
+
+    // Never out of the project: `..`, absolute, `~`, through a link.
+    for path in ["../outside/secret.txt", "/etc/hostname", "~/outside/secret.txt", "out/secret.txt", "docs/../../outside/secret.txt"] {
+        assert_eq!(code(nexus.call(ask(path, 0.0, 10)).await), ErrorCode::Invalid, "{path}");
+    }
+
+    // A view-only workspace lets its files download (another link, same keeper).
+    let (view_listener, view_url) = listen().await;
+    let _view = link(&env, view_url, "token", Policy::View);
+    let (mut view, _) = accept(&view_listener).await;
+    view.state_where("the project tab, seen", |s| s.benches.iter().flat_map(|b| &b.tabs).any(|t| t.id == tab)).await;
+    assert!(download(&mut view, &tab, "docs/manual.pdf").await.unwrap().0 == pdf);
+
+    // A private tab's files stay on the workspace.
+    nexus.call(Call::SetPrivate(SetPrivate { bench: BenchRef::Running(bench), tab: tab.clone(), private: true })).await.unwrap();
+    nexus.state_where("the tab private", |s| s.benches.iter().flat_map(|b| &b.tabs).any(|t| t.id == tab && t.private)).await;
+    assert_eq!(code(nexus.call(ask("docs/manual.pdf", 0.0, 10)).await), ErrorCode::Forbidden);
+}

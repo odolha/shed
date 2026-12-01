@@ -807,6 +807,27 @@ export interface Explanation {
 	text: string;
 }
 
+/** A piece of a file's bytes, and what the file is (`Reply::FileBytes`). */
+export interface FileBytes {
+	/** The bytes from `offset`, Base64 (fewer than asked for at the end). */
+	data: string;
+	offset: number;
+	/** The whole file's size, in bytes. */
+	size: number;
+	/**
+	 * When the file last changed, in Unix milliseconds (0 if not known):
+	 * pieces with another one are from another version of the file.
+	 */
+	modified: number;
+	/**
+	 * Guessed from its name (`application/pdf`, `image/png`…),
+	 * `application/octet-stream` when it says nothing.
+	 */
+	mediaType: string;
+	/** This piece reaches the end of the file. */
+	done: boolean;
+}
+
 export type FileKind =
 	| "text"
 	| "picture"
@@ -1383,6 +1404,21 @@ export interface QuickOpen {
 	limit?: number;
 }
 
+/** A piece of a file to download (`Call::ReadFileBytes`). */
+export interface ReadFileBytes {
+	/** A project or AI tab. */
+	tab: string;
+	/** Relative to its root. */
+	path: string;
+	/** Where the piece starts, in bytes (a whole number). */
+	offset?: number;
+	/**
+	 * How many bytes, at most `MAX_FILE_CHUNK` (more is read as that); 0
+	 * asks only for the size, type and last change.
+	 */
+	len: number;
+}
+
 export interface RemoteTab {
 	host: string;
 	id: string;
@@ -1644,7 +1680,17 @@ export type Call =
 	 * Code blocks of a Markdown file coloured as the workspace colours
 	 * files, each by the language its fence names. → `CodeHighlights`
 	 */
-	| { type: "HighlightCode", content: HighlightCode };
+	| { type: "HighlightCode", content: HighlightCode }
+	/**
+	 * A piece of a project file's bytes, whatever the file is, to download
+	 * it: at most `MAX_FILE_CHUNK` bytes from `offset`. A connector asks
+	 * from 0 on until `done`; every answer says the file's size, type and
+	 * last change, so the first one (or a call with `len` 0) tells what to
+	 * expect, and a file that changed meanwhile shows. Files over
+	 * `MAX_DOWNLOAD` bytes and folders are refused. Changes nothing (a
+	 * view-only workspace answers too). → `FileBytes`
+	 */
+	| { type: "ReadFileBytes", content: ReadFileBytes };
 
 /** A call on a workspace. Answered by one `Response` with the same id. */
 export interface Request {
@@ -1687,7 +1733,8 @@ export type Reply =
 	 * Per code block asked for, in order: per line, its coloured ranges
 	 * (none for a language not known).
 	 */
-	| { type: "CodeHighlights", content: Highlight[][][] };
+	| { type: "CodeHighlights", content: Highlight[][][] }
+	| { type: "FileBytes", content: FileBytes };
 
 export interface Response {
 	id: number;
@@ -2137,3 +2184,5 @@ export type ServerFrame =
 
 export const MAX_UPLOAD: number = 16777216;
 export const MAX_MARKDOWN_SOURCE: number = 65536;
+export const MAX_FILE_CHUNK: number = 1048576;
+export const MAX_DOWNLOAD: number = 2147483648;

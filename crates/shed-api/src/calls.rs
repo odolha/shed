@@ -202,6 +202,14 @@ pub enum Call {
     /// Code blocks of a Markdown file coloured as the workspace colours
     /// files, each by the language its fence names. → `CodeHighlights`
     HighlightCode(HighlightCode),
+    /// A piece of a project file's bytes, whatever the file is, to download
+    /// it: at most `MAX_FILE_CHUNK` bytes from `offset`. A connector asks
+    /// from 0 on until `done`; every answer says the file's size, type and
+    /// last change, so the first one (or a call with `len` 0) tells what to
+    /// expect, and a file that changed meanwhile shows. Files over
+    /// `MAX_DOWNLOAD` bytes and folders are refused. Changes nothing (a
+    /// view-only workspace answers too). → `FileBytes`
+    ReadFileBytes(ReadFileBytes),
 }
 
 impl Call {
@@ -229,6 +237,7 @@ impl Call {
                 | Call::GitBlame(_)
                 | Call::RenderMarkdownPicture(_)
                 | Call::HighlightCode(_)
+                | Call::ReadFileBytes(_)
         )
     }
 }
@@ -267,6 +276,7 @@ pub enum Reply {
     /// Per code block asked for, in order: per line, its coloured ranges
     /// (none for a language not known).
     CodeHighlights(Vec<Vec<Vec<Highlight>>>),
+    FileBytes(FileBytes),
 }
 
 // ---------------------------------------------------------------- arguments
@@ -1362,6 +1372,52 @@ pub struct CodeBlock {
     pub code: String,
 }
 
+/// A piece of a file to download (`Call::ReadFileBytes`).
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadFileBytes {
+    /// A project or AI tab.
+    pub tab: String,
+    /// Relative to its root.
+    pub path: String,
+    /// Where the piece starts, in bytes (a whole number).
+    #[serde(default)]
+    pub offset: f64,
+    /// How many bytes, at most `MAX_FILE_CHUNK` (more is read as that); 0
+    /// asks only for the size, type and last change.
+    pub len: u32,
+}
+
+/// A piece of a file's bytes, and what the file is (`Reply::FileBytes`).
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileBytes {
+    /// The bytes from `offset`, Base64 (fewer than asked for at the end).
+    pub data: String,
+    pub offset: f64,
+    /// The whole file's size, in bytes.
+    pub size: f64,
+    /// When the file last changed, in Unix milliseconds (0 if not known):
+    /// pieces with another one are from another version of the file.
+    pub modified: f64,
+    /// Guessed from its name (`application/pdf`, `image/png`…),
+    /// `application/octet-stream` when it says nothing.
+    pub media_type: String,
+    /// This piece reaches the end of the file.
+    pub done: bool,
+}
+
+/// The most bytes `Call::ReadFileBytes` gives at once (1 MB: about 1.4 MB
+/// of Base64 in a frame).
+#[typeshare]
+pub const MAX_FILE_CHUNK: u32 = 1_048_576;
+
+/// The largest file `Call::ReadFileBytes` gives, in bytes (2 GB).
+#[typeshare]
+pub const MAX_DOWNLOAD: u32 = 2_147_483_648;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1382,5 +1438,21 @@ mod tests {
         let reply = Reply::MarkdownPicture(MarkdownPicture { picture: Picture { media_type: "image/png".into(), data: "AA==".into() }, width: 10.0, height: 5.5 });
         let back: Reply = serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap();
         assert_eq!(back, reply);
+    }
+
+    #[test]
+    fn file_bytes_change_nothing_and_read_as_json() {
+        let call: Call = serde_json::from_str(r#"{"type":"ReadFileBytes","content":{"tab":"t","path":"docs/a.pdf","offset":1048576,"len":1048576}}"#).unwrap();
+        assert_eq!(call, Call::ReadFileBytes(ReadFileBytes { tab: "t".into(), path: "docs/a.pdf".into(), offset: 1_048_576.0, len: MAX_FILE_CHUNK }));
+        assert!(!call.changes());
+        // `offset` may be left out (the start).
+        let first: Call = serde_json::from_str(r#"{"type":"ReadFileBytes","content":{"tab":"t","path":"a","len":0}}"#).unwrap();
+        assert!(matches!(first, Call::ReadFileBytes(ReadFileBytes { offset: 0.0, len: 0, .. })));
+        let reply = Reply::FileBytes(FileBytes { data: "AAE=".into(), offset: 0.0, size: 2.0, modified: 1.7e12, media_type: "application/pdf".into(), done: true });
+        let json = serde_json::to_string(&reply).unwrap();
+        assert_eq!(json, r#"{"type":"FileBytes","content":{"data":"AAE=","offset":0.0,"size":2.0,"modified":1700000000000.0,"mediaType":"application/pdf","done":true}}"#);
+        assert_eq!(serde_json::from_str::<Reply>(&json).unwrap(), reply);
+        // Whole pieces of Base64 stay well inside the nexus's 24 MB frames.
+        assert!((MAX_FILE_CHUNK as usize).div_ceil(3) * 4 < 2 * 1024 * 1024);
     }
 }

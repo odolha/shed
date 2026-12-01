@@ -1271,7 +1271,11 @@ goes to the workspace's link under an id the nexus picks; the `Response` or
 `Event`s come back under it and go out under the connector's id. Each
 subscription is forwarded as is, even when two connectors watch the same thing
 (sharing streams can come later). A request unanswered for 60 s is answered
-`Timeout`; one to a workspace not connected, `Offline` (or `NotFound`). When a
+`Timeout`; one to a workspace not connected, `Offline` (or `NotFound`). A
+connector may have at most 256 requests unanswered at once (`MAX_PENDING`,
+over all workspaces); one more is answered `RateLimited` at once, so no app
+piles answers up in the nexus (the apps keep a few going; a download asks
+for its pieces one after another). When a
 link goes, its subscriptions end (`Ended`, `Offline`) and its requests are
 answered `Offline`; when a connector goes, its subscriptions are unsubscribed at
 the link. The nexus does not read calls, so a workspace's policy (view only) is
@@ -1439,6 +1443,30 @@ dialled again after a drop (1 s, doubling up to a minute). After `Hello` and
   for files it attaches. The keeper deletes uploads unused for 30 days, and
   the folders they leave empty (`shed_ai::prune_files`, hourly with the
   pictures).
+
+- **Downloads** (`Call::ReadFileBytes`): any file of a project or AI tab,
+  whatever it is (PDFs, archives, videos), comes in pieces rather than in one
+  frame: a connector asks for `len` bytes (at most `MAX_FILE_CHUNK`, 1 MB,
+  about 1.4 MB of Base64) from `offset`, from 0 on, until an answer says
+  `done`, writing each piece out as it comes. Every answer carries the file's
+  size, its last change (Unix ms) and a media type guessed from its name
+  (`media_type`; `application/octet-stream` otherwise), so the first one (or
+  one with `len` 0) tells the app what to expect, for progress, the name and
+  type of the download; a last change that differs from the first answer's
+  means the file changed meanwhile, and the apps stop. Files over
+  `MAX_DOWNLOAD` (2 GB) are refused (`Invalid`, saying both sizes); so are
+  folders (no zips), devices and pipes (looked at before opening), and offsets
+  past the end. The path is kept inside as `ReadFile`'s (`paths::inside`:
+  links followed, never out of the folder); private tabs are refused; it
+  changes nothing, so a view-only workspace answers too. Pieces are read on
+  blocking threads, at most four at once over all connectors
+  (`Ctx::byte_reads`), so downloads take turns rather than fill the nexus
+  connection that screens and other answers share. Why pieces and not an
+  HTTP download from the nexus: the relay stays as it is (requests answered
+  by id, a 60 s timeout per piece, not per file; the nexus reads no calls),
+  the link's policy applies as to every call, nothing new to sign in to, and
+  each app asks for the next piece only when it has written the last, which
+  is the throttle.
 
 - **Markdown files' diagrams and math** (`Call::RenderMarkdownPicture`,
   `calls/render.rs`): the apps parse a Markdown file themselves (to show

@@ -40,6 +40,9 @@ pub(crate) struct Ctx {
     files: Mutex<HashMap<PathBuf, Walked>>,
     /// Markdown files' diagrams and math, drawn for the apps.
     drawings: render::Drawings,
+    /// Pieces of files being downloaded, read at once (`Call::ReadFileBytes`):
+    /// downloads take turns rather than fill the nexus connection.
+    byte_reads: tokio::sync::Semaphore,
 }
 
 /// A project's files, and when they were walked.
@@ -53,6 +56,9 @@ pub(crate) enum Ask {
     AiEntries(TabId, oneshot::Sender<Vec<shed_ai::Entry>>),
 }
 
+/// Pieces of files read at once for downloads, over all connectors.
+const BYTE_READS: usize = 4;
+
 /// A project's file list is walked again after this long (or when a watch
 /// on it sees a change).
 const FILES_KEPT: Duration = Duration::from_secs(30);
@@ -60,7 +66,7 @@ const FILES_KEPT: Duration = Duration::from_secs(30);
 impl Ctx {
     #[allow(clippy::too_many_arguments)]
     pub fn new(keeper: KeeperConn, socket: PathBuf, tree: watch::Receiver<Arc<Shed>>, ask: mpsc::UnboundedSender<Ask>, logbook: PathBuf, pictures: PathBuf, uploads: PathBuf, trash: Option<PathBuf>) -> Ctx {
-        Ctx { keeper, socket, tree, ask, logbook, pictures, uploads, trash, files: Mutex::new(HashMap::new()), drawings: render::Drawings::default() }
+        Ctx { keeper, socket, tree, ask, logbook, pictures, uploads, trash, files: Mutex::new(HashMap::new()), drawings: render::Drawings::default(), byte_reads: tokio::sync::Semaphore::new(BYTE_READS) }
     }
 
     pub fn tree(&self) -> Arc<Shed> {
@@ -378,6 +384,7 @@ pub(crate) async fn call(ctx: Arc<Ctx>, call: Call) -> Result<Reply, ApiError> {
         | Call::CopyEntry(_)
         | Call::DeleteEntry(_)
         | Call::UploadFile(_)
+        | Call::ReadFileBytes(_)
         | Call::BrowseFolders(_)
         | Call::Browse(_) => project::call(&ctx, &tree, call).await,
 

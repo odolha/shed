@@ -156,6 +156,15 @@ pub(super) async fn call(ctx: &std::sync::Arc<Ctx>, tree: &Shed, call: Call) -> 
             })
             .await
         }
+        Call::ReadFileBytes(a) => {
+            let (root, _) = root_of(tree, &a.tab)?;
+            let path = crate::paths::inside(&root, &a.path)?;
+            if !(a.offset.is_finite() && a.offset >= 0.0 && a.offset.fract() == 0.0) {
+                return Err(invalid("the offset must be a whole number of bytes"));
+            }
+            let _turn = ctx.byte_reads.acquire().await.map_err(|e| keeper::failed(e.to_string()))?;
+            blocking(move || read_bytes(&path, a.offset as u64, a.len.min(api::MAX_FILE_CHUNK)).map(Reply::FileBytes)).await
+        }
         Call::BrowseFolders(a) => {
             let dir = crate::paths::expand(&a.path)?;
             blocking(move || Ok(Reply::Folder(folders_in(&dir)?))).await
@@ -287,6 +296,126 @@ pub(crate) fn read(path: &Path, rel: String) -> Result<api::FileContent, ApiErro
     Ok(api::FileContent { text, lang: lang.map(|l| l.name.to_string()), highlights, ..empty(FileKind::Text) })
 }
 
+/// `len` bytes of a file from `offset`, with its size, type and last
+/// change (`Call::ReadFileBytes`). Only plain files (links to them followed,
+/// as `paths::inside` allowed): a folder, a device or a pipe is refused.
+pub(crate) fn read_bytes(path: &Path, offset: u64, len: u32) -> Result<api::FileBytes, ApiError> {
+    use std::io::{Read, Seek, SeekFrom};
+    // Looked at before opening: opening a pipe would wait for a writer.
+    let meta = std::fs::metadata(path).map_err(io_error)?;
+    if meta.is_dir() {
+        return Err(invalid("that is a folder: only files download"));
+    }
+    if !meta.is_file() {
+        return Err(invalid("not a file"));
+    }
+    let mut file = std::fs::File::open(path).map_err(io_error)?;
+    let meta = file.metadata().map_err(io_error)?;
+    let size = meta.len();
+    if size > api::MAX_DOWNLOAD as u64 {
+        return Err(invalid(format!("the file is {}: downloads are at most {}", bytes_text(size), bytes_text(api::MAX_DOWNLOAD as u64))));
+    }
+    if offset > size {
+        return Err(invalid(format!("the file has {size} bytes, not {offset}")));
+    }
+    let mut data = Vec::with_capacity(len.min((size - offset).min(u32::MAX as u64) as u32) as usize);
+    if len > 0 {
+        file.seek(SeekFrom::Start(offset)).map_err(io_error)?;
+        file.by_ref().take(len as u64).read_to_end(&mut data).map_err(io_error)?;
+    }
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_millis() as f64);
+    Ok(api::FileBytes {
+        done: offset + data.len() as u64 >= size,
+        data: base64::engine::general_purpose::STANDARD.encode(&data),
+        offset: offset as f64,
+        size: size as f64,
+        modified,
+        media_type: media_type(path).into(),
+    })
+}
+
+/// A size for people: `3.1 GB`, `512 KB`.
+fn bytes_text(n: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if n < 1024 {
+        return format!("{n} bytes");
+    }
+    let mut v = n as f64 / 1024.0;
+    let mut unit = 0;
+    while v >= 1024.0 && unit + 1 < UNITS.len() {
+        v /= 1024.0;
+        unit += 1;
+    }
+    if v < 10.0 && v.fract() != 0.0 { format!("{v:.1} {}", UNITS[unit]) } else { format!("{v:.0} {}", UNITS[unit]) }
+}
+
+/// A file's media type, guessed from its name; `application/octet-stream`
+/// when the name says nothing.
+pub(crate) fn media_type(path: &Path) -> &'static str {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tif" | "tiff" => "image/tiff",
+        "heic" => "image/heic",
+        "svg" => "image/svg+xml",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "m4a" | "aac" => "audio/mp4",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "txt" | "log" | "text" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "zip" => "application/zip",
+        "gz" | "tgz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "bz2" => "application/x-bzip2",
+        "xz" => "application/x-xz",
+        "zst" => "application/zstd",
+        "7z" => "application/x-7z-compressed",
+        "rar" => "application/vnd.rar",
+        "jar" => "application/java-archive",
+        "apk" => "application/vnd.android.package-archive",
+        "deb" => "application/vnd.debian.binary-package",
+        "iso" => "application/x-iso9660-image",
+        "wasm" => "application/wasm",
+        "epub" => "application/epub+zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "rtf" => "application/rtf",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "sqlite" | "sqlite3" | "db" => "application/vnd.sqlite3",
+        _ => "application/octet-stream",
+    }
+}
+
 /// Per line, its coloured ranges in UTF-16 positions (the highlighter gives
 /// bytes), each with its kind's name: `keyword`, `string`…
 pub(crate) fn highlights(text: &str, spans: &shed_project::Spans) -> Vec<Vec<Highlight>> {
@@ -382,5 +511,45 @@ mod tests {
         assert_eq!(a.highlights.len(), 2);
         assert_eq!(read(&dir.path().join("b.bin"), "b.bin".into()).unwrap().kind, FileKind::Binary);
         assert_eq!(read(&dir.path().join("none"), "none".into()).unwrap_err().code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn bytes_in_pieces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Report.PDF");
+        let bytes: Vec<u8> = (0..2500u32).map(|i| (i * 7 % 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.decode(s).unwrap();
+        let mut got = Vec::new();
+        let mut at = 0;
+        loop {
+            let piece = read_bytes(&path, at, 1000).unwrap();
+            assert_eq!((piece.size, piece.offset, piece.media_type.as_str()), (2500.0, at as f64, "application/pdf"));
+            got.extend(b64(&piece.data));
+            at = got.len() as u64;
+            if piece.done {
+                break;
+            }
+        }
+        assert_eq!(got, bytes);
+        // Just what it is; the end, empty; past it, refused.
+        let head = read_bytes(&path, 0, 0).unwrap();
+        assert!(head.data.is_empty() && !head.done && head.modified > 0.0);
+        assert!(read_bytes(&path, 2500, 10).unwrap().done);
+        assert_eq!(read_bytes(&path, 2501, 10).unwrap_err().code, ErrorCode::Invalid);
+        assert_eq!(read_bytes(dir.path(), 0, 10).unwrap_err().code, ErrorCode::Invalid);
+        assert_eq!(read_bytes(&dir.path().join("none"), 0, 10).unwrap_err().code, ErrorCode::NotFound);
+        // An empty file is done at once.
+        std::fs::write(dir.path().join("empty"), b"").unwrap();
+        let empty = read_bytes(&dir.path().join("empty"), 0, 10).unwrap();
+        assert!(empty.done && empty.data.is_empty());
+        assert_eq!(empty.media_type, "application/octet-stream");
+    }
+
+    #[test]
+    fn sizes_for_people() {
+        assert_eq!(bytes_text(512), "512 bytes");
+        assert_eq!(bytes_text(2 * 1024 * 1024 * 1024), "2 GB");
+        assert_eq!(bytes_text(3_328_599_655), "3.1 GB");
     }
 }
