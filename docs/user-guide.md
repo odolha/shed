@@ -345,7 +345,10 @@ To open one:
 folder itself, its first row: click a folder (or press Right and Left) to open
 and close it, a file to open it. **Ctrl+P** (or **Open File**) opens a file by
 typing part of its name: `pv` finds `project_view.rs` (the search popup, in File
-Names; see below). The list leaves out what Git ignores (`.gitignore`) and what
+Names; see below). **Alt+F1** (or the target button at the top of Files, or
+**Show in Files** on a file's tab, right-click) shows the open file in the tree:
+the folders down to it open, and it is selected and scrolled to. The list
+leaves out what Git ignores (`.gitignore`) and what
 you exclude: right-click a file or folder and choose **Exclude from Project**;
 the **⋯** menu brings excluded ones back. Right-click also opens a terminal
 there, shows it in the file manager, or copies its path (**Copy Path**, **Copy
@@ -456,6 +459,7 @@ TOML, Markdown, Python, shell, Go, C and C++, and edits as editors do:
 | Ctrl+/ | Comments the lines out, or back in |
 | Ctrl+F, Ctrl+H | Find, find and replace (Enter next, Shift+Enter back; Alt+C case, Alt+W whole word) |
 | Ctrl+Shift+F, Shift twice | The project's search popup (text, file names, or both; see **Search** above) |
+| Alt+F1 | Shows the open file in the tree (Files), the folders down to it opened |
 | Ctrl+G | Goes to a line (`120`, or `120:8`) |
 | Ctrl+W | Closes the file |
 | Alt+Z | Wraps long lines at the edge, or not (also **Wrap** in the status bar) |
@@ -2173,7 +2177,7 @@ of a pipe: `cd app && npm run dev` restarts, `tail -f log | grep ERROR` restarts
 `focus_right`, `focus_up`, `focus_down`, `new_bench`, `close_bench`, `hide_bench`, `rename_tab`,
 `rename_bench`, `tab_menu`, `setup`, `shed`, `activate_tab_1` … `activate_tab_9`,
 `focus_bench_1` … `focus_bench_9`, `search_everywhere` (a project tab's search
-popup, in Both). Keys are written like `ctrl-shift-t`,
+popup, in Both), `locate_file` (a project tab's open file shown in the tree). Keys are written like `ctrl-shift-t`,
 `alt-left`, `super-space`, `f2`; `"shift shift"` is Shift tapped twice
 (`"shift shift" = "none"` turns it off).
 

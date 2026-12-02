@@ -151,7 +151,7 @@ impl OpenFile {
 }
 
 /// What the left panel shows.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Panel {
     Files,
     Changes,
@@ -172,6 +172,9 @@ pub struct ProjectView {
     rows: Vec<Row>,
     /// Open folders, kept as the tree is rebuilt.
     expanded: HashSet<PathBuf>,
+    /// Revealed before its row was in the tree (another workspace's folders
+    /// load later): scrolled to when it comes.
+    reveal_later: Option<PathBuf>,
     selected: Option<PathBuf>,
     tree_focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -265,6 +268,7 @@ impl ProjectView {
             zoom: 0.0,
             rows: Vec::new(),
             expanded: HashSet::new(),
+            reveal_later: None,
             selected: None,
             tree_focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -600,6 +604,12 @@ impl ProjectView {
             self.add_children(&root, 1, &mut rows);
         }
         self.rows = rows;
+        if let Some(path) = &self.reveal_later
+            && let Some(i) = self.rows.iter().position(|r| &r.path == path)
+        {
+            self.scroll.scroll_to_item(i, ScrollStrategy::Center);
+            self.reveal_later = None;
+        }
     }
 
     fn add_children(&self, dir: &Path, depth: usize, rows: &mut Vec<Row>) {
@@ -669,7 +679,8 @@ impl ProjectView {
         self.conn.send_msg(ClientMsg::AddBookmark { bench: self.bench, bookmark });
     }
 
-    /// Opens the folders down to `path` and selects it in the tree.
+    /// Opens the folders down to `path` and selects it in the tree. (Another
+    /// workspace's folders come later: it is scrolled to once its row is in.)
     fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
         for dir in path.ancestors().skip(1) {
             if !dir.starts_with(&self.root) {
@@ -679,10 +690,25 @@ impl ProjectView {
         }
         self.rebuild();
         self.selected = Some(path.to_path_buf());
-        if let Some(i) = self.selected_index() {
-            self.scroll.scroll_to_item(i, ScrollStrategy::Center);
+        match self.selected_index() {
+            Some(i) => self.scroll.scroll_to_item(i, ScrollStrategy::Center),
+            None => self.reveal_later = Some(path.to_path_buf()),
         }
         cx.notify();
+    }
+
+    /// The file open in front shown in Files (Locate, Alt+F1): the folders
+    /// down to it opened, it selected and scrolled to. Nothing for a file
+    /// outside the project.
+    pub fn locate_active(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.active.and_then(|i| self.open.get(i)).map(|f| f.path.clone()) else { return };
+        if !path.starts_with(&self.root) || path == self.root {
+            self.notice = Some(format!("{} is not in this project's folder", path.display()));
+            cx.notify();
+            return;
+        }
+        self.panel = Panel::Files;
+        self.reveal(&path, cx);
     }
 
     fn click_row(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1178,6 +1204,17 @@ impl ProjectView {
             entries.push(menu::item("Close to the Right", move |this: &mut Self, window, cx| this.close_files(|j| j > i, window, cx)));
         }
         entries.push(menu::item("Close All", move |this: &mut Self, window, cx| this.close_files(|_| true, window, cx)));
+        if self.open[i].path.starts_with(&self.root) && self.open[i].path != self.root {
+            entries.extend([
+                MenuEntry::Separator,
+                menu::item("Show in Files", move |this: &mut Self, _, cx| {
+                    this.active = Some(i);
+                    this.locate_active(cx);
+                })
+                .icon("locate")
+                .tip("Opens the folders down to it in the tree and selects it (Alt+F1)"),
+            ]);
+        }
         if self.open[i].view().is_some() {
             let full = self.open[i].path.display().to_string();
             entries.extend([MenuEntry::Separator, menu::item("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone())))]);
@@ -1333,7 +1370,22 @@ impl ProjectView {
                 }))
             }))
             .when(self.panel == Panel::Files, |d| {
-                d.child(div().flex_1()).child(
+                d.child(div().flex_1())
+                    .child(
+                        div()
+                            .id("files-locate")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .px_2()
+                            .h_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hsla(ui.tab_hover)))
+                            .tooltip(menu::tooltip("Show the open file in the tree (Alt+F1)"))
+                            .on_click(cx.listener(|this, _, _, cx| this.locate_active(cx)))
+                            .child(svg().path(icon("locate")).size(px(13.0)).text_color(hsla(ui.text_dim))),
+                    )
+                    .child(
                     div()
                         .id("files-new")
                         .flex()
@@ -2274,6 +2326,7 @@ impl Render for ProjectView {
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.shift.other()))
             .on_modifiers_changed(cx.listener(Self::on_modifiers))
             .on_action(cx.listener(|this, _: &crate::actions::SearchEverywhere, window, cx| this.open_popup(Some(Scope::Both), window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::LocateFile, _, cx| this.locate_active(cx)))
             .on_mouse_move(cx.listener(Self::on_resize))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
                 this.resizing = None;
@@ -2382,6 +2435,43 @@ mod tests {
         });
     }
 
+    /// Locate (Alt+F1, the Files header's button, Show in Files): the open
+    /// file shown in the tree, the folders down to it opened.
+    #[gpui::test]
+    fn the_open_file_is_located_in_the_tree(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("src/ui/widgets")).unwrap();
+        std::fs::write(root.join("src/ui/widgets/button.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("README.md"), "hi\n").unwrap();
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let project = Project { root: root.clone(), ..Default::default() };
+        let (view, cx) = cx.add_window_view(|_, cx| ProjectView::new(BenchId::new(), TabId::new(), &project, Rgb::hex(0xFF8A57), KeeperConn::detached(), Settings::default(), None, cx));
+        view.update(cx, |v, cx| {
+            let file = root.join("src/ui/widgets/button.rs");
+            v.open_path(file.clone(), None, cx);
+            // Folded back, another panel shown.
+            v.expanded.retain(|d| d == &root);
+            v.rebuild();
+            v.panel = Panel::Changes;
+            v.locate_active(cx);
+            assert_eq!(v.panel, Panel::Files);
+            for d in ["src", "src/ui", "src/ui/widgets"] {
+                assert!(v.expanded.contains(&root.join(d)), "{d} opened");
+            }
+            assert_eq!(v.selected.as_deref(), Some(file.as_path()));
+            assert!(v.rows.iter().any(|r| r.path == file), "its row is in the tree");
+            // From a file tab's menu, for another open file.
+            v.open_path(root.join("README.md"), None, cx);
+            let i = v.open.iter().position(|f| f.path == file).unwrap();
+            let labels: Vec<String> = v.file_menu(i).iter().filter_map(|e| if let MenuEntry::Item { label, .. } = e { Some(label.to_string()) } else { None }).collect();
+            assert!(labels.contains(&"Show in Files".to_string()), "{labels:?}");
+        });
+    }
+
     /// Wrap (and the other toggles that are settings) saved from inside the
     /// view: applying the settings updates every project view, this one too,
     /// so it happens after the view's own update, not inside it (it panicked).
@@ -2433,7 +2523,7 @@ mod tests {
             }
             assert_eq!(names(v), ["a.txt", "b.txt", "c.txt", "d.txt"]);
             let labels = |v: &ProjectView, i| v.file_menu(i).iter().filter_map(|e| if let MenuEntry::Item { label, .. } = e { Some(label.to_string()) } else { None }).collect::<Vec<_>>();
-            assert_eq!(labels(v, 3), ["Close", "Close Others", "Close All", "Copy Path"], "nothing to the right of the last");
+            assert_eq!(labels(v, 3), ["Close", "Close Others", "Close All", "Show in Files", "Copy Path"], "nothing to the right of the last");
             // To the right of b.
             v.close_files(|j| j > 1, window, cx);
             assert_eq!(names(v), ["a.txt", "b.txt"]);
@@ -2442,7 +2532,7 @@ mod tests {
             v.close_files(|j| j != 1, window, cx);
             assert_eq!(names(v), ["b.txt"]);
             assert_eq!(v.active, Some(0));
-            assert_eq!(labels(v, 0), ["Close", "Close All", "Copy Path"], "one file: no others");
+            assert_eq!(labels(v, 0), ["Close", "Close All", "Show in Files", "Copy Path"], "one file: no others");
             v.close_files(|_| true, window, cx);
             assert!(v.open.is_empty() && v.active.is_none());
         });

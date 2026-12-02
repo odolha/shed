@@ -41,6 +41,7 @@ actions!(
         ToggleBookmarks,
         TabMenu,
         SearchEverywhere,
+        LocateFile,
     ]
 );
 
@@ -72,6 +73,8 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("ctrl-shift-f", "search"),
     // A project tab's search popup, in Both (the project view watches for it).
     ("shift shift", "search_everywhere"),
+    // A project tab: the open file shown in Files, the folders down to it opened.
+    ("alt-f1", "locate_file"),
     ("ctrl-shift-t", "new_tab"),
     ("ctrl-shift-w", "close_pane"),
     ("ctrl-tab", "next_tab"),
@@ -130,6 +133,7 @@ pub const MAC_KEYS: &[(&str, &str)] = &[
     ("ctrl-r", "logbook"),
     ("cmd-f", "search"),
     ("shift shift", "search_everywhere"),
+    ("alt-f1", "locate_file"),
     ("cmd-t", "new_tab"),
     ("cmd-w", "close_pane"),
     ("ctrl-tab", "next_tab"),
@@ -192,6 +196,7 @@ pub fn binding(key: &str, action: &str) -> Result<Option<KeyBinding>, String> {
         // nothing between); another key is bound as usual.
         "search_everywhere" if key == "shift shift" => return Ok(None),
         "search_everywhere" => KeyBinding::new(key, SearchEverywhere, Some("Project")),
+        "locate_file" => KeyBinding::new(key, LocateFile, Some("Project")),
         "copy" => KeyBinding::new(key, Copy, t),
         "paste" => KeyBinding::new(key, Paste, t),
         // Any tab: a terminal zooms itself; the bench window zooms the others.
