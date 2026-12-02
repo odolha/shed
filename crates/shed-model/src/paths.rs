@@ -60,6 +60,35 @@ pub fn runtime_dir() -> PathBuf {
     }
 }
 
+/// Where downloads go by default: on Linux the desktop's download folder
+/// (`XDG_DOWNLOAD_DIR` in `user-dirs.dirs`), else `~/Downloads`, else the
+/// home folder.
+pub fn downloads_dir() -> PathBuf {
+    let home = home();
+    if cfg!(target_os = "linux")
+        && let Ok(text) = std::fs::read_to_string(config_home().join("user-dirs.dirs"))
+        && let Some(dir) = user_dir(&text, "XDG_DOWNLOAD_DIR", &home)
+        && dir.is_dir()
+    {
+        return dir;
+    }
+    let dir = home.join("Downloads");
+    if dir.is_dir() { dir } else { home }
+}
+
+/// A folder named in `user-dirs.dirs` (`XDG_DOWNLOAD_DIR="$HOME/Downloads"`).
+fn user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
+    text.lines().find_map(|line| {
+        let value = line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')?.trim().trim_matches('"');
+        let dir = match value.strip_prefix("$HOME") {
+            Some(rest) => home.join(rest.trim_start_matches('/')),
+            None => PathBuf::from(value),
+        };
+        // `$HOME/` alone means no such folder.
+        (dir.is_absolute() && dir != home).then_some(dir)
+    })
+}
+
 /// The keeper's socket.
 pub fn socket_path() -> PathBuf {
     runtime_dir().join("shedd.sock")
@@ -128,5 +157,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
         write_whole(&dir.path().join("fresh.toml"), "x").unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3, "no temporary file left");
+    }
+
+    #[test]
+    fn the_download_folder_from_user_dirs() {
+        let home = Path::new("/home/you");
+        let text = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Telechargements\"\n";
+        assert_eq!(user_dir(text, "XDG_DOWNLOAD_DIR", home), Some(home.join("Telechargements")));
+        assert_eq!(user_dir("XDG_DOWNLOAD_DIR=\"/data/dl\"", "XDG_DOWNLOAD_DIR", home), Some(PathBuf::from("/data/dl")));
+        assert_eq!(user_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", "XDG_DOWNLOAD_DIR", home), None);
+        assert_eq!(user_dir(text, "XDG_MUSIC_DIR", home), None);
     }
 }

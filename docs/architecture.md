@@ -1675,7 +1675,14 @@ the text did not change meanwhile), renames, moves, copies and deletes with
 `remote_delete`), sends files dropped from this machine as `CreateEntry` for
 folders and `UploadFile` (Base64, at most `MAX_UPLOAD`) for files
 (`remote_upload`; links left out), asks `QuickOpen` for the search popup's
-file names (`remote_names`), searches text with the `Search` topic
+file names (`remote_names`), downloads files with `ReadFileBytes`
+(`project_download.rs`: **Download…** asks where with
+`prompt_for_new_path`, starting in the Downloads folder; pieces are asked
+for one after another and written to a hidden `.name.part` beside the
+target, renamed into place at the end and deleted on Cancel, an error or a
+changed file; **Open** downloads to `opened/<workspace>/<hash of the
+path>/<name>` under the runtime folder and opens it with the system's app,
+never kinds that would run, as scripts), searches text with the `Search` topic
 (`remote_search`, into the popup or the results panel), reads a preview's
 file with `ReadFile`, and follows the `Project` topic (`FilesChanged`:
 folders listed again and open files followed as from the disk; `GitChanged`:

@@ -29,6 +29,8 @@ mod remote;
 mod find;
 #[path = "project_files.rs"]
 mod entries;
+#[path = "project_download.rs"]
+mod download;
 use entries::{Clip, DraggedEntry};
 use find::{Popup, ResultsPanel, Scope, ShiftTaps};
 use remote::Remote;
@@ -225,6 +227,16 @@ pub struct ProjectView {
     merge_sides: Option<(PathBuf, Entity<TextView>, Entity<TextView>)>,
     /// Another workspace's project: read through the nexus, not the disk.
     remote: Option<Remote>,
+    /// A file of another workspace being downloaded.
+    download: Option<download::Download>,
+    /// Where the last download went, until dismissed.
+    downloaded: Option<PathBuf>,
+    /// Where another workspace's files are put to be opened (tests: a
+    /// folder of their own).
+    copies: PathBuf,
+    /// Files opened with the system's app (tests: instead of opening them).
+    #[cfg(test)]
+    opened: Vec<PathBuf>,
 }
 
 impl ProjectView {
@@ -287,6 +299,11 @@ impl ProjectView {
             blame_task: None,
             merge_sides: None,
             remote: remote.map(|ws| Remote::new(ws, crate::workspace_api::tab(tab))),
+            download: None,
+            downloaded: None,
+            copies: shed_model::paths::runtime_dir().join("opened"),
+            #[cfg(test)]
+            opened: Vec::new(),
         };
         // The project's folder is the tree's first row, open.
         view.expanded.insert(view.root.clone());
@@ -1397,6 +1414,15 @@ impl ProjectView {
         if !dir {
             let open = path.to_path_buf();
             entries.push(menu::item("Open", move |this: &mut Self, _, cx| this.open_path(open.clone(), None, cx)).icon("file"));
+            let other = path.to_path_buf();
+            entries.push(match self.remote {
+                Some(_) => menu::item("Download…", move |this: &mut Self, _, cx| this.ask_download(other.clone(), cx)).icon("download").tip("Save a copy on this computer"),
+                None => menu::item("Open with Default App", move |this: &mut Self, _, cx| this.open_with_system(&other, cx))
+                    .icon("external")
+                    .tip("With the app your system opens this kind of file with"),
+            });
+        } else if self.remote.is_some() {
+            entries.push(menu::disabled("Download…", "files only").icon("download").tip("Folders do not download: download the files in them"));
         }
         let to_ai = path.to_path_buf();
         let marked = path.to_path_buf();
@@ -2116,7 +2142,9 @@ impl ProjectView {
     }
 
     fn render_content(&self, ui: &UiColors, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let empty = |label: String| {
+        let actions = self.active.and_then(|i| self.open.get(i)).filter(|f| matches!(f.content, Content::Binary | Content::TooLarge(_) | Content::Picture(None, _))).map(|f| f.path.clone());
+        let actions = actions.map(|path| self.cannot_show_actions(&path, ui, cx));
+        let empty = move |label: String| {
             div()
                 .size_full()
                 .flex()
@@ -2128,6 +2156,7 @@ impl ProjectView {
                 .text_color(hsla(ui.text_dim))
                 .child(svg().path(icon("file")).size(px(28.0)).text_color(hsla(ui.divider)))
                 .child(label)
+                .children(actions)
                 .into_any_element()
         };
         let Some(file) = self.active.and_then(|i| self.open.get(i)) else {
@@ -2142,8 +2171,8 @@ impl ProjectView {
             Content::Diff(_) => self.render_diff(self.active.unwrap_or(0), ui, cx),
             Content::Picture(Some(p), zoom) => self.render_picture(self.active.unwrap_or(0), p, *zoom, ui, cx),
             Content::Picture(None, _) => empty(format!("{} could not be read as a picture", file.name())),
-            Content::Binary => empty(format!("{} is not text", file.name())),
-            Content::TooLarge(size) => empty(format!("{} is too large to open here ({} MB)", file.name(), size / (1024 * 1024))),
+            Content::Binary => empty(format!("{} cannot be shown here: it is not text", file.name())),
+            Content::TooLarge(size) => empty(format!("{} is too large to show here ({} MB)", file.name(), size / (1024 * 1024))),
             Content::Loading => empty(format!("Reading {}…", file.name())),
             Content::Unreadable(why) => empty(why.clone()),
         }
@@ -2234,6 +2263,7 @@ impl Render for ProjectView {
             .when(!self.open.is_empty(), |d| d.child(self.render_strip(&ui, cx)))
             .children(self.render_bar(&ui, cx))
             .when_some(notice, |d, n| d.child(div().flex_none().px_3().py_1().text_size(px(12.0 * self.z())).bg(hsla_alpha(ui.danger, 0.15)).text_color(hsla(ui.text)).child(n)))
+            .children(self.render_download(&ui, cx))
             .child(div().flex_1().min_h_0().child(self.render_content(&ui, cx)))
             .children(self.render_status(&ui, cx));
         div()
@@ -3055,6 +3085,153 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert!(v.open.iter().any(|f| f.path == root.join("READ.md")));
             assert!(!v.open.iter().any(|f| f.path == root.join("src/main.rs")), "deleted: closed");
+        });
+    }
+
+    /// Draws the window, so what was drawn can be found and clicked.
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    }
+
+    fn click_on(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} not drawn")).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// A file this machine cannot show here (not text) opens with the
+    /// system's app instead, from where it would have shown and from the
+    /// tree's menu.
+    #[gpui::test]
+    fn a_local_file_that_cannot_be_shown_opens_with_the_default_app(cx: &mut gpui::TestAppContext) {
+        let (_dir, root, view, cx) = files_project(cx);
+        let pdf = root.join("docs/manual.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7\n\0\x01binary").unwrap();
+        view.update(cx, |v, cx| {
+            v.open_path(pdf.clone(), None, cx);
+            assert!(matches!(v.open[v.active.unwrap()].content, Content::Binary));
+            let labels = menu_labels(&v.row_menu(&root.join("a.txt"), false));
+            assert!(labels.iter().any(|l| l == "Open with Default App"), "{labels:?}");
+            assert!(!labels.iter().any(|l| l == "Download…"), "{labels:?}");
+            assert!(!menu_labels(&v.row_menu(&root.join("docs"), true)).iter().any(|l| l == "Open with Default App"), "files only");
+        });
+        click_on(cx, "cannot-show-open");
+        assert_eq!(view.read_with(cx, |v, _| v.opened.clone()), [pdf]);
+        assert!(cx.debug_bounds("cannot-show-reveal").is_some(), "and Show in File Manager");
+        assert!(cx.debug_bounds("cannot-show-download").is_none(), "nothing to download here");
+    }
+
+    /// Another workspace's file downloads piece by piece (`ReadFileBytes`)
+    /// to where the user chose; one that cannot be shown offers Download
+    /// and Open; a file changing midway stops the download, leaving nothing.
+    #[gpui::test]
+    fn a_remote_projects_files_download_in_pieces(cx: &mut gpui::TestAppContext) {
+        use shed_api::calls::{self as api, Call, Reply};
+        use std::sync::Mutex;
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let chunk = api::MAX_FILE_CHUNK as usize;
+        let file: Vec<u8> = (0..2 * chunk + 777).map(|i| (i % 251) as u8).collect();
+        let calls: Arc<Mutex<Vec<Call>>> = Arc::default();
+        let (seen, bytes) = (calls.clone(), file.clone());
+        let entry = |name: &str, dir: bool| api::FolderEntry { name: name.into(), dir, ignored: false };
+        let api = shed_client::nexus_api::NexusApi::fake(Arc::new(move |_, call| {
+            seen.lock().unwrap().push(call.clone());
+            match call {
+                Call::ListFolder(p) if p.path.is_empty() => Ok(Reply::Folder(vec![entry("docs", true), entry("manual.pdf", false), entry("install.sh", false)])),
+                Call::ReadFile(p) => Ok(Reply::File(api::FileContent {
+                    path: p.path.clone(),
+                    kind: api::FileKind::Binary,
+                    text: String::new(),
+                    lang: None,
+                    highlights: Vec::new(),
+                    picture: None,
+                    size: bytes.len() as f64,
+                })),
+                Call::ReadFileBytes(r) => {
+                    let from = r.offset as usize;
+                    let to = (from + (r.len as usize).min(chunk)).min(bytes.len());
+                    // `changing.bin` is another file at every piece.
+                    let modified = if r.path == "changing.bin" { r.offset } else { 1.0 };
+                    Ok(Reply::FileBytes(api::FileBytes {
+                        data: crate::workspace_api::encode(&bytes[from..to]),
+                        offset: r.offset,
+                        size: bytes.len() as f64,
+                        modified,
+                        media_type: "application/pdf".into(),
+                        done: to == bytes.len(),
+                    }))
+                }
+                _ => Ok(Reply::Done),
+            }
+        }));
+        let root = PathBuf::from("/srv/app");
+        let project = Project { root: root.clone(), open: vec![root.join("manual.pdf")], ..Default::default() };
+        let here = tempfile::tempdir().unwrap();
+        let copies = here.path().join("opened");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut v = ProjectView::new(BenchId::new(), TabId::new(), &project, Rgb::hex(0xFF8A57), KeeperConn::detached(), Settings::default(), Some(api.workspace("w1")), cx);
+            v.copies = copies.clone();
+            v
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert!(matches!(v.open[0].content, Content::Binary));
+            // Files download from the tree's menu; folders do not.
+            assert!(menu_labels(&v.row_menu(&root.join("manual.pdf"), false)).iter().any(|l| l == "Download…"));
+            assert!(!menu_labels(&v.row_menu(&root.join("manual.pdf"), false)).iter().any(|l| l == "Open with Default App"));
+            let folder = v.row_menu(&root.join("docs"), true);
+            assert!(folder.iter().any(|e| matches!(e, MenuEntry::Disabled { label, .. } if label.as_ref() == "Download…")));
+        });
+
+        // Download…: asks where (in the downloads folder, by its name), then
+        // fetches the pieces in order into a hidden file put in place at the end.
+        click_on(cx, "cannot-show-download");
+        assert!(cx.did_prompt_for_new_path());
+        let target = here.path().join("saved.pdf");
+        let chosen = target.clone();
+        cx.simulate_new_path_selection(move |_| Some(chosen));
+        cx.run_until_parked();
+        assert!(std::fs::read(&target).unwrap() == file, "the pieces make the file");
+        assert!(!here.path().join(".saved.pdf.part").exists());
+        let offsets: Vec<f64> = calls_seen(&calls).iter().filter_map(|c| if let Call::ReadFileBytes(r) = c { Some(r.offset) } else { None }).collect();
+        assert_eq!(offsets, [0.0, chunk as f64, 2.0 * chunk as f64]);
+        view.read_with(cx, |v, _| {
+            assert!(v.download.is_none() && v.downloaded.as_ref() == Some(&target));
+            assert!(v.opened.is_empty(), "saved, not opened");
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("download-reveal").is_some(), "where it went, shown");
+
+        // Open: a copy in a folder of its own, opened with the system's app.
+        click_on(cx, "cannot-show-open");
+        let opened = view.read_with(cx, |v, _| v.opened.clone());
+        assert_eq!(opened.len(), 1);
+        assert!(opened[0].starts_with(&copies) && opened[0].ends_with("manual.pdf"), "{opened:?}");
+        assert!(std::fs::read(&opened[0]).unwrap() == file);
+
+        // A script is downloaded, never opened from here.
+        view.update(cx, |v, cx| v.open_path(root.join("install.sh"), None, cx));
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("cannot-show-download").is_some());
+        assert!(cx.debug_bounds("cannot-show-open").is_none(), "no Open for what would run");
+
+        // A file that changes on the way: stopped, said why, nothing left.
+        let changing = here.path().join("changing.bin");
+        view.update(cx, |v, cx| v.download_to(root.join("changing.bin"), changing.clone(), false, cx));
+        cx.run_until_parked();
+        assert!(!changing.exists() && !here.path().join(".changing.bin.part").exists());
+        view.read_with(cx, |v, _| {
+            assert!(v.download.is_none());
+            assert!(v.notice.as_deref().is_some_and(|n| n.contains("changed")), "{:?}", v.notice);
         });
     }
 

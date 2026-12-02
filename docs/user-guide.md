@@ -383,6 +383,22 @@ Option held while dropping copies. A project on another workspace does the same
 there (deleted files go to that computer's trash; files dropped in are sent, up
 to 16 MB each).
 
+**Files that cannot be shown here** (a PDF, an archive, a video, anything
+not text, or text too large) open in the editor's place with what can be done
+with them. On this computer: **Open with Default App** (the app your system
+opens that kind of file with) and **Show in File Manager**; the tree's
+right-click menu has **Open with Default App** for every file too. In another
+workspace's project: **Download…** asks where to save it (your Downloads
+folder, by its name, to start with) and brings it over in pieces (files up to
+2 GB), a line above the editor showing how far it got with **Cancel**, then
+where it went with **Open** and **Show in Folder**; **Open** downloads a copy
+to a temporary folder and opens it with your system's app (not for kinds that
+would run as programs, such as scripts: download those and look first). Every
+file of another workspace has **Download…** in the tree's right-click menu;
+folders do not download (download the files in them). A file that changes on
+that workspace while it comes stops the download, and nothing half-written is
+left.
+
 **Search.** A large popup over the tab searches the project as you type: the
 files' **Text**, their **File Names** (fuzzily, as Ctrl+P), or **Both** (a few
 names first, then text). Open it with:
