@@ -784,6 +784,23 @@ change numbered, how far it went and its diff (cut short:
 conversation, so it can say why; it is not saved, so the session's file and
 context stay as they were. Answers are `AiTab.explained` (key, hash, text).
 
+**Ask** (`ai_ask.rs`, beside the review's diff) is a side conversation
+about one file's changes or all of them, asked the same way:
+`shed_ai::aside::ask_about` runs the same read-only, unsaved copy (`--resume
+<session> --fork-session --no-session-persistence`, plan mode, Edit, Write,
+NotebookEdit and Bash disallowed, the tab's model) with `--output-format
+stream-json --include-partial-messages`, its text deltas streaming to the
+window over a channel; the prompt holds the changes' diffs (the Explain
+budget), the thread's earlier questions and answers (a copy keeps nothing,
+so the context goes along each time) and the question. A thread is kept
+under a file key (`Found::file_key`: repository and path, whatever the
+layer) or `shed_review::ALL`; the window sends `AiChange::Asked` once
+answered, and the keeper keeps `AiTab.asked` (about, question, answer;
+the last 200), saved with the bench (`SavedAi.asked`); `AiChange::ForgetAsked`
+clears a thread. Connectors ask with `Call::AiAsk` (the link runs the same
+copy and answers with the whole text) and clear with `AiForgetAsked`; the
+review's threads come as `ReviewChange::thread` and `Review::thread`.
+
 The usage limits come from Claude Code's `rate_limit_event`s; the keeper keeps
 the last ones (`state_dir/ai-limits.json`, with when they were reported), sends
 them to each window as it says hello, and drops a window once it has reset.

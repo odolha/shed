@@ -210,6 +210,15 @@ pub enum Call {
     /// `MAX_DOWNLOAD` bytes and folders are refused. Changes nothing (a
     /// view-only workspace answers too). → `FileBytes`
     ReadFileBytes(ReadFileBytes),
+    /// Asks a question aside about the review's changes: about one change's
+    /// file (`about`, a change's key), or all of them (`None`). A copy of the
+    /// session answers (not saved, read-only), given the changes' diffs and
+    /// the thread's earlier questions; the session itself never sees it.
+    /// The question and answer are kept in the thread (`ReviewChange::thread`,
+    /// `Review::thread`). → `Text` (the answer)
+    AiAsk(AiAsk),
+    /// Clears a thread of questions asked aside (`about` as `AiAsk`'s). → `Done`
+    AiForgetAsked(AiAskAbout),
 }
 
 impl Call {
@@ -863,6 +872,9 @@ pub struct AiPictureName {
 #[serde(rename_all = "camelCase")]
 pub struct Review {
     pub repos: Vec<ReviewRepo>,
+    /// Questions asked aside about all the changes, oldest first.
+    #[serde(default)]
+    pub thread: Vec<AskTurn>,
 }
 
 #[typeshare]
@@ -903,6 +915,18 @@ pub struct ReviewChange {
     #[serde(default)]
     pub explanation: Option<String>,
     pub diff: Diff,
+    /// Questions asked aside about its file (whatever layer), oldest first.
+    #[serde(default)]
+    pub thread: Vec<AskTurn>,
+}
+
+/// A question asked aside about changes, and its answer (Markdown).
+#[typeshare]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskTurn {
+    pub question: String,
+    pub answer: String,
 }
 
 #[typeshare]
@@ -920,6 +944,26 @@ pub struct AiSetViewed {
 pub struct AiExplain {
     pub tab: String,
     pub keys: Vec<String>,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAsk {
+    pub tab: String,
+    /// A change's key: a question about its file; `None`: about all changes.
+    #[serde(default)]
+    pub about: Option<String>,
+    pub question: String,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAskAbout {
+    pub tab: String,
+    #[serde(default)]
+    pub about: Option<String>,
 }
 
 #[typeshare]

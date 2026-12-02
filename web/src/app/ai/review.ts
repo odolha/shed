@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal } from '@angular/core';
-import type { Review, ReviewChange } from '../../api/gen/api';
+import type { AskTurn, Review, ReviewChange, ReviewRepo } from '../../api/gen/api';
 import { errorText, isFailure } from '../../api/errors';
 import { WorkspacesStore } from '../../api/workspaces.store';
 import { TPipe } from '../../i18n/i18n';
@@ -7,12 +7,16 @@ import { Icon } from '../../ui/icon';
 import { Notices } from '../../ui/notices';
 import { DiffView } from '../shared/diff-view';
 import { tildify } from '../shared/tabs';
+import { AskThread } from './ask-thread';
 
-/** What Claude changed, for review: each change with Viewed, Why and its diff. */
+/**
+ * What Claude changed, for review: each change with Viewed, Why and its
+ * diff; Ask opens a side conversation about a change's file, or about all.
+ */
 @Component({
   selector: 'shed-ai-review',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TPipe, Icon, DiffView],
+  imports: [TPipe, Icon, DiffView, AskThread],
   template: `
     <header class="head">
       <h2 class="grow">{{ 'ai.review.title' | t }}</h2>
@@ -21,6 +25,14 @@ import { tildify } from '../shared/tabs';
         @if (canChange()) {
           <button class="btn small" [disabled]="explaining()" (click)="explain(keys())">
             <shed-icon name="ai" />{{ 'ai.review.explainAll' | t }}
+          </button>
+        }
+        @if (canChange() || review()?.thread?.length) {
+          <button class="btn small" [class.on]="asking() === ALL" (click)="toggleAsk(ALL)">
+            <shed-icon name="question" />{{ 'ai.ask.all' | t }}
+            @if (review()?.thread?.length; as n) {
+              <span class="chip accent">{{ n }}</span>
+            }
           </button>
         }
       }
@@ -34,6 +46,19 @@ import { tildify } from '../shared/tabs';
       } @else if (error(); as e) {
         <div class="error-box">{{ e }}</div>
       } @else {
+        @if (asking() === ALL) {
+          <shed-ask-thread
+            [workspace]="workspace()"
+            [tab]="tab()"
+            [about]="null"
+            [label]="'ai.ask.allChanges' | t"
+            [turns]="review()?.thread ?? []"
+            [canChange]="canChange()"
+            (asked)="addTurn(null, $event)"
+            (cleared)="clearThread(null)"
+            (closed)="asking.set(null)"
+          />
+        }
         @for (repo of review()?.repos ?? []; track repo.root) {
           <section>
             <h3 class="repo">
@@ -59,6 +84,14 @@ import { tildify } from '../shared/tabs';
                       {{ 'ai.review.explain' | t }}
                     </button>
                   }
+                  @if (canChange() || c.thread?.length) {
+                    <button class="btn ghost small" [class.on]="asking() === c.key" (click)="toggleAsk(c.key)">
+                      {{ 'ai.ask.ask' | t }}
+                      @if (c.thread?.length; as n) {
+                        <span class="chip accent">{{ n }}</span>
+                      }
+                    </button>
+                  }
                   <label class="check small">
                     <input type="checkbox" [checked]="c.viewed" [disabled]="!canChange()" (change)="setViewed(c, !c.viewed)" />
                     {{ 'ai.review.viewedBox' | t }}
@@ -66,6 +99,19 @@ import { tildify } from '../shared/tabs';
                 </header>
                 @if (c.explanation) {
                   <div class="why"><strong>{{ 'ai.review.why' | t }}</strong> {{ c.explanation }}</div>
+                }
+                @if (asking() === c.key) {
+                  <shed-ask-thread
+                    [workspace]="workspace()"
+                    [tab]="tab()"
+                    [about]="c.key"
+                    [label]="c.path"
+                    [turns]="c.thread ?? []"
+                    [canChange]="canChange()"
+                    (asked)="addTurn(c, $event)"
+                    (cleared)="clearThread(c)"
+                    (closed)="asking.set(null)"
+                  />
                 }
                 @if (isOpen(c)) {
                   <shed-diff [diff]="c.diff" />
@@ -166,6 +212,9 @@ export class AiReviewView {
   protected readonly error = signal<string | null>(null);
   protected readonly unsupported = signal(false);
   protected readonly explaining = signal(false);
+  protected readonly ALL = '';
+  /** The side conversation open: a change's key, `ALL`, or none. */
+  protected readonly asking = signal<string | null>(null);
   private readonly opened = signal<Map<string, boolean>>(new Map());
 
   protected readonly all = computed<ReviewChange[]>(() => (this.review()?.repos ?? []).flatMap((r) => r.changes));
@@ -196,6 +245,34 @@ export class AiReviewView {
       default:
         return layer.slice(0, 8);
     }
+  }
+
+  protected toggleAsk(about: string): void {
+    this.asking.set(this.asking() === about ? null : about);
+  }
+
+  /** A question answered: into the thread of the change's file (each of its layers), or all. */
+  protected addTurn(c: ReviewChange | null, turn: AskTurn): void {
+    this.editThreads(c, (thread) => [...thread, turn]);
+  }
+
+  protected clearThread(c: ReviewChange | null): void {
+    this.editThreads(c, () => []);
+  }
+
+  private editThreads(c: ReviewChange | null, edit: (thread: AskTurn[]) => AskTurn[]): void {
+    const r = this.review();
+    if (!r) return;
+    if (!c) {
+      this.review.set({ ...r, thread: edit(r.thread ?? []) });
+      return;
+    }
+    const root = r.repos.find((repo) => repo.changes.some((x) => x.key === c.key))?.root;
+    const same = (repo: ReviewRepo, x: ReviewChange) => repo.root === root && x.path === c.path;
+    this.review.set({
+      ...r,
+      repos: r.repos.map((repo) => ({ ...repo, changes: repo.changes.map((x) => (same(repo, x) ? { ...x, thread: edit(x.thread ?? []) } : x)) })),
+    });
   }
 
   protected isOpen(c: ReviewChange): boolean {
@@ -251,6 +328,7 @@ export class AiReviewView {
     const r = this.review();
     if (!r) return;
     this.review.set({
+      ...r,
       repos: r.repos.map((repo) => ({
         ...repo,
         changes: repo.changes.map((c) => (c.key === key ? { ...c, ...change } : c)),

@@ -63,6 +63,20 @@ data class AiAnswerQuestions (
 )
 
 @Serializable
+data class AiAsk (
+	val tab: String,
+	/// A change's key: a question about its file; `None`: about all changes.
+	val about: String? = null,
+	val question: String
+)
+
+@Serializable
+data class AiAskAbout (
+	val tab: String,
+	val about: String? = null
+)
+
+@Serializable
 data class AiAssistant (
 	val text: String,
 	val at: UInt? = null
@@ -582,6 +596,13 @@ data class ApiError (
 	/// For people, in English; the apps show their own text for the code and
 	/// this as detail.
 	val message: String? = null
+)
+
+/// A question asked aside about changes, and its answer (Markdown).
+@Serializable
+data class AskTurn (
+	val question: String,
+	val answer: String
 )
 
 @Serializable
@@ -2086,6 +2107,19 @@ sealed class Call {
 	@Serializable
 	@SerialName("ReadFileBytes")
 	data class ReadFileBytes(val content: dev.shed.api.ReadFileBytes): Call()
+	/// Asks a question aside about the review's changes: about one change's
+	/// file (`about`, a change's key), or all of them (`None`). A copy of the
+	/// session answers (not saved, read-only), given the changes' diffs and
+	/// the thread's earlier questions; the session itself never sees it.
+	/// The question and answer are kept in the thread (`ReviewChange::thread`,
+	/// `Review::thread`). → `Text` (the answer)
+	@Serializable
+	@SerialName("AiAsk")
+	data class AiAsk(val content: dev.shed.api.AiAsk): Call()
+	/// Clears a thread of questions asked aside (`about` as `AiAsk`'s). → `Done`
+	@Serializable
+	@SerialName("AiForgetAsked")
+	data class AiForgetAsked(val content: AiAskAbout): Call()
 }
 
 /// A call on a workspace. Answered by one `Response` with the same id.
@@ -2206,7 +2240,9 @@ data class ReviewChange (
 	val status: String,
 	val viewed: Boolean,
 	val explanation: String? = null,
-	val diff: Diff
+	val diff: Diff,
+	/// Questions asked aside about its file (whatever layer), oldest first.
+	val thread: List<AskTurn>? = null
 )
 
 @Serializable
@@ -2227,7 +2263,9 @@ data class ReviewRepo (
 /// What Claude changed, by repository.
 @Serializable
 data class Review (
-	val repos: List<ReviewRepo>
+	val repos: List<ReviewRepo>,
+	/// Questions asked aside about all the changes, oldest first.
+	val thread: List<AskTurn>? = null
 )
 
 @Serializable

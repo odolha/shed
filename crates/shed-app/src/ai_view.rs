@@ -144,6 +144,8 @@ struct ToDelete {
 
 #[path = "ai_review.rs"]
 mod review;
+#[path = "ai_ask.rs"]
+mod ask;
 #[path = "ai_remote.rs"]
 mod remote;
 

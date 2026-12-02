@@ -175,6 +175,14 @@ printf '# Introduction\n\nWhat the board is, and who it is for.\n' > "$docs/guid
   printf '# Introduction\n\nWhat the board is, who it is for, and where to start.\n' > guides/intro.md && git add guides/intro.md &&
   printf '\n## 4. Make a first change\n\nA small one, with the tests run before pushing.\n' >> guides/setup.md )
 
+# The website's changelog, which the session also changed (outside the AI
+# tab's folder: its review shows it as such).
+site=$home/projects/site
+mkdir -p "$site" && printf '# Changelog\n\n- Faster startup.\n' > "$site/CHANGELOG.md"
+( cd "$site" && git init -q -b main && git config user.email you@shed && git config user.name you && git add -A && git commit -qm "Changelog" &&
+  old=$(( $(date +%s) - 7200 )) && sed -i -E "s/> [0-9]+ ([+-][0-9]{4})/> $old \1/" .git/logs/HEAD .git/logs/refs/heads/main &&
+  printf '# Changelog\n\n- A setup guide for new contributors, with troubleshooting.\n- Faster startup.\n' > CHANGELOG.md )
+
 # A Claude Code session for the docs bench's AI tab, as Claude Code keeps them
 # (in this demo home, so no real session is touched).
 session=$(uuid)
@@ -242,6 +250,8 @@ with open(os.path.join(os.path.dirname(out), sid, "subagents", f"agent-{aid}.met
 tool("Edit", {"file_path": folder + "/guides/setup.md", "old_string": "Install the tools, then run `./dev.sh`.", "new_string": "## 1. Get the code\n\n```sh\ngit clone git@example.com:you/board.git\n```\n\n## 2. Install the tools\n\n## 3. Run it"}, "The file guides/setup.md has been updated successfully.")
 add("assistant", [{"type": "text", "text": "The guide now walks through the whole path in four steps:\n\n1. **Get the code**: clone, and the branches that matter.\n2. **Install the tools**: Node 22 and Rust, with the versions pinned in `rust-toolchain.toml`.\n3. **Run it**: `./dev.sh` starts the API and the web app; the board opens at `localhost:5173`.\n4. **Make a first change**: a small, safe one, with how to run the tests before pushing.\n\n| Step | Takes |\n| --- | --- |\n| Clone and install | about 10 minutes |\n| First run | under a minute |\n\nWant me to add a troubleshooting section for the usual first-run problems?"}])
 add("user", "Yes, and keep it short.")
+# (Relative, so the screenshot shows no demo path.)
+tool("Edit", {"file_path": "../site/CHANGELOG.md", "old_string": "- Faster startup.", "new_string": "- A setup guide for new contributors, with troubleshooting.\n- Faster startup."}, "The file CHANGELOG.md has been updated successfully.")
 add("assistant", [{"type": "text", "text": "Added **Troubleshooting** at the end of `guides/setup.md`, with the three things that go wrong most: a port already in use, an old Node, and a missing database. Each says how to tell, and the one command that fixes it."}])
 with open(out, "w") as f:
     for r in recs:

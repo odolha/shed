@@ -72,7 +72,7 @@ def button(b, down):
 
 
 CHARS = {" ": "space", "-": "minus", ".": "period", "/": "slash", "|": "Shift_L+backslash", ";": "semicolon",
-         "'": "apostrophe", "$": "Shift_L+4", "=": "equal", ",": "comma", "_": "Shift_L+minus", ":": "Shift_L+semicolon"}
+         "'": "apostrophe", "$": "Shift_L+4", "=": "equal", ",": "comma", "_": "Shift_L+minus", ":": "Shift_L+semicolon", "?": "Shift_L+slash"}
 for tok in sys.argv[2:]:
     if tok.startswith("~"):
         guard()

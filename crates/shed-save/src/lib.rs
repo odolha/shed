@@ -225,6 +225,9 @@ pub struct SavedAi {
     /// Explanations of changes: key, hash and text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub explained: Vec<(String, String, String)>,
+    /// Questions asked aside about the changes: what about, question, answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<(String, String, String)>,
     /// Read from files of earlier versions, never written: a connection to
     /// the browser (Claude in Chrome) does not outlive the keeper.
     #[serde(default, skip_serializing)]
@@ -251,6 +254,7 @@ impl SavedAi {
             unsent: a.unsent.clone(),
             viewed: a.viewed.clone(),
             explained: a.explained.clone(),
+            asked: a.asked.clone(),
             browser: false,
             fork_of: a.fork_of.clone(),
         }
@@ -284,6 +288,7 @@ impl SavedAi {
             unsent: self.unsent.clone(),
             viewed: self.viewed.clone(),
             explained: self.explained.clone(),
+            asked: self.asked.clone(),
             // Never back on by itself: connecting to the browser is by hand.
             browser: false,
             fork_of: self.fork_of.clone().filter(|_| self.session.is_none()),
@@ -649,7 +654,7 @@ impl SavedBench {
         let id = self.add_project_tab(folder);
         let tab = self.tab_mut(id).unwrap();
         tab.project = None;
-        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), browser: false });
+        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false });
         id
     }
 

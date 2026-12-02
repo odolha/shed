@@ -32,6 +32,18 @@ export interface AiAnswerQuestions {
 	answers: string[];
 }
 
+export interface AiAsk {
+	tab: string;
+	/** A change's key: a question about its file; `None`: about all changes. */
+	about?: string | null;
+	question: string;
+}
+
+export interface AiAskAbout {
+	tab: string;
+	about?: string | null;
+}
+
 export interface AiAssistant {
 	text: string;
 	at?: number;
@@ -480,6 +492,12 @@ export interface ApiError {
 	 * this as detail.
 	 */
 	message?: string;
+}
+
+/** A question asked aside about changes, and its answer (Markdown). */
+export interface AskTurn {
+	question: string;
+	answer: string;
 }
 
 export interface AuditEntry {
@@ -1690,7 +1708,18 @@ export type Call =
 	 * `MAX_DOWNLOAD` bytes and folders are refused. Changes nothing (a
 	 * view-only workspace answers too). → `FileBytes`
 	 */
-	| { type: "ReadFileBytes", content: ReadFileBytes };
+	| { type: "ReadFileBytes", content: ReadFileBytes }
+	/**
+	 * Asks a question aside about the review's changes: about one change's
+	 * file (`about`, a change's key), or all of them (`None`). A copy of the
+	 * session answers (not saved, read-only), given the changes' diffs and
+	 * the thread's earlier questions; the session itself never sees it.
+	 * The question and answer are kept in the thread (`ReviewChange::thread`,
+	 * `Review::thread`). → `Text` (the answer)
+	 */
+	| { type: "AiAsk", content: AiAsk }
+	/** Clears a thread of questions asked aside (`about` as `AiAsk`'s). → `Done` */
+	| { type: "AiForgetAsked", content: AiAskAbout };
 
 /** A call on a workspace. Answered by one `Response` with the same id. */
 export interface Request {
@@ -1762,6 +1791,8 @@ export interface ReviewChange {
 	viewed: boolean;
 	explanation?: string | null;
 	diff: Diff;
+	/** Questions asked aside about its file (whatever layer), oldest first. */
+	thread?: AskTurn[];
 }
 
 export interface ReviewRepo {
@@ -1785,6 +1816,8 @@ export interface ReviewRepo {
 /** What Claude changed, by repository. */
 export interface Review {
 	repos: ReviewRepo[];
+	/** Questions asked aside about all the changes, oldest first. */
+	thread?: AskTurn[];
 }
 
 export interface Revoke {

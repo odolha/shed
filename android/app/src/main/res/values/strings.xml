@@ -379,6 +379,19 @@
     <string name="review_as_it_is">Not in Git: as it is now</string>
     <string name="review_outside">outside this tab\'s folders</string>
     <string name="review_not_git">not in a Git repository</string>
+    <string name="ask">Ask</string>
+    <string name="ask_n">Ask (%1$d)</string>
+    <string name="ask_all">Ask About All</string>
+    <string name="ask_all_changes">all the changes</string>
+    <string name="ask_about">Ask about %1$s</string>
+    <string name="ask_intro">Ask Claude about these changes: a copy of this session answers, given their diffs; it can read files but changes nothing, and the session itself never sees it. The conversation is kept with the tab.</string>
+    <string name="ask_placeholder">A question about these changes</string>
+    <string name="ask_thinking">Thinking…</string>
+    <string name="ask_clear">Clear…</string>
+    <string name="ask_clear_ok">Clear</string>
+    <string name="ask_clear_title">Clear this conversation?</string>
+    <string name="ask_clear_text">Its questions and answers are gone; the session itself is not touched.</string>
+    <string name="ask_unsupported">This workspace cannot answer questions about changes yet.</string>
 
     <!-- Devices -->
     <string name="devices_title">Devices</string>

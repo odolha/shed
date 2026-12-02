@@ -179,6 +179,8 @@ class AiScreenshots {
                 ),
                 actions,
                 { nowSeconds() },
+                // Conversation | Review above the conversation (the review itself is ReviewScreens').
+                review = { _, _ -> },
             )
         }
     }

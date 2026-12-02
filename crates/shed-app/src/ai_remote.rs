@@ -24,6 +24,10 @@ pub struct Marks {
     pub keys: Vec<String>,
     pub viewed: Vec<bool>,
     pub explanations: Vec<Option<String>>,
+    /// Questions asked aside about each change's file, and their answers.
+    pub threads: Vec<Vec<(String, String)>>,
+    /// Those about all the changes.
+    pub all_thread: Vec<(String, String)>,
 }
 
 /// A session of another workspace, as the sessions list takes it (the
@@ -57,7 +61,7 @@ fn picture_of(path: &Path, p: &api::Picture) -> Option<shed_project::picture::Pi
 /// Another workspace's review as the review view draws it, and its marks.
 pub fn found_of(review: api::Review) -> (Found, Marks) {
     let mut found = Found::default();
-    let mut marks = Marks::default();
+    let mut marks = Marks { all_thread: review.thread.into_iter().map(|t| (t.question, t.answer)).collect(), ..Default::default() };
     for (ri, repo) in review.repos.into_iter().enumerate() {
         let root = PathBuf::from(&repo.root);
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| repo.root.clone());
@@ -92,6 +96,7 @@ pub fn found_of(review: api::Review) -> (Found, Marks) {
             marks.keys.push(c.key);
             marks.viewed.push(c.viewed);
             marks.explanations.push(c.explanation);
+            marks.threads.push(c.thread.into_iter().map(|t| (t.question, t.answer)).collect());
         }
     }
     (found, marks)
@@ -331,8 +336,10 @@ mod tests {
                             viewed: false,
                             explanation: None,
                             diff: Default::default(),
+                            thread: Vec::new(),
                         }],
                     }],
+                    thread: Vec::new(),
                 })),
                 Call::AiSetViewed(_) | Call::AiRenameSession(_) => Ok(Reply::Done),
                 _ => Err(ApiError::new(ErrorCode::Unsupported, "no")),
@@ -427,10 +434,12 @@ mod tests {
                         viewed: true,
                         explanation: Some("Adds b.".into()),
                         diff: api::Diff { hunks: vec![hunk], ..Default::default() },
+                        thread: vec![api::AskTurn { question: "Why b?".into(), answer: "For c.".into() }],
                     },
-                    api::ReviewChange { key: "/srv/app|commit abc123|b.rs".into(), path: "b.rs".into(), layer: "abc123".into(), status: "M".into(), viewed: false, explanation: None, diff: Default::default() },
+                    api::ReviewChange { key: "/srv/app|commit abc123|b.rs".into(), path: "b.rs".into(), layer: "abc123".into(), status: "M".into(), viewed: false, explanation: None, diff: Default::default(), thread: Vec::new() },
                 ],
             }],
+            thread: vec![api::AskTurn { question: "All fine?".into(), answer: "Yes.".into() }],
         };
         let (found, marks) = found_of(review);
         assert_eq!(found.repos[0].name, "app");
@@ -439,6 +448,10 @@ mod tests {
         // The keys this side makes are the workspace's.
         assert_eq!(found.key(&found.changes[0]), marks.keys[0]);
         assert_eq!(found.key(&found.changes[1]), marks.keys[1]);
+        // The threads asked there come along, by change and for all.
+        assert_eq!(marks.threads[0], [("Why b?".to_string(), "For c.".to_string())]);
+        assert!(marks.threads[1].is_empty());
+        assert_eq!(marks.all_thread, [("All fine?".to_string(), "Yes.".to_string())]);
         let h = &found.changes[0].hunks[0];
         assert_eq!((h.old_start, h.old_len, h.new_start, h.new_len, h.lines.len()), (3, 2, 3, 3, 2));
         assert_eq!(h.header(), "@@ -3,2 +3,3 @@");

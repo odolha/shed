@@ -1,7 +1,9 @@
 //! Questions asked aside: a copy of a session (Claude Code forks it), not
 //! saved, that cannot change anything, asked one thing and gone. The session
 //! itself never sees the question or the answer, so its context does not
-//! grow. Used to explain the changes a conversation made.
+//! grow. Used to explain the changes a conversation made, and to answer
+//! questions about them (a thread of its own, its earlier questions and
+//! answers given along each time).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -82,6 +84,148 @@ pub fn explain_changes(program: &Path, folder: &Path, session: &str, model: Opti
     }
 }
 
+/// Asks a copy of `session` (in `folder`, with `model` when set) a question
+/// about the changes in `files`, `thread` being the questions and answers
+/// asked before about them (its context: a copy keeps nothing). The answer
+/// streams to `on_text` as it comes, piece by piece; the whole answer is
+/// returned at the end.
+#[allow(clippy::too_many_arguments)]
+pub fn ask_about(
+    program: &Path,
+    folder: &Path,
+    session: &str,
+    model: Option<&str>,
+    files: &[ToExplain],
+    thread: &[(String, String)],
+    question: &str,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(folder)
+        // As for explaining: a copy, not saved, that cannot change anything.
+        .args(["-p", "--resume", session, "--fork-session", "--no-session-persistence"])
+        .args(["--permission-mode", "plan", "--disallowed-tools", "Edit", "Write", "NotebookEdit", "Bash"])
+        .args(["--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(m) = model {
+        cmd.args(["--model", m]);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("cannot start Claude Code: {e}"))?;
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        stdin.write_all(ask_prompt(files, thread, question).as_bytes()).map_err(|e| e.to_string())?;
+    }
+    // What it says on stderr, read aside so it cannot fill up and stall it.
+    let stderr = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut err, &mut text).ok();
+            text
+        })
+    });
+    let mut answer = Answer::default();
+    if let Some(out) = child.stdout.take() {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            answer.read(&line, on_text);
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+    match answer.end() {
+        Ok(text) if !text.trim().is_empty() => Ok(text.trim().to_string()),
+        Err(e) => Err(e),
+        _ if !status.success() => Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Claude Code could not answer").to_string()),
+        _ => Err("Claude Code gave no answer".into()),
+    }
+}
+
+/// What goes to the copy: what it is (a question on the side: change
+/// nothing), the changes asked about with their diffs, the thread so far,
+/// and the question.
+pub fn ask_prompt(files: &[ToExplain], thread: &[(String, String)], question: &str) -> String {
+    let mut prompt = String::from(
+        "This is a question on the side about the changes made in this conversation, asked while reviewing them: \
+         do not change anything. Answer it directly and briefly, in Markdown; read files if you need to.\n\n",
+    );
+    if files.len() == 1 {
+        prompt.push_str("The change asked about:\n\n");
+    } else {
+        prompt.push_str(&format!("The changes asked about ({}):\n\n", files.len()));
+    }
+    for f in files {
+        prompt.push_str(&format!("## {} ({})\n```diff\n{}\n```\n\n", f.path, f.state, f.diff));
+    }
+    if !thread.is_empty() {
+        prompt.push_str("Asked about them on the side before:\n\n");
+        for (q, a) in thread {
+            prompt.push_str(&format!("**Question:** {q}\n\n**Answer:** {a}\n\n"));
+        }
+    }
+    prompt.push_str(&format!("**Question:** {question}\n"));
+    prompt
+}
+
+/// An answer as Claude Code's stream-json tells it: text as it streams
+/// (`stream_event` deltas; whole `assistant` messages when it does not
+/// stream), then the result.
+#[derive(Default)]
+struct Answer {
+    streamed: String,
+    deltas: bool,
+    result: Option<Result<String, String>>,
+}
+
+impl Answer {
+    fn read(&mut self, line: &str, on_text: &mut dyn FnMut(&str)) {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return };
+        match v.get("type").and_then(Value::as_str) {
+            Some("stream_event") => {
+                let event = &v["event"];
+                if event["type"] == "content_block_delta" && event["delta"]["type"] == "text_delta"
+                    && let Some(text) = event["delta"]["text"].as_str()
+                {
+                    self.deltas = true;
+                    self.streamed.push_str(text);
+                    on_text(text);
+                }
+            }
+            Some("assistant") if !self.deltas => {
+                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "text"
+                        && let Some(text) = block["text"].as_str()
+                    {
+                        if !self.streamed.is_empty() {
+                            self.streamed.push_str("\n\n");
+                            on_text("\n\n");
+                        }
+                        self.streamed.push_str(text);
+                        on_text(text);
+                    }
+                }
+            }
+            Some("result") => {
+                let text = v["result"].as_str().unwrap_or_default().to_string();
+                self.result = Some(if v["is_error"].as_bool() == Some(true) { Err(text) } else { Ok(text) });
+            }
+            _ => {}
+        }
+    }
+
+    /// The answer: the result's text, else what streamed.
+    fn end(self) -> Result<String, String> {
+        match self.result {
+            Some(Ok(text)) if !text.trim().is_empty() => Ok(text),
+            Some(Err(e)) if !e.trim().is_empty() => Err(e),
+            _ => Ok(self.streamed),
+        }
+    }
+}
+
 /// The explanations in Claude Code's JSON result: its structured output, or
 /// the JSON in its text.
 pub fn parse_explanations(stdout: &str) -> Option<Vec<(usize, String)>> {
@@ -114,6 +258,40 @@ mod tests {
         let in_text = r#"{"type":"result","result":"Here:\n{\"files\":[{\"number\":2,\"explanation\":\"Why.\"}]}"}"#;
         assert_eq!(parse_explanations(in_text), Some(vec![(1, "Why.".into())]));
         assert_eq!(parse_explanations("not json"), None);
+    }
+
+    #[test]
+    fn answers_stream_and_end_with_the_result() {
+        let lines = [
+            r#"{"type":"system","subtype":"init"}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"It checks "}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"the length."}}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"It checks the length."}]}}"#,
+            r#"{"type":"result","is_error":false,"result":"It checks the length."}"#,
+        ];
+        let (mut answer, mut seen) = (Answer::default(), String::new());
+        for l in lines {
+            answer.read(l, &mut |t| seen.push_str(t));
+        }
+        assert_eq!(seen, "It checks the length.", "streamed once, not again from the whole message");
+        assert_eq!(answer.end(), Ok("It checks the length.".to_string()));
+        // Not streaming: whole messages; an error says why.
+        let mut answer = Answer::default();
+        answer.read(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Short."}]}}"#, &mut |_| {});
+        assert_eq!(answer.end(), Ok("Short.".to_string()));
+        let mut answer = Answer::default();
+        answer.read(r#"{"type":"result","is_error":true,"result":"Not logged in"}"#, &mut |_| {});
+        assert_eq!(answer.end(), Err("Not logged in".to_string()));
+    }
+
+    #[test]
+    fn a_question_carries_the_changes_and_the_thread() {
+        let files = [ToExplain { path: "src/a.rs".into(), state: "not staged".into(), diff: "+fn a() {}".into() }];
+        let prompt = ask_prompt(&files, &[("Why a?".into(), "For b.".into())], "And c?");
+        assert!(prompt.contains("do not change anything"), "{prompt}");
+        assert!(prompt.contains("## src/a.rs (not staged)\n```diff\n+fn a() {}"), "{prompt}");
+        let (earlier, now) = (prompt.find("**Question:** Why a?").unwrap(), prompt.find("**Question:** And c?").unwrap());
+        assert!(earlier < prompt.find("**Answer:** For b.").unwrap() && prompt.find("**Answer:** For b.").unwrap() < now);
     }
 
     #[test]

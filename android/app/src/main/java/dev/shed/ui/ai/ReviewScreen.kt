@@ -1,6 +1,18 @@
 package dev.shed.ui.ai
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.ImeAction
+import dev.shed.api.AiAsk
+import dev.shed.api.AiAskAbout
+import dev.shed.api.AskTurn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -74,7 +86,8 @@ fun ReviewScreen(nav: NavController, ws: String, tab: String) {
 
 /**
  * What Claude changed in the tab's repositories (and elsewhere): diffs,
- * Viewed marks, explanations. [onCount] hears how many changes there are
+ * Viewed marks, explanations, and Ask: a side conversation about a
+ * change's file or all of them. [onCount] hears how many changes there are
  * each time it is read.
  */
 @Composable
@@ -92,6 +105,8 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
     val open = remember { mutableStateMapOf<String, Boolean>() }
     val explained = remember { mutableStateMapOf<String, String>() }
     val explaining = remember { mutableStateMapOf<String, Boolean>() }
+    // The side conversation open: a change's key, ALL, or none.
+    var asking by remember { mutableStateOf<String?>(null) }
     val unsupported = stringResource(R.string.review_explain_unsupported)
 
     LaunchedEffect(refresh) {
@@ -149,6 +164,13 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
                     Text(stringResource(R.string.review_explain_all))
                 }
             }
+            if (all.isNotEmpty() && (canChange || review?.thread.orEmpty().isNotEmpty())) {
+                TextButton(onClick = { asking = if (asking == ALL) null else ALL }) {
+                    Icon(Icons.AutoMirrored.Filled.HelpOutline, null)
+                    HSpace(4)
+                    Text(stringResource(R.string.ask_all))
+                }
+            }
             IconButton(onClick = { refresh++ }) { Icon(Icons.Default.Refresh, stringResource(R.string.refresh)) }
         }
         val r = review
@@ -157,6 +179,11 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
             r == null -> Loading()
             all.isEmpty() -> EmptyNote(stringResource(R.string.review_none))
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+                if (asking == ALL) {
+                    item(key = "ask-all") {
+                        AskThread(ws, tab, null, stringResource(R.string.ask_all_changes), r.thread.orEmpty(), canChange, onChanged = { refresh++ }) { asking = null }
+                    }
+                }
                 for (repo in r.repos) {
                     if (repo.changes.isEmpty()) continue
                     item(key = "repo-" + repo.root) { SectionTitle(repoTitle(repo, home)) }
@@ -177,6 +204,15 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
                                         Text(stringResource(if (explaining[change.key] == true) R.string.review_explaining else R.string.review_explain))
                                     }
                                 }
+                                val asked = change.thread.orEmpty().size
+                                if (canChange || asked > 0) {
+                                    TextButton(onClick = { asking = if (asking == change.key) null else change.key }) {
+                                        Text(if (asked > 0) stringResource(R.string.ask_n, asked) else stringResource(R.string.ask))
+                                    }
+                                }
+                            }
+                            if (asking == change.key) {
+                                AskThread(ws, tab, change.key, change.path, change.thread.orEmpty(), canChange, onChanged = { refresh++ }) { asking = null }
                             }
                             (explained[change.key] ?: change.explanation)?.let {
                                 Column(
@@ -193,6 +229,119 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
                 }
             }
         }
+    }
+}
+
+/** What the thread about all the changes is open as. */
+private const val ALL = ""
+
+/**
+ * A side conversation about a change's file ([about], its key) or all the
+ * changes (`null`): its questions and answers, and a field to ask more. A
+ * copy of the session on the workspace answers; [onChanged] reads the
+ * review again (the thread comes with it).
+ */
+@Composable
+private fun AskThread(ws: String, tab: String, about: String?, label: String, turns: List<AskTurn>, canChange: Boolean, onChanged: () -> Unit, onClose: () -> Unit) {
+    val session = LocalSession.current
+    val context = LocalContext.current
+    val shed = LocalShed.current
+    val scope = rememberCoroutineScope()
+    var text by remember(about) { mutableStateOf("") }
+    var pending by remember(about) { mutableStateOf<String?>(null) }
+    var answered by remember(about) { mutableStateOf<List<AskTurn>>(emptyList()) }
+    var error by remember(about) { mutableStateOf<String?>(null) }
+    var clearing by remember { mutableStateOf(false) }
+    val unsupported = stringResource(R.string.ask_unsupported)
+    // Answers here at once, until the review read again has them.
+    val shown = turns + answered.filter { it !in turns }
+
+    fun ask() {
+        val question = text.trim()
+        if (question.isEmpty() || pending != null) return
+        pending = question
+        error = null
+        text = ""
+        scope.launch {
+            try {
+                val reply = session.socket.call(ws, Call.AiAsk(AiAsk(tab, about, question)), 300_000)
+                (reply as? Reply.Text)?.content?.let { answered = answered + AskTurn(question, it) }
+                onChanged()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                error = if (e is ApiException && e.code == ErrorCode.Unsupported) unsupported else errorText(context, e)
+                text = question
+            } finally {
+                pending = null
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            .background(shed.accent.copy(alpha = 0.06f)).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.ask_about, label), color = shed.accent, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (canChange && shown.isNotEmpty() && pending == null) {
+                TextButton(onClick = { clearing = true }, colors = ButtonDefaults.textButtonColors(contentColor = shed.danger)) { Text(stringResource(R.string.ask_clear)) }
+            }
+            IconButton(onClick = onClose) { Icon(Icons.Default.Close, stringResource(R.string.close)) }
+        }
+        if (shown.isEmpty() && pending == null) {
+            Text(stringResource(R.string.ask_intro), color = shed.textDim, style = MaterialTheme.typography.bodySmall)
+        }
+        for (turn in shown) {
+            Text(turn.question, Modifier.background(shed.accent.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 4.dp))
+            MarkdownView(turn.answer)
+        }
+        pending?.let {
+            Text(it, Modifier.background(shed.accent.copy(alpha = 0.12f)).padding(horizontal = 8.dp, vertical = 4.dp))
+            Text(stringResource(R.string.ask_thinking), color = shed.textDim)
+        }
+        error?.let { Text(it, color = shed.danger, style = MaterialTheme.typography.bodySmall) }
+        if (canChange) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    text,
+                    { text = it },
+                    Modifier.weight(1f),
+                    enabled = pending == null,
+                    placeholder = { Text(stringResource(R.string.ask_placeholder)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { ask() }),
+                    singleLine = true,
+                )
+                TextButton(enabled = pending == null && text.isNotBlank(), onClick = { ask() }) { Text(stringResource(R.string.ask)) }
+            }
+        }
+    }
+    if (clearing) {
+        AlertDialog(
+            onDismissRequest = { clearing = false },
+            title = { Text(stringResource(R.string.ask_clear_title)) },
+            text = { Text(stringResource(R.string.ask_clear_text)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clearing = false
+                        scope.launch {
+                            try {
+                                session.socket.call(ws, Call.AiForgetAsked(AiAskAbout(tab, about)))
+                                answered = emptyList()
+                                onChanged()
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                error = errorText(context, e)
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = shed.danger),
+                ) { Text(stringResource(R.string.ask_clear_ok)) }
+            },
+            dismissButton = { TextButton(onClick = { clearing = false }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 }
 

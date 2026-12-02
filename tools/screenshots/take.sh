@@ -91,6 +91,14 @@ if "--input-format" in sys.argv:
             out(type="result", subtype="success", duration_ms=9000, total_cost_usd=0.42)
     sys.exit(0)
 asked = sys.stdin.read()
+if "--include-partial-messages" in sys.argv:
+    # Ask, in the review: a question about the changes, answered as it streams.
+    answer = "Yes for a first run: it covers the two problems seen most. A missing database is the third one people hit; it could go there too, one line like the others."
+    for word in answer.split(" "):
+        print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": word + " "}}}), flush=True)
+        time.sleep(0.02)
+    print(json.dumps({"type": "result", "is_error": False, "result": answer}))
+    sys.exit(0)
 why = {
     "guides/setup.md": "Walks a new contributor from cloning to a first change, in numbered steps, because the guide only said to run ./dev.sh. The troubleshooting part covers the first-run problems you asked for, kept short.",
     "guides/intro.md": "Says where to start reading, so the introduction leads into the setup guide.",
@@ -102,7 +110,8 @@ def explain(path, state):
     if path == "guides/setup.md" and state == "pushed":
         return "The first rewrite of the guide: from one line to numbered steps, from cloning to running the app."
     return why.get(path, "Part of the same change.")
-files = [{"number": int(n), "explanation": explain(p, s)} for n, p, s in changes]
+# (With another repository in the review, paths start with the repository's name.)
+files = [{"number": int(n), "explanation": explain(p.removeprefix("docs/"), s)} for n, p, s in changes]
 print(json.dumps({"type": "result", "result": "", "structured_output": {"files": files}}))
 PY
 chmod +x "$demo/claude"
@@ -135,7 +144,9 @@ grab "$docs_win" ai
 # The review of what Claude changed (Ctrl+Shift+R at the AI tab's prompt).
 # Explanations come from a stand-in Claude Code (SHED_CLAUDE, set before Shed
 # started), never a real one.
-xtype "$docs_win" %0.3 @Control_L+Shift_L+r %3 && xtype "$docs_win" @Shift_L+e %4 && grab "$docs_win" review && xtype "$docs_win" @Down @Down %0.8 && grab "$docs_win" review-commit && xtype "$docs_win" s %0.8 && grab "$docs_win" review-side && xtype "$docs_win" s %0.3 \
+# Then A asks about the selected file, beside its diff (the question goes in
+# its field; Escape gives the keys back to the review).
+xtype "$docs_win" %0.3 @Control_L+Shift_L+r %3 && xtype "$docs_win" @Shift_L+e %4 && xtype "$docs_win" a %0.8 "Is the troubleshooting part complete?" %0.3 @Return %4 && grab "$docs_win" review && xtype "$docs_win" @Escape %0.3 @Down @Down %0.8 && grab "$docs_win" review-commit && xtype "$docs_win" s %0.8 && grab "$docs_win" review-side && xtype "$docs_win" s %0.3 \
   && printf 'theme = "shed-dark"\n[git]\ntree = true\n' > "$XDG_CONFIG_HOME/shed/shed.toml" && sleep 2.5 && grab "$docs_win" review-tree \
   && echo 'theme = "shed-dark"' > "$XDG_CONFIG_HOME/shed/shed.toml" && sleep 1.5 && xtype "$docs_win" @Escape %0.5 || true
 # A prompt whose turn leaves an agent working in the background and a

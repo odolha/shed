@@ -6,6 +6,8 @@
 //! stage or discard; unstage; undo a commit (back to staged) or amend it;
 //! revert a pushed one (its opposite staged, to commit anew). For this turn,
 //! or the whole session: where the branch was then comes from Git's reflog.
+//! Explain and Ask go to a copy of the session aside (`ai_ask.rs`: a side
+//! conversation about a file's changes or all of them).
 
 use std::path::Path;
 
@@ -55,6 +57,8 @@ pub(super) struct Review {
     /// Another workspace's review: its Viewed marks and explanations, kept
     /// there (`None`: this PC's, read here).
     pub(super) marks: Option<super::remote::Marks>,
+    /// A side conversation open beside the diff (Ask).
+    pub(super) ask: Option<super::ask::AskPanel>,
 }
 
 /// What the review says in place of the Git actions another workspace's
@@ -91,6 +95,7 @@ impl AiView {
                 _message_sub: sub,
                 focus: cx.focus_handle(),
                 marks: None,
+                ask: None,
             });
         }
         if let Some(r) = &mut self.review {
@@ -317,6 +322,16 @@ impl AiView {
     /// one not viewed, E explains (Shift+E all), S side by side, Escape closes.
     pub(super) fn review_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &self.review else { return };
+        if let Some(ask) = &r.ask
+            && ask.field.read(cx).focus_handle(cx).is_focused(window)
+        {
+            if e.keystroke.key == "escape" {
+                let focus = r.focus.clone();
+                window.focus(&focus, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if r.message.read(cx).focus_handle(cx).is_focused(window) {
             if e.keystroke.key == "escape" {
                 let focus = r.focus.clone();
@@ -342,6 +357,9 @@ impl AiView {
                 }
                 cx.notify();
             }
+            // A: ask about this change's file; Shift+A: about all of them.
+            "a" if n > 0 && e.keystroke.modifiers.shift => self.open_ask_all(window, cx),
+            "a" if n > 0 => self.open_ask_file(at, window, cx),
             // E: explain this change; Shift+E: every one.
             "e" if n > 0 && e.keystroke.modifiers.shift => self.explain((0..n).collect(), cx),
             "e" if n > 0 => self.explain(vec![at], cx),
@@ -649,6 +667,17 @@ impl AiView {
                         })),
                 )
             })
+            // A side conversation about all the changes, aside too.
+            .when(self.ai.session.is_some() && !r.found.changes.is_empty(), |d| {
+                let on = r.ask.as_ref().is_some_and(|a| a.about == shed_review::ALL);
+                d.child(
+                    button("review-ask-all".into(), "Ask About All…", accent)
+                        .debug_selector(|| "review-ask-all".into())
+                        .when(on, |b| b.bg(hsla_alpha(accent, 0.15)))
+                        .tooltip(menu::tooltip("Ask a copy of this session about all these changes, in a conversation on the side (Shift+A); the session itself is left as it is"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_ask_all(window, cx))),
+                )
+            })
             .when(!r.found.changes.is_empty(), |d| d.child(div().text_color(hsla(if viewed == r.found.changes.len() { ui.ink(accent) } else { ui.text_dim })).child(format!("{viewed} of {} viewed", r.found.changes.len()))))
             // A mode: files listed flat, or by folder (the same setting as Changes).
             .child({
@@ -920,7 +949,7 @@ impl AiView {
             .flex()
             .flex_col()
             .child(header)
-            .child(div().flex_1().min_h_0().flex().child(list).child(diff))
+            .child(div().flex_1().min_h_0().flex().child(list).child(diff).children(self.render_ask(ui, cx)))
             .child(footer)
             .into_any_element()
     }
@@ -999,6 +1028,18 @@ impl AiView {
                 small(format!("explain-{i}").into(), "Explain", self.accent)
                     .tooltip(menu::tooltip("Ask a copy of this session what changed here and why; the session itself is left as it is"))
                     .on_click(cx.listener(move |this, _, _, cx| this.explain(vec![i], cx))),
+            );
+        }
+        // A side conversation about this file's changes.
+        if self.ai.session.is_some() {
+            let key = r.found.file_key(c);
+            let on = r.ask.as_ref().is_some_and(|a| a.about == key);
+            bar = bar.child(
+                small(format!("ask-{i}").into(), "Ask…", self.accent)
+                    .debug_selector(|| "review-ask".into())
+                    .when(on, |b| b.bg(hsla_alpha(self.accent, 0.15)))
+                    .tooltip(menu::tooltip("Ask a copy of this session about this file's changes, in a conversation on the side (A); the session itself is left as it is"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_ask_file(i, window, cx))),
             );
         }
         // The file itself: open in its project tab, shown in its Files.

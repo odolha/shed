@@ -122,6 +122,19 @@ impl Found {
         c.key(&self.repos[c.repo].repo.root)
     }
 
+    /// What a question about a change's file is kept under: the file (its
+    /// repository and path), whatever layer, so its thread follows it from
+    /// not staged to staged to committed.
+    pub fn file_key(&self, c: &Change) -> String {
+        format!("{}|{}", self.repos[c.repo].repo.root.display(), c.path)
+    }
+
+    /// The changes a thread is about: those of its file (`about` a file
+    /// key), or every one (`ALL`).
+    pub fn about(&self, about: &str) -> Vec<usize> {
+        (0..self.changes.len()).filter(|&i| about == ALL || self.file_key(&self.changes[i]) == about).collect()
+    }
+
     /// Whether a change is marked viewed as it is now, by an AI tab's marks.
     pub fn is_viewed(&self, c: &Change, viewed: &[(String, String)]) -> bool {
         is_viewed(viewed, &self.key(c), &c.hash)
@@ -204,6 +217,40 @@ impl ExplainRequest {
     /// `AiTab::explained` holds them.
     pub fn answered(&self, answer: Vec<(usize, String)>) -> Vec<(String, String, String)> {
         answer.into_iter().filter_map(|(n, text)| self.asked.get(n).map(|(key, hash)| (key.clone(), hash.clone(), text))).collect()
+    }
+}
+
+/// What the thread about all the changes is kept under.
+pub const ALL: &str = "";
+
+/// The file key (`Found::file_key`) of the change with this key, from the
+/// key alone.
+pub fn file_key_of(key: &str) -> Option<String> {
+    ["|worktree|", "|index|", "|file|", "|commit "]
+        .iter()
+        .filter_map(|mark| key.find(mark).map(|at| (at, *mark)))
+        .min_by_key(|(at, _)| *at)
+        .and_then(|(at, mark)| {
+            let rest = &key[at + mark.len()..];
+            // A commit's hash is followed by its own `|`.
+            let path = if mark == "|commit " { rest.split_once('|')?.1 } else { rest };
+            Some(format!("{}|{path}", &key[..at]))
+        })
+}
+
+/// A thread of questions asked aside: its questions and answers, oldest
+/// first, from an AI tab's `asked`.
+pub fn thread(asked: &[(String, String, String)], about: &str) -> Vec<(String, String)> {
+    asked.iter().filter(|(a, _, _)| a == about).map(|(_, q, a)| (q.clone(), a.clone())).collect()
+}
+
+impl ExplainRequest {
+    /// Asks a copy of `session` (not saved, read-only, the session itself
+    /// untouched) `question` about these changes, `thread` the questions
+    /// and answers asked about them before; the answer streams to
+    /// `on_text`. Blocks while Claude Code answers.
+    pub fn ask_question(&self, folder: &Path, session: &str, model: Option<&str>, thread: &[(String, String)], question: &str, on_text: &mut dyn FnMut(&str)) -> Result<String, String> {
+        shed_ai::aside::ask_about(&shed_ai::aside::claude_program(), folder, session, model, &self.files, thread, question, on_text)
     }
 }
 
@@ -782,6 +829,30 @@ mod tests {
         turns.push(tool("Write", Some(&other.join("b.txt")), "", false));
         let touched = super::touched(&turns, Scope::Turn, &work);
         assert_eq!((touched.files, touched.dirs), (vec![other.join("b.txt")], Vec::new()));
+    }
+
+    #[test]
+    fn threads_are_kept_by_file_and_for_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, _) = repo_with_remote(dir.path());
+        std::fs::write(work.join("a.txt"), "a, staged\n").unwrap();
+        git(&work, &["add", "a.txt"]);
+        std::fs::write(work.join("a.txt"), "a, and more\n").unwrap();
+        std::fs::write(work.join("b.txt"), "b\n").unwrap();
+        let found = read(vec![work], None);
+        // a.txt twice (not staged, staged): one file, one thread.
+        let a = found.file_key(&found.changes[0]);
+        assert!(a.ends_with("|a.txt"));
+        for c in &found.changes {
+            assert_eq!(file_key_of(&found.key(c)), Some(found.file_key(c)));
+        }
+        assert_eq!(file_key_of("/w|commit abc|src/x.rs").as_deref(), Some("/w|src/x.rs"));
+        assert_eq!(file_key_of("nonsense"), None);
+        assert_eq!(found.about(&a).len(), 2);
+        assert_eq!(found.about(ALL).len(), 3);
+        let asked = vec![(a.clone(), "Why?".to_string(), "Because.".to_string()), (ALL.to_string(), "All?".into(), "Yes.".into()), (a.clone(), "And?".into(), "More.".into())];
+        assert_eq!(thread(&asked, &a), [("Why?".to_string(), "Because.".to_string()), ("And?".into(), "More.".into())]);
+        assert_eq!(thread(&asked, ALL).len(), 1);
     }
 
     #[test]

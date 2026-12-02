@@ -253,6 +253,7 @@ project's README in its View at a phone's size. The Android app's (`docs/images/
 (`-Pshed.screenshots=DIR`, see [The Android app](#the-android-app)): `ai`,
 `ai-agent`, `ai-settings` and `terminal` are `ai-open-dark`,
 `ai-agent-sheet-dark`, `ai-settings-dark` and `terminal-select-dark` (and
+`review`: `review-ask-dark`, and
 `lock`, `settings-lock` and `devices`: `lock-dark`, `settings-lock-dark` and
 `devices-dark`, and `markdown` and `markdown-light`: `markdown-readme-dark`
 and `markdown-readme-light`) scaled to 480 pixels wide, and `phone.png` three of them side by side, reduced to 256

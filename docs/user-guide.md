@@ -852,9 +852,21 @@ terminal of the bench.
   cannot change anything. It uses the session's model and counts toward your
   usage like a prompt. Explanations are kept with the tab; one of an earlier
   version of a change says so.
+  **Ask…** (or A) beside Explain opens a conversation on the side about the
+  selected file's changes, beside its diff; **Ask About All…** (Shift+A) one
+  about all the changes. Type a question and press Enter: a copy of the
+  session answers, given the changes' diffs (and the files, which it may
+  read), the answer streaming in. Follow-up questions keep the thread: each
+  goes with the questions and answers before it. As with Explain, the copy
+  is read-only and not saved, uses the session's model and counts toward
+  your usage, and the session itself never sees any of it, so it does not
+  break the flow of the conversation. Each file's thread (kept by file, so
+  it follows the file from not staged to committed) and the one about all
+  are kept with the tab and saved with the bench; the trash button clears
+  one (it asks first), the close button only hides it.
   Each change has a **Viewed** box (Space); the header counts them ("2 of 5
   viewed"), and a change that differs since it was viewed is not viewed any
-  more. ↑ and ↓ go through the changes, N to the next one not viewed, E / Shift+E explain, S side by side, Escape
+  more. ↑ and ↓ go through the changes, N to the next one not viewed, E / Shift+E explain, A / Shift+A ask, S side by side, Escape
   back to the conversation. Viewed marks are kept with the tab. Where the branch
   was when the turn or session began comes from Git's own record (the reflog);
   further back than it goes, only what is not committed is shown.
@@ -1759,7 +1771,9 @@ What the web app shows:
   sessions (draft sessions first; double-click to rename; right-click for
   **Delete Session…**, which asks first and moves its files to Shed's trash,
   as in the window); **Conversation | Review** at the top switches to what
-  Claude changed (counted once read), with **Viewed** and **Explain**.
+  Claude changed (counted once read), with **Viewed**, **Explain** and
+  **Ask** (a thread under a change about its file, or **Ask About All**;
+  answered on the workspace as in the window, the whole answer at once).
 - **Terminals** show the text of the screen, re-flowed to the width of the
   browser, so a shell's output reads well on a phone; full-screen programs
   (vim, htop) show as they are, scaled to fit or panned. Scroll up for older
@@ -1863,7 +1877,7 @@ still work.
 
 <img src="images/android/lock.png" alt="Shed locked on the phone" width="200"> <img src="images/android/settings-lock.png" alt="Settings: security alerts always on, and when the app locks" width="200"> <img src="images/android/devices.png" alt="Devices, with when each sign-in ends" width="200">
 
-<img src="images/android/markdown.png" alt="A README in its View: an alert, coloured code, a table and a diagram" width="200"> <img src="images/android/markdown-light.png" alt="The same in the light theme" width="200"> <img src="images/android/ai.png" alt="An AI tab on the phone" width="200"> <img src="images/android/ai-agent.png" alt="A sub-agent's sheet: what it was asked, its steps" width="200"> <img src="images/android/ai-settings.png" alt="The AI tab's settings sheet: model, effort, mode, follow, browser, folders" width="200"> <img src="images/android/terminal.png" alt="A terminal on the phone, re-wrapped, with text selected" width="200">
+<img src="images/android/markdown.png" alt="A README in its View: an alert, coloured code, a table and a diagram" width="200"> <img src="images/android/markdown-light.png" alt="The same in the light theme" width="200"> <img src="images/android/ai.png" alt="An AI tab on the phone" width="200"> <img src="images/android/ai-agent.png" alt="A sub-agent's sheet: what it was asked, its steps" width="200"> <img src="images/android/ai-settings.png" alt="The AI tab's settings sheet: model, effort, mode, follow, browser, folders" width="200"> <img src="images/android/review.png" alt="The review in the AI tab: a repository outside the tab's folders, and a question asked about a file" width="200"> <img src="images/android/terminal.png" alt="A terminal on the phone, re-wrapped, with text selected" width="200">
 
 - **Workspaces**: each linked computer, online or when it was last seen, with
   its benches (in their colours), how many AI tabs work or wait for you, and
@@ -1910,8 +1924,9 @@ still work.
   watches, counting down; several fold to one line (`2 agents running · 1
   background command · 2 timers`) that opens to the list. Tap an agent for its
   sheet, a timer for what it will tell Claude. While Claude works, messages
-  queue. Drafts, sessions, and **Review** with Viewed and **Explain** are there
-  too: **Conversation | Review** under the top bar switches between them. Your messages have **Copy** beside their time; a long press offers
+  queue. Drafts, sessions, and **Review** with Viewed, **Explain** and **Ask**
+  (a thread about a file, or **Ask About All**) are there too:
+  **Conversation | Review** under the top bar switches between them. Your messages have **Copy** beside their time; a long press offers
   Copy, **Select Text…** (to copy a part), Edit and Resend…, Send Again and
   Revert…; on a session in the sessions list, Rename… and Delete Session…
   (asks first).

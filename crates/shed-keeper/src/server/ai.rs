@@ -37,6 +37,8 @@ const INIT_REQUEST: &str = "shed-init";
 /// How many changes marked viewed, and explanations, an AI tab keeps.
 const VIEWED_KEPT: usize = 2000;
 const EXPLAINED_KEPT: usize = 500;
+/// Questions asked aside (with their answers) kept per AI tab, all threads together.
+const ASKED_KEPT: usize = 200;
 
 /// A number no process of any tab had before.
 fn next_generation() -> u64 {
@@ -1058,6 +1060,7 @@ impl Keeper {
             ai.unsent = new.unsent;
             ai.viewed = new.viewed;
             ai.explained = new.explained;
+            ai.asked = new.asked;
             ai.browser = new.browser;
         });
     }
@@ -1135,6 +1138,15 @@ impl Keeper {
                     ai.explained.drain(..n);
                 }
             }
+            AiChange::Asked { about, question, answer } => {
+                ai.asked.push((about, question, answer));
+                // The oldest go first.
+                if ai.asked.len() > ASKED_KEPT {
+                    let n = ai.asked.len() - ASKED_KEPT;
+                    ai.asked.drain(..n);
+                }
+            }
+            AiChange::ForgetAsked { about } => ai.asked.retain(|(a, _, _)| *a != about),
         });
     }
 

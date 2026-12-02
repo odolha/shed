@@ -672,6 +672,31 @@ export class AiRuntime {
         });
         return { type: 'Explained', content: out };
       }
+      case 'AiAsk': {
+        await sleep(1200);
+        const { about, question } = call.content;
+        const c = about ? this.findChange(about) : null;
+        const answer = c
+          ? `In \`${c.path}\`: ${c.status === 'A' ? 'the file is new' : 'the change is small'}, and nothing else depends on it yet. You asked: “${question}” — the tests cover it.`
+          : `Across the ${this.review.repos.reduce((n, r) => n + r.changes.length, 0)} changes: they add \`Bench::len\` and use it. You asked: “${question}”.`;
+        const turn = { question, answer };
+        if (c) {
+          for (const r of this.review.repos) for (const x of r.changes) if (x.path === c.path) x.thread = [...(x.thread ?? []), turn];
+        } else {
+          this.review.thread = [...(this.review.thread ?? []), turn];
+        }
+        return { type: 'Text', content: answer };
+      }
+      case 'AiForgetAsked': {
+        const about = call.content.about;
+        if (about) {
+          const c = this.findChange(about);
+          for (const r of this.review.repos) for (const x of r.changes) if (x.path === c.path) x.thread = [];
+        } else {
+          this.review.thread = [];
+        }
+        return { type: 'Done' };
+      }
       default:
         throw new Fail('unsupported', `${call.type} is not an AI call`);
     }

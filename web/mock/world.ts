@@ -795,6 +795,8 @@ async function dispatch(call: Call): Promise<Reply> {
     case 'AiRemoveDraft':
     case 'AiSetViewed':
     case 'AiExplain':
+    case 'AiAsk':
+    case 'AiForgetAsked':
     case 'AiUpload': {
       const { tab } = runningTab(call.content.tab);
       return aiFor(tab).call(call);

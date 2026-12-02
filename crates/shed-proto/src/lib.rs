@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use shed_model::{AiTab, Aliases, Bench, BenchColor, BenchId, PaneId, PaneNode, PaneSetup, Project, Shed, SplitDir, TabId, Tag, WindowPlace};
 
 /// Bumped on any incompatible change; a window refuses a keeper with another version.
-pub const PROTOCOL_VERSION: u32 = 64;
+pub const PROTOCOL_VERSION: u32 = 65;
 
 /// Frames larger than this are a protocol error, not a reason to allocate.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -296,6 +296,11 @@ pub enum AiChange {
     /// Changes the text of the draft at `index` if it still has this session
     /// and text (`old`).
     EditDraft { index: u32, session: String, old: String, text: String },
+    /// Keeps a question asked aside about the review's changes, and its
+    /// answer, in the thread `about` (a file's key, or `""`: all changes).
+    Asked { about: String, question: String, answer: String },
+    /// Clears the thread `about`.
+    ForgetAsked { about: String },
 }
 
 /// A picture sent with a prompt.

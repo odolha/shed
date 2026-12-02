@@ -365,6 +365,10 @@ pub struct AiTab {
     /// Explanations of changes, asked aside: each change's key, the hash of
     /// what was explained, and the explanation.
     pub explained: Vec<(String, String, String)>,
+    /// Questions asked aside about the review's changes, oldest first:
+    /// what about (a file's `shed_review` key, or `""` for all the
+    /// changes), the question, and the answer. Each "about" is a thread.
+    pub asked: Vec<(String, String, String)>,
     /// Its Claude Code may use the browser (Claude in Chrome); at most one AI
     /// tab at a time. Only ever turned on by hand, never saved (a restart
     /// lets go), and let go after `[ai] browser_minutes` (`browser_until`).

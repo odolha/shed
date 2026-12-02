@@ -74,6 +74,7 @@ fn review_reply(found: &shed_review::Found, ai: &shed_model::AiTab) -> api::Revi
                     },
                     viewed: found.is_viewed(c, &ai.viewed),
                     explanation: found.explanation(c, &ai.explained).map(|(text, _)| text),
+                    thread: turns(&ai.asked, &found.file_key(c)),
                     diff: match &c.pictures {
                         Some((old, new)) => api::Diff {
                             old_picture: old.as_ref().map(picture_of),
@@ -86,7 +87,12 @@ fn review_reply(found: &shed_review::Found, ai: &shed_model::AiTab) -> api::Revi
                 .collect(),
         })
         .collect();
-    api::Review { repos }
+    api::Review { repos, thread: turns(&ai.asked, shed_review::ALL) }
+}
+
+/// A thread of questions asked aside, as connectors get it.
+fn turns(asked: &[(String, String, String)], about: &str) -> Vec<api::AskTurn> {
+    shed_review::thread(asked, about).into_iter().map(|(question, answer)| api::AskTurn { question, answer }).collect()
 }
 
 pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, ApiError> {
@@ -223,6 +229,40 @@ pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, Ap
             .map_err(keeper::failed)?;
             ctx.keeper.send_msg(ClientMsg::AiChange { tab, change: AiChange::Explained(kept.clone()) });
             Ok(Reply::Explained(kept.into_iter().map(|(key, _, text)| api::Explanation { key, text }).collect()))
+        }
+        Call::AiAsk(a) => {
+            let (tab, ai) = ai_tab(tree, &a.tab)?;
+            let session = ai.session.clone().ok_or_else(|| invalid("nothing to ask about before the first prompt"))?;
+            if a.question.trim().is_empty() {
+                return Err(invalid("an empty question"));
+            }
+            let found = review(ctx, tab, &ai).await?;
+            let about = match &a.about {
+                Some(key) => found.changes.iter().find(|c| found.key(c) == *key).map(|c| found.file_key(c)).ok_or_else(|| not_found("no such change (any more)"))?,
+                None => shed_review::ALL.to_string(),
+            };
+            let which = found.about(&about);
+            if which.is_empty() {
+                return Err(not_found("nothing changed to ask about"));
+            }
+            let request = found.explain_request(&which);
+            let thread = shed_review::thread(&ai.asked, &about);
+            let (folder, model, question) = (ai.folder.clone(), ai.model.clone(), a.question.trim().to_string());
+            let asked = question.clone();
+            let answer = tokio::task::spawn_blocking(move || request.ask_question(&folder, &session, model.as_deref(), &thread, &asked, &mut |_| {}))
+                .await
+                .map_err(|e| keeper::failed(e.to_string()))?
+                .map_err(keeper::failed)?;
+            ctx.keeper.send_msg(ClientMsg::AiChange { tab, change: AiChange::Asked { about, question, answer: answer.clone() } });
+            Ok(Reply::Text(answer))
+        }
+        Call::AiForgetAsked(a) => {
+            let (tab, _) = ai_tab(tree, &a.tab)?;
+            let about = match &a.about {
+                Some(key) => shed_review::file_key_of(key).ok_or_else(|| invalid("not a change's key"))?,
+                None => shed_review::ALL.to_string(),
+            };
+            quiet(ClientMsg::AiChange { tab, change: AiChange::ForgetAsked { about } })
         }
         Call::AiUpload(a) => {
             let (tab, _) = ai_tab(tree, &a.tab)?;
