@@ -776,6 +776,35 @@ function makeReview(): Review {
           },
         ],
       },
+      {
+        // Changed by the session, outside the tab's folders.
+        root: '/home/you/site',
+        outside: true,
+        commits: [],
+        changes: [
+          {
+            key: 'k-site',
+            path: 'content/changelog.md',
+            layer: 'uncommitted',
+            status: 'M',
+            viewed: false,
+            explanation: null,
+            diff: {
+              hunks: [
+                {
+                  header: '@@ -1,3 +1,4 @@',
+                  lines: [
+                    { kind: 'context', text: '# Changelog', old: 1, new: 1 },
+                    { kind: 'context', text: '', old: 2, new: 2 },
+                    { kind: 'added', text: '- Benches say how many tabs they have.', old: null, new: 3 },
+                    { kind: 'context', text: '- Faster startup.', old: 3, new: 4 },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
     ],
   };
 }

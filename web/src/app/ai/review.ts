@@ -37,7 +37,15 @@ import { tildify } from '../shared/tabs';
       } @else {
         @for (repo of review()?.repos ?? []; track repo.root) {
           <section>
-            <h3 class="mono small dim">{{ tilde(repo.root) }}</h3>
+            <h3 class="repo">
+              <span class="mono small dim">{{ tilde(repo.root) }}</span>
+              @if (repo.outside) {
+                <span class="chip warn">{{ 'ai.review.outside' | t }}</span>
+              }
+              @if (repo.plain) {
+                <span class="chip">{{ 'ai.review.notGit' | t }}</span>
+              }
+            </h3>
             @for (c of repo.changes; track c.key) {
               <article class="change card" [class.viewed]="c.viewed">
                 <header class="row">
@@ -46,7 +54,7 @@ import { tildify } from '../shared/tabs';
                   </button>
                   <span class="status mono" [attr.data-s]="c.status">{{ c.status }}</span>
                   <span class="mono ellipsis grow">{{ c.path }}</span>
-                  <span class="chip">{{ c.layer === 'uncommitted' ? ('ai.review.uncommitted' | t) : c.layer }}</span>
+                  <span class="chip">{{ layerName(c.layer) | t }}</span>
                   @if (canChange()) {
                     <button class="btn ghost small" [disabled]="explaining()" (click)="explain([c.key])">
                       {{ 'ai.review.explain' | t }}
@@ -97,6 +105,16 @@ import { tildify } from '../shared/tabs';
     }
     h3 {
       margin: 0 0 6px;
+    }
+    h3.repo {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-weight: normal;
+    }
+    .chip.warn {
+      color: var(--warn);
     }
     .change {
       margin-bottom: 8px;
@@ -164,6 +182,20 @@ export class AiReviewView {
 
   protected tilde(p: string): string {
     return tildify(p, this.home());
+  }
+
+  /** How far a change went, as a key to translate (a commit's hash as it is). */
+  protected layerName(layer: string): string {
+    switch (layer) {
+      case 'uncommitted':
+        return 'ai.review.uncommitted';
+      case 'staged':
+        return 'ai.review.staged';
+      case 'file':
+        return 'ai.review.asItIs';
+      default:
+        return layer.slice(0, 8);
+    }
   }
 
   protected isOpen(c: ReviewChange): boolean {

@@ -2199,7 +2199,8 @@ data class ReviewChange (
 	val key: String,
 	/// Relative to the repository.
 	val path: String,
-	/// `uncommitted`, or the commit it is in.
+	/// `uncommitted`, `staged`, the commit it is in, or `file` (outside
+	/// Git: as it is now).
 	val layer: String,
 	/// `M`, `A`, `D`, `R`, `?`.
 	val status: String,
@@ -2210,10 +2211,17 @@ data class ReviewChange (
 
 @Serializable
 data class ReviewRepo (
+	/// The repository's root; for files outside Git (`plain`), their folder.
 	val root: String,
 	/// Commits made since the session started.
 	val commits: List<Commit>? = null,
-	val changes: List<ReviewChange>
+	val changes: List<ReviewChange>,
+	/// Not in the tab's folders: in the review because the session changed
+	/// files there.
+	val outside: Boolean? = null,
+	/// Files outside any Git repository: each change's `layer` is `file`,
+	/// its diff the file as it is now (unchanged lines; nothing to compare).
+	val plain: Boolean? = null
 )
 
 /// What Claude changed, by repository.

@@ -750,8 +750,19 @@ rows (laid out by `shed_git::layout`: unified, or side by side with removed
 lines facing the added ones) and their drawing, status letter colours, and
 changed files by folder (`folder_rows`, also in `shed_git::layout`). The review is
 `shed-review` (no UI: what changed, keys, Viewed marks, explaining) drawn by
-`ai_review.rs`, a child module of the AI view, which runs `shed_review::read` off the UI
-thread over each repository the tab works in: `Repo::head_at` finds in the reflog
+`ai_review.rs`, a child module of the AI view, which runs `shed_review::read_with` off the UI
+thread over each repository the tab works in, then those the session changed
+things in elsewhere: `shed_review::touched` collects, from the tool calls in
+the scope (a sub-agent's too; failed ones left out), the files of Edit,
+MultiEdit, Write and NotebookEdit and the folders Bash commands went into
+(`cd`, `pushd`, `git -C`, from the command's text), and `read_with` reads the
+repository of each (`git rev-parse --show-toplevel`, once a folder; the
+tab's own not twice) as `RepoReview::outside` when it is not in the tab's
+folders, dropping one with nothing in the scope. Files outside any
+repository are grouped by folder (`RepoReview::git` false) as `Layer::File`:
+their lines as they are now, all unchanged, since nothing tells what they
+were. (`read_tab` is all of that for an AI tab and its entries: the link's
+review and the TUI's use it too.) For every repository `Repo::head_at` finds in the reflog
 where HEAD was when the turn's (or session's) first prompt was sent,
 `commits_since` the commits after it and which the upstream has; with the
 status, every change goes into one of four layers (not staged, staged,

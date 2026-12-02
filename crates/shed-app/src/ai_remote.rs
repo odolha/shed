@@ -67,11 +67,14 @@ pub fn found_of(review: api::Review) -> (Found, Marks) {
             // Its commits are listed as the workspace read them.
             base: Some(String::new()),
             commits: repo.commits.iter().map(|c| CommitInfo { hash: c.hash.clone(), short: c.short.clone(), subject: c.subject.clone(), pushed: false }).collect(),
+            outside: repo.outside,
+            git: !repo.plain,
         });
         for c in repo.changes {
             let layer = match c.layer.as_str() {
                 "uncommitted" => Layer::Unstaged { untracked: c.status == "?" },
                 "staged" => Layer::Staged,
+                "file" => Layer::File,
                 hash => Layer::Committed { hash: hash.to_string(), pushed: false },
             };
             let at = Path::new(&c.path);
@@ -317,6 +320,8 @@ mod tests {
                 Call::AiReview(_) => Ok(Reply::Review(api::Review {
                     repos: vec![api::ReviewRepo {
                         root: "/srv/app".into(),
+                        outside: false,
+                        plain: false,
                         commits: Vec::new(),
                         changes: vec![api::ReviewChange {
                             key: "/srv/app|worktree|a.rs".into(),
@@ -410,6 +415,8 @@ mod tests {
         let review = api::Review {
             repos: vec![api::ReviewRepo {
                 root: "/srv/app".into(),
+                outside: false,
+                plain: false,
                 commits: vec![api::Commit { hash: "abc123".into(), short: "abc".into(), subject: "Fix".into(), author: String::new(), time: 0 }],
                 changes: vec![
                     api::ReviewChange {

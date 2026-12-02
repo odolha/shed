@@ -1752,7 +1752,10 @@ export interface ReviewChange {
 	key: string;
 	/** Relative to the repository. */
 	path: string;
-	/** `uncommitted`, or the commit it is in. */
+	/**
+	 * `uncommitted`, `staged`, the commit it is in, or `file` (outside
+	 * Git: as it is now).
+	 */
 	layer: string;
 	/** `M`, `A`, `D`, `R`, `?`. */
 	status: string;
@@ -1762,10 +1765,21 @@ export interface ReviewChange {
 }
 
 export interface ReviewRepo {
+	/** The repository's root; for files outside Git (`plain`), their folder. */
 	root: string;
 	/** Commits made since the session started. */
 	commits?: Commit[];
 	changes: ReviewChange[];
+	/**
+	 * Not in the tab's folders: in the review because the session changed
+	 * files there.
+	 */
+	outside?: boolean;
+	/**
+	 * Files outside any Git repository: each change's `layer` is `file`,
+	 * its diff the file as it is now (unchanged lines; nothing to compare).
+	 */
+	plain?: boolean;
 }
 
 /** What Claude changed, by repository. */

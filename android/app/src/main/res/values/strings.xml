@@ -373,6 +373,10 @@
     <string name="review_why">WHY</string>
     <string name="review_uncommitted">Not committed</string>
     <string name="review_in_commit">In commit %1$s</string>
+    <string name="review_staged">Staged</string>
+    <string name="review_as_it_is">Not in Git: as it is now</string>
+    <string name="review_outside">outside this tab\'s folders</string>
+    <string name="review_not_git">not in a Git repository</string>
 
     <!-- Devices -->
     <string name="devices_title">Devices</string>

@@ -33,8 +33,14 @@ impl Review {
 
 /// Where a change stands, as a heading.
 fn layer_title(layer: &Layer, found: &Found, repo: usize) -> String {
-    let name = if found.repos.len() > 1 { format!("{} · ", found.repos[repo].name) } else { String::new() };
+    let r = &found.repos[repo];
+    let name = match (found.repos.len() > 1 || r.outside || !r.git, r.outside) {
+        (true, true) => format!("{} (outside this tab's folders) · ", r.name),
+        (true, false) => format!("{} · ", r.name),
+        _ => String::new(),
+    };
     match layer {
+        Layer::File => format!("{name}Not in Git, as it is now"),
         Layer::Unstaged { .. } => format!("{name}Not staged"),
         Layer::Staged => format!("{name}Staged"),
         Layer::Committed { hash, pushed } => {
@@ -61,8 +67,9 @@ impl App {
         r.found = None;
         let since = shed_review::review_since(entries, r.scope);
         let dirs = shed_review::dirs(&ai);
+        let touched = shed_review::touched(entries, r.scope, &ai.folder);
         self.spawn(move || {
-            let found = shed_review::read(dirs, since);
+            let found = shed_review::read_with(dirs, touched, since);
             move |app: &mut App| {
                 if let Some(AiView { panel: Panel::Review(r), .. }) = app.ais.get_mut(&tab) {
                     r.sel = r.sel.min(found.changes.len().saturating_sub(1));

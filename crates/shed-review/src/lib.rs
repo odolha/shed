@@ -1,10 +1,13 @@
 //! Reviewing what Claude did in an AI tab, as data: every change in the
-//! repositories it works in, sorted by how far it went (not staged, staged,
-//! committed, pushed), each with its diff, a key and a fingerprint for its
-//! Viewed mark, and explanations asked of a copy of the session. For this
-//! turn, or the whole session: where the branch was then comes from Git's
-//! reflog. No UI and no threads: callers run `read` and `ExplainRequest::ask`
-//! where blocking is fine, and draw or send what they return.
+//! repositories it works in, and in those it changed files of elsewhere
+//! (found in the conversation's tool calls: `touched`), sorted by how far
+//! it went (not staged, staged, committed, pushed), each with its diff, a
+//! key and a fingerprint for its Viewed mark, and explanations asked of a
+//! copy of the session. Files it changed outside any repository are listed
+//! as they are now. For this turn, or the whole session: where the branch
+//! was then comes from Git's reflog. No UI and no threads: callers run
+//! `read_tab` and `ExplainRequest::ask` where blocking is fine, and draw or
+//! send what they return.
 
 use std::path::{Path, PathBuf};
 
@@ -31,12 +34,18 @@ pub enum Scope {
     Session,
 }
 
+/// At most this many lines of a file outside Git are shown.
+pub const FILE_LINES: usize = 3000;
+
 /// How far a change went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Layer {
     Unstaged { untracked: bool },
     Staged,
     Committed { hash: String, pushed: bool },
+    /// A file outside any Git repository: nothing to compare it with, so
+    /// its contents as they are now.
+    File,
 }
 
 /// One file's change, in one layer.
@@ -64,6 +73,7 @@ impl Change {
             Layer::Unstaged { .. } => "worktree".to_string(),
             Layer::Staged => "index".to_string(),
             Layer::Committed { hash, .. } => format!("commit {hash}"),
+            Layer::File => "file".to_string(),
         };
         format!("{}|{layer}|{}", root.display(), self.path)
     }
@@ -78,12 +88,18 @@ pub struct CommitInfo {
     pub pushed: bool,
 }
 
-/// A repository in the review.
+/// A repository in the review (or a folder of files outside Git).
 #[derive(Clone, Debug)]
 pub struct RepoReview {
+    /// For files outside Git, their folder (nothing runs `git` in it).
     pub repo: Repo,
     /// Its folder's name.
     pub name: String,
+    /// Not in the tab's folders: in the review because the session changed
+    /// something there.
+    pub outside: bool,
+    /// `false` for files outside any Git repository (changes in `Layer::File`).
+    pub git: bool,
     /// Where the branch was when the scope began (`None`: the reflog does not
     /// go back that far; only what is not committed is shown).
     pub base: Option<String>,
@@ -139,6 +155,7 @@ impl Found {
                     let subject = self.repos[c.repo].commits.iter().find(|x| x.hash == *hash).map(|x| x.subject.clone()).unwrap_or_default();
                     format!("{} in commit {} \u{201c}{subject}\u{201d}", if *pushed { "pushed" } else { "committed" }, &hash[..hash.len().min(8)])
                 }
+                Layer::File => "not in a Git repository: its contents now".to_string(),
             };
             // Its diff, cut short: the copy knows the conversation, and can read files.
             let mut diff = String::new();
@@ -238,67 +255,279 @@ pub fn dirs(ai: &AiTab) -> Vec<PathBuf> {
     dirs
 }
 
+/// Where the conversation changed things, from its tool calls (a
+/// sub-agent's too) in the scope: files edited or written, and folders its
+/// commands went into (`cd`, `git -C`), where that can be told.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Touched {
+    pub files: Vec<PathBuf>,
+    pub dirs: Vec<PathBuf>,
+}
+
+/// What the tool calls in the scope touched (`Turn`: since the last
+/// prompt), absolute (relative ones are taken from `folder`).
+pub fn touched(entries: &[Entry], scope: Scope, folder: &Path) -> Touched {
+    let start = match scope {
+        Scope::Turn => entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(0),
+        Scope::Session => 0,
+    };
+    let mut found = Touched::default();
+    fn walk(entries: &[Entry], folder: &Path, found: &mut Touched) {
+        for e in entries {
+            let Entry::Tool(t) = e else { continue };
+            if let Some(run) = &t.run {
+                walk(&run.steps, folder, found);
+            }
+            if t.error {
+                continue;
+            }
+            match t.name.as_str() {
+                "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+                    if let Some(file) = t.file.as_deref().filter(|f| !f.is_empty()) {
+                        let path = absolute(file, folder);
+                        if !found.files.contains(&path) {
+                            found.files.push(path);
+                        }
+                    }
+                }
+                "Bash" => {
+                    for dir in command_dirs(command_of(&t.detail), folder) {
+                        if !found.dirs.contains(&dir) {
+                            found.dirs.push(dir);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(&entries[start.min(entries.len())..], folder, &mut found);
+    found
+}
+
+/// A Bash call's command, from its detail (where its description follows
+/// after a blank line, as a comment).
+fn command_of(detail: &str) -> &str {
+    match detail.rfind("\n\n# ") {
+        Some(at) => &detail[..at],
+        None => detail,
+    }
+}
+
+/// `~`, `$HOME` and relative paths made absolute.
+fn absolute(path: &str, folder: &Path) -> PathBuf {
+    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let path = if path == "~" || path == "$HOME" {
+        home()
+    } else if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("$HOME/")) {
+        home().join(rest)
+    } else {
+        PathBuf::from(path)
+    };
+    if path.is_absolute() { path } else { folder.join(path) }
+}
+
+/// The folders a shell command goes into, as far as can be told from its
+/// text: `cd DIR` and `pushd DIR` at the start of a step, `git -C DIR`.
+pub fn command_dirs(command: &str, folder: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for step in command.split(['\n', ';', '&', '|', '(', ')']) {
+        let words: Vec<String> = step.split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'').to_string()).collect();
+        let Some(first) = words.first() else { continue };
+        let dir = match first.as_str() {
+            "cd" | "pushd" => words.get(1).filter(|w| !w.starts_with('-')).cloned(),
+            "git" => words.iter().position(|w| w == "-C").and_then(|i| words.get(i + 1)).cloned(),
+            _ => None,
+        };
+        if let Some(dir) = dir.filter(|d| !d.is_empty() && !d.contains('$') || d.starts_with("$HOME")) {
+            let dir = absolute(&dir, folder);
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
+}
+
+/// Reads an AI tab's review in a scope: its folders' repositories, then
+/// those the conversation changed things in elsewhere (and files it changed
+/// outside Git). Runs `git`; blocks.
+pub fn read_tab(ai: &AiTab, entries: &[Entry], scope: Scope) -> Found {
+    read_with(dirs(ai), touched(entries, scope, &ai.folder), review_since(entries, scope))
+}
+
 /// Reads what changed in each repository since `since` (Unix seconds):
 /// what is not staged, staged, then each commit since (with `since`, and a
 /// reflog that goes back that far). Runs `git`; blocks.
 pub fn read(dirs: Vec<PathBuf>, since: Option<u64>) -> Found {
-    let mut repos: Vec<RepoReview> = Vec::new();
-    let mut changes = Vec::new();
-    let mut cut = false;
-    for dir in dirs {
-        let Some(repo) = Repo::find(&dir) else { continue };
-        if repos.iter().any(|r| r.repo.root == repo.root) {
-            continue;
+    read_with(dirs, Touched::default(), since)
+}
+
+/// The folder `path` is in, or the nearest one there still is above it.
+fn existing_dir(path: &Path) -> Option<&Path> {
+    let mut dir = if path.is_dir() { Some(path) } else { path.parent() };
+    while let Some(d) = dir {
+        if d.is_dir() {
+            return Some(d);
         }
-        let index = repos.len();
-        let name = repo.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let base = since.and_then(|t| repo.head_at(t));
-        let mut add = |layer: Layer, path: String, code: char, old: String, new: String| {
-            if changes.len() >= MOST {
-                cut = true;
-                return;
-            }
-            let at = Path::new(&path);
-            let (hunks, pictures) = if is_picture(at) {
-                let (before, after) = match &layer {
-                    Layer::Unstaged { untracked } => (if *untracked { Vec::new() } else { repo.show_bytes("", &path) }, std::fs::read(repo.root.join(&path)).unwrap_or_default()),
-                    Layer::Staged => (repo.show_bytes("HEAD", &path), repo.show_bytes("", &path)),
-                    Layer::Committed { hash, .. } => (repo.show_bytes(&format!("{hash}^"), &path), repo.show_bytes(hash, &path)),
-                };
-                (Vec::new(), Some((PictureData::from_bytes(at, before), PictureData::from_bytes(at, after))))
-            } else {
-                (shed_git::diff_texts(&old, &new, 3), None)
-            };
-            changes.push(Change { repo: index, layer, path, code, hash: fingerprint(&old, &new), hunks, pictures });
-        };
-        if let Ok(status) = repo.status() {
-            // (A new folder too full to list file by file is left out.)
-            for e in status.entries.iter().filter(|e| !e.conflict && e.files == 0) {
-                if e.untracked || e.worktree != '.' {
-                    let old = if e.untracked { String::new() } else { repo.show("", &e.path) };
-                    let new = std::fs::read(repo.root.join(&e.path)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                    let code = if e.untracked { 'A' } else { e.worktree };
-                    add(Layer::Unstaged { untracked: e.untracked }, e.path.clone(), code, old, new);
-                }
-            }
-            for e in status.entries.iter().filter(|e| !e.conflict && !e.untracked && e.index != '.') {
-                let (old, new) = (repo.show("HEAD", &e.path), repo.show("", &e.path));
-                add(Layer::Staged, e.path.clone(), e.index, old, new);
-            }
-        }
-        let mut commits = Vec::new();
-        if let Some(base) = &base {
-            for (c, pushed) in repo.commits_since(base).unwrap_or_default() {
-                for (code, path) in repo.commit_files(&c.hash).unwrap_or_default() {
-                    let (old, new) = (repo.show_at(&format!("{}^", c.hash), &path), repo.show_at(&c.hash, &path));
-                    add(Layer::Committed { hash: c.hash.clone(), pushed }, path, code, old, new);
-                }
-                commits.push(CommitInfo { hash: c.hash, short: c.short, subject: c.subject, pushed });
-            }
-        }
-        repos.push(RepoReview { repo, name, base, commits });
+        dir = d.parent();
     }
-    Found { repos, changes, cut }
+    None
+}
+
+/// `read`, then the repositories `touched` names that `dirs` do not
+/// (those with nothing to show left out), then the files it names outside
+/// any repository, by folder.
+pub fn read_with(dirs: Vec<PathBuf>, touched: Touched, since: Option<u64>) -> Found {
+    let mut found = Found::default();
+    let within = |root: &Path| dirs.iter().any(|d| root.starts_with(d) || d.starts_with(root));
+    for dir in &dirs {
+        if let Some(repo) = Repo::find(dir) {
+            read_repo(&mut found, repo, false, since);
+        }
+    }
+    // Each folder asked once: the files of a folder are in one repository.
+    let mut asked: Vec<(PathBuf, Option<Repo>)> = Vec::new();
+    let mut repo_of = |dir: &Path| -> Option<Repo> {
+        if let Some((_, r)) = asked.iter().find(|(d, _)| d == dir) {
+            return r.clone();
+        }
+        let r = Repo::find(dir);
+        asked.push((dir.to_path_buf(), r.clone()));
+        r
+    };
+    let mut plain: Vec<PathBuf> = Vec::new();
+    let mut read_roots: Vec<PathBuf> = found.repos.iter().map(|r| r.repo.root.clone()).collect();
+    let places = touched.files.iter().map(|f| (f, true)).chain(touched.dirs.iter().map(|d| (d, false)));
+    for (path, is_file) in places {
+        let Some(dir) = existing_dir(path) else { continue };
+        match repo_of(dir) {
+            Some(repo) => {
+                if !read_roots.contains(&repo.root) {
+                    read_roots.push(repo.root.clone());
+                    let outside = !within(&repo.root);
+                    let before = found.changes.len();
+                    read_repo(&mut found, repo, outside, since);
+                    // Gone again if nothing there is in the review.
+                    if found.changes.len() == before && found.repos.last().is_some_and(|r| r.commits.is_empty()) {
+                        found.repos.pop();
+                    }
+                }
+            }
+            // A command's folder outside Git tells nothing of its files.
+            None if is_file && !plain.contains(path) => plain.push(path.clone()),
+            None => {}
+        }
+    }
+    for path in plain {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { continue };
+        let index = match found.repos.iter().position(|r| !r.git && r.repo.root == folder) {
+            Some(i) => i,
+            None => {
+                found.repos.push(RepoReview {
+                    repo: Repo { root: folder.to_path_buf() },
+                    name: folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string()),
+                    base: None,
+                    commits: Vec::new(),
+                    outside: !within(folder),
+                    git: false,
+                });
+                found.repos.len() - 1
+            }
+        };
+        if found.changes.len() >= MOST {
+            found.cut = true;
+            break;
+        }
+        found.changes.push(file_as_it_is(index, &path, name.to_string_lossy().into_owned()));
+    }
+    found
+}
+
+/// A file outside Git as it is now: its lines, all unchanged (there is
+/// nothing to compare them with), or deleted when it is gone.
+fn file_as_it_is(repo: usize, full: &Path, path: String) -> Change {
+    let bytes = std::fs::read(full);
+    let code = if bytes.is_ok() { 'M' } else { 'D' };
+    let bytes = bytes.unwrap_or_default();
+    if is_picture(full) {
+        let hash = fingerprint("", &format!("{:x}", bytes.len()));
+        let picture = PictureData::from_bytes(full, bytes);
+        return Change { repo, layer: Layer::File, path, code, hunks: Vec::new(), hash, pictures: Some((None, picture)) };
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let hash = fingerprint("", &text);
+    // A binary file shows no lines.
+    let hunks = if bytes.contains(&0) || text.is_empty() {
+        Vec::new()
+    } else {
+        let lines: Vec<shed_git::Line> = text
+            .lines()
+            .take(FILE_LINES)
+            .enumerate()
+            .map(|(n, l)| shed_git::Line { kind: LineKind::Context, old: Some(n + 1), new: Some(n + 1), text: l.to_string(), no_newline: false })
+            .collect();
+        vec![Hunk { old_start: 1, old_len: lines.len(), new_start: 1, new_len: lines.len(), lines }]
+    };
+    Change { repo, layer: Layer::File, path, code, hunks, hash, pictures: None }
+}
+
+/// Reads one repository's changes since `since` into `found` (unless it is
+/// there already).
+fn read_repo(found: &mut Found, repo: Repo, outside: bool, since: Option<u64>) {
+    if found.repos.iter().any(|r| r.git && r.repo.root == repo.root) {
+        return;
+    }
+    let Found { repos, changes, cut } = found;
+    let index = repos.len();
+    let name = repo.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = since.and_then(|t| repo.head_at(t));
+    let mut add = |layer: Layer, path: String, code: char, old: String, new: String| {
+        if changes.len() >= MOST {
+            *cut = true;
+            return;
+        }
+        let at = Path::new(&path);
+        let (hunks, pictures) = if is_picture(at) {
+            let (before, after) = match &layer {
+                Layer::Unstaged { untracked } => (if *untracked { Vec::new() } else { repo.show_bytes("", &path) }, std::fs::read(repo.root.join(&path)).unwrap_or_default()),
+                Layer::Staged => (repo.show_bytes("HEAD", &path), repo.show_bytes("", &path)),
+                Layer::Committed { hash, .. } => (repo.show_bytes(&format!("{hash}^"), &path), repo.show_bytes(hash, &path)),
+                Layer::File => (Vec::new(), Vec::new()),
+            };
+            (Vec::new(), Some((PictureData::from_bytes(at, before), PictureData::from_bytes(at, after))))
+        } else {
+            (shed_git::diff_texts(&old, &new, 3), None)
+        };
+        changes.push(Change { repo: index, layer, path, code, hash: fingerprint(&old, &new), hunks, pictures });
+    };
+    if let Ok(status) = repo.status() {
+        // (A new folder too full to list file by file is left out, and so is
+        // a repository inside this one: it is reviewed on its own.)
+        for e in status.entries.iter().filter(|e| !e.conflict && e.files == 0 && !e.path.ends_with('/')) {
+            if e.untracked || e.worktree != '.' {
+                let old = if e.untracked { String::new() } else { repo.show("", &e.path) };
+                let new = std::fs::read(repo.root.join(&e.path)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                let code = if e.untracked { 'A' } else { e.worktree };
+                add(Layer::Unstaged { untracked: e.untracked }, e.path.clone(), code, old, new);
+            }
+        }
+        for e in status.entries.iter().filter(|e| !e.conflict && !e.untracked && e.index != '.') {
+            let (old, new) = (repo.show("HEAD", &e.path), repo.show("", &e.path));
+            add(Layer::Staged, e.path.clone(), e.index, old, new);
+        }
+    }
+    let mut commits = Vec::new();
+    if let Some(base) = &base {
+        for (c, pushed) in repo.commits_since(base).unwrap_or_default() {
+            for (code, path) in repo.commit_files(&c.hash).unwrap_or_default() {
+                let (old, new) = (repo.show_at(&format!("{}^", c.hash), &path), repo.show_at(&c.hash, &path));
+                add(Layer::Committed { hash: c.hash.clone(), pushed }, path, code, old, new);
+            }
+            commits.push(CommitInfo { hash: c.hash, short: c.short, subject: c.subject, pushed });
+        }
+    }
+    repos.push(RepoReview { repo, name, base, commits, outside, git: true });
 }
 
 #[cfg(test)]
@@ -375,6 +604,7 @@ mod tests {
                     Layer::Unstaged { .. } => "not staged".to_string(),
                     Layer::Staged => "staged".to_string(),
                     Layer::Committed { pushed, .. } => if *pushed { "pushed" } else { "committed" }.to_string(),
+                    Layer::File => "file".to_string(),
                 };
                 (c.path.clone(), layer)
             })
@@ -465,6 +695,93 @@ mod tests {
         assert_eq!(found.explanation(&found.changes[2], &explained), None);
         explained[1].1 = "earlier".into();
         assert_eq!(found.explanation(&found.changes[0], &explained), Some(("Why a".to_string(), false)));
+    }
+
+    fn tool(name: &str, file: Option<&Path>, detail: &str, error: bool) -> Entry {
+        Entry::Tool(shed_ai::Tool { name: name.into(), file: file.map(|f| f.display().to_string()), detail: detail.into(), error, ..Default::default() })
+    }
+
+    fn prompt(at: u64) -> Entry {
+        Entry::User { text: "go".into(), images: 0, at, pictures: Vec::new(), uuid: String::new() }
+    }
+
+    #[test]
+    fn commands_tell_where_they_go() {
+        let folder = Path::new("/w/app");
+        let dirs = command_dirs("cd /w/other && make; git -C ../lib status | head\n(cd sub; ls) && cd \"$(pwd)\" && pushd ~/x", folder);
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(dirs, [PathBuf::from("/w/other"), folder.join("../lib"), folder.join("sub"), home.join("x")]);
+        assert_eq!(command_of("ls -la\n\n# List the files"), "ls -la");
+        assert!(command_dirs("cargo build", folder).is_empty());
+    }
+
+    #[test]
+    fn changes_elsewhere_come_in_from_the_tool_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, start) = repo_with_remote(&dir.path().join("w"));
+        // Another repository, edited; one whose commit a command made; one
+        // only looked at (nothing to show); one an edit failed in.
+        let (other, _) = repo_with_remote(&dir.path().join("o"));
+        std::fs::write(other.join("b.txt"), "b\n").unwrap();
+        let (third, _) = repo_with_remote(&dir.path().join("t"));
+        std::fs::write(third.join("c.txt"), "c\n").unwrap();
+        git(&third, &["add", "-A"]);
+        git(&third, &["commit", "-qm", "made by a command"]);
+        let (clean, _) = repo_with_remote(&dir.path().join("c"));
+        let (failed, _) = repo_with_remote(&dir.path().join("f"));
+        std::fs::write(failed.join("old.txt"), "there before\n").unwrap();
+        // A repository inside the tab's folder (its own), and files outside Git.
+        let nested = work.join("vendor/lib");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q", "-b", "main"]);
+        std::fs::write(nested.join("n.txt"), "n\n").unwrap();
+        let notes = dir.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("todo.md"), "one\ntwo\n").unwrap();
+        std::fs::write(work.join("a.txt"), "a, changed\n").unwrap();
+
+        let entries = vec![
+            prompt(start + 10),
+            tool("Edit", Some(&work.join("a.txt")), "", false),
+            tool("Write", Some(&other.join("b.txt")), "", false),
+            tool("Write", Some(&other.join("b.txt")), "", false),
+            tool("Edit", Some(&nested.join("n.txt")), "", false),
+            tool("Write", Some(&notes.join("todo.md")), "", false),
+            tool("Write", Some(&notes.join("gone.md")), "", false),
+            tool("Bash", None, &format!("cd {} && git commit -qm x\n\n# Commit", third.display()), false),
+            tool("Bash", None, &format!("git -C {} status", clean.display()), false),
+            tool("Edit", Some(&failed.join("old.txt")), "", true),
+            tool("Read", Some(&clean.join("a.txt")), "", false),
+        ];
+        let touched = touched(&entries, Scope::Session, &work);
+        assert_eq!(touched.dirs, [third.clone(), clean.clone()]);
+        assert_eq!(touched.files.len(), 5, "{touched:?}");
+        let found = read_with(vec![work.clone()], touched, Some(start));
+        let repos: Vec<(PathBuf, bool, bool)> = found.repos.iter().map(|r| (r.repo.root.clone(), r.outside, r.git)).collect();
+        let canon = |p: &Path| p.canonicalize().unwrap();
+        let want = [(canon(&work), false, true), (canon(&other), true, true), (canon(&nested), false, true), (canon(&third), true, true), (notes.clone(), true, false)];
+        assert_eq!(repos.len(), want.len(), "{repos:?}");
+        for ((root, outside, git), (w_root, w_outside, w_git)) in repos.iter().zip(&want) {
+            assert_eq!((canon(root), outside, git), (w_root.clone(), w_outside, w_git));
+        }
+        // The tab's own repository once, with its own change.
+        assert_eq!(found.changes.iter().filter(|c| c.repo == 0).map(|c| c.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+        // The command's commit, by the same reflog as the tab's own.
+        assert_eq!(found.repos[3].commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["made by a command"]);
+        // Files outside Git: as they are now, or gone.
+        let files: Vec<(&str, char, usize, &Layer)> = found.changes.iter().filter(|c| c.repo == 4).map(|c| (c.path.as_str(), c.code, c.hunks.iter().map(|h| h.lines.len()).sum(), &c.layer)).collect();
+        assert_eq!(files, [("todo.md", 'M', 2, &Layer::File), ("gone.md", 'D', 0, &Layer::File)]);
+        assert!(found.key(found.changes.iter().find(|c| c.path == "todo.md").unwrap()).ends_with("|file|todo.md"));
+        // A request to explain says where it is.
+        let i = found.changes.iter().position(|c| c.path == "todo.md").unwrap();
+        assert_eq!(found.explain_request(&[i]).files[0].state, "not in a Git repository: its contents now");
+
+        // This turn: only what the last prompt's calls touched.
+        let mut turns = entries.clone();
+        turns.push(prompt(start + 20));
+        turns.push(tool("Write", Some(&other.join("b.txt")), "", false));
+        let touched = super::touched(&turns, Scope::Turn, &work);
+        assert_eq!((touched.files, touched.dirs), (vec![other.join("b.txt")], Vec::new()));
     }
 
     #[test]

@@ -39,8 +39,8 @@ fn images(pictures: Vec<api::Picture>) -> Result<Vec<AiImage>, ApiError> {
 /// tab's review reads it (the whole session).
 async fn review(ctx: &Ctx, tab: TabId, ai: &shed_model::AiTab) -> Result<shed_review::Found, ApiError> {
     let entries = ctx.ai_entries(tab).await?;
-    let dirs = shed_review::dirs(ai);
-    tokio::task::spawn_blocking(move || shed_review::read(dirs, shed_review::review_since(&entries, shed_review::Scope::Session)))
+    let ai = ai.clone();
+    tokio::task::spawn_blocking(move || shed_review::read_tab(&ai, &entries, shed_review::Scope::Session))
         .await
         .map_err(|e| keeper::failed(e.to_string()))
 }
@@ -52,6 +52,8 @@ fn review_reply(found: &shed_review::Found, ai: &shed_model::AiTab) -> api::Revi
         .enumerate()
         .map(|(i, r)| api::ReviewRepo {
             root: r.repo.root.to_string_lossy().into_owned(),
+            outside: r.outside,
+            plain: !r.git,
             commits: r.commits.iter().map(|c| api::Commit { hash: c.hash.clone(), short: c.short.clone(), subject: c.subject.clone(), author: String::new(), time: 0 }).collect(),
             changes: found
                 .changes
@@ -64,6 +66,7 @@ fn review_reply(found: &shed_review::Found, ai: &shed_model::AiTab) -> api::Revi
                         shed_review::Layer::Unstaged { .. } => "uncommitted".into(),
                         shed_review::Layer::Staged => "staged".into(),
                         shed_review::Layer::Committed { hash, .. } => hash.clone(),
+                        shed_review::Layer::File => "file".into(),
                     },
                     status: match &c.layer {
                         shed_review::Layer::Unstaged { untracked: true } => "?".into(),

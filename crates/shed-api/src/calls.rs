@@ -869,11 +869,20 @@ pub struct Review {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewRepo {
+    /// The repository's root; for files outside Git (`plain`), their folder.
     pub root: String,
     /// Commits made since the session started.
     #[serde(default)]
     pub commits: Vec<Commit>,
     pub changes: Vec<ReviewChange>,
+    /// Not in the tab's folders: in the review because the session changed
+    /// files there.
+    #[serde(default)]
+    pub outside: bool,
+    /// Files outside any Git repository: each change's `layer` is `file`,
+    /// its diff the file as it is now (unchanged lines; nothing to compare).
+    #[serde(default)]
+    pub plain: bool,
 }
 
 #[typeshare]
@@ -885,7 +894,8 @@ pub struct ReviewChange {
     pub key: String,
     /// Relative to the repository.
     pub path: String,
-    /// `uncommitted`, or the commit it is in.
+    /// `uncommitted`, `staged`, the commit it is in, or `file` (outside
+    /// Git: as it is now).
     pub layer: String,
     /// `M`, `A`, `D`, `R`, `?`.
     pub status: String,

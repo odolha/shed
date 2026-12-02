@@ -44,6 +44,7 @@ import dev.shed.api.ErrorCode
 import dev.shed.api.Reply
 import dev.shed.api.Review
 import dev.shed.api.ReviewChange
+import dev.shed.api.ReviewRepo
 import dev.shed.api.TabOnly
 import dev.shed.net.ApiException
 import dev.shed.ui.LocalSession
@@ -142,7 +143,7 @@ fun ReviewScreen(nav: NavController, ws: String, tab: String) {
             else -> LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 32.dp)) {
                 for (repo in r.repos) {
                     if (repo.changes.isEmpty()) continue
-                    item(key = "repo-" + repo.root) { SectionTitle(tildePath(repo.root, home)) }
+                    item(key = "repo-" + repo.root) { SectionTitle(repoTitle(repo, home)) }
                     items(repo.changes, key = { it.key }) { change ->
                         Column {
                             Row(
@@ -180,5 +181,19 @@ fun ReviewScreen(nav: NavController, ws: String, tab: String) {
 }
 
 @Composable
-private fun layerName(layer: String): String =
-    if (layer == "uncommitted") stringResource(R.string.review_uncommitted) else stringResource(R.string.review_in_commit, layer)
+private fun layerName(layer: String): String = when (layer) {
+    "uncommitted" -> stringResource(R.string.review_uncommitted)
+    "staged" -> stringResource(R.string.review_staged)
+    "file" -> stringResource(R.string.review_as_it_is)
+    else -> stringResource(R.string.review_in_commit, layer.take(8))
+}
+
+/** A repository's heading: where it is, and whether it is outside the tab's folders or Git. */
+@Composable
+private fun repoTitle(repo: ReviewRepo, home: String): String {
+    val notes = listOfNotNull(
+        stringResource(R.string.review_outside).takeIf { repo.outside == true },
+        stringResource(R.string.review_not_git).takeIf { repo.plain == true },
+    )
+    return (listOf(tildePath(repo.root, home)) + notes).joinToString(" · ")
+}

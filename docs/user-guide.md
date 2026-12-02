@@ -820,7 +820,13 @@ terminal of the bench.
   menu, or Ctrl+Shift+R) shows, in place of the conversation, everything that
   changed in the repositories the tab works in, during **This turn** or **This
   session**, whatever did it: Claude may have staged, committed or even pushed
-  some of it. Each change is marked by how far it went, with what fits it:
+  some of it. Repositories elsewhere that the session changed files in (its
+  edits, and folders its commands went into with `cd` or `git -C`) are in the
+  review too, each under its name marked **outside this tab's folders**; one
+  where nothing is left to review is left out. Files it changed outside any
+  Git repository are listed by folder, marked **not in a Git repository**,
+  and shown as they are now (there is no earlier version to compare with).
+  Each change is marked by how far it went, with what fits it:
 
   | Marked | What you can do |
   | --- | --- |

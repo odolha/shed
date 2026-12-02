@@ -1,5 +1,7 @@
 //! Reviewing what Claude did, inside its AI tab: every change in the
-//! repositories it works in, sorted by how far it went (not staged, staged,
+//! repositories it works in (and in those elsewhere the session changed
+//! files in, marked as outside the tab's folders; files outside Git as they
+//! are now), sorted by how far it went (not staged, staged,
 //! committed, pushed), each with its diff, a Viewed mark, and what fits it:
 //! stage or discard; unstage; undo a commit (back to staged) or amend it;
 //! revert a pushed one (its opposite staged, to commit anew). For this turn,
@@ -119,11 +121,13 @@ impl AiView {
         let Some(review) = &self.review else { return };
         let since = self.review_since(review.scope);
         let dirs = shed_review::dirs(&self.ai);
+        // Where the conversation changed things elsewhere (read here: cheap).
+        let touched = shed_review::touched(&self.entries, review.scope, &self.ai.folder);
         let task = cx.spawn(async move |this, cx| {
             let (found, pictures) = cx
                 .background_executor()
                 .spawn(async move {
-                    let found = shed_review::read(dirs, since);
+                    let found = shed_review::read_with(dirs, touched, since);
                     let pictures: Vec<Option<Pictures>> =
                         found.changes.iter().map(|c| c.pictures.clone().map(|(old, new)| (old.map(Into::into), new.map(Into::into)))).collect();
                     (found, pictures)
@@ -651,8 +655,26 @@ impl AiView {
         let section = |title: String, color: Rgb| div().mt_2().px_2().text_size(px(11.0 * z)).text_color(hsla(ui.ink(color))).child(title);
         let (grey, blue, amber, red) = (ui.text_dim, Rgb::hex(0x539BF5), Rgb::hex(0xC69026), ui.danger);
         for (ri, repo) in r.found.repos.iter().enumerate() {
-            if r.found.repos.len() > 1 {
-                list = list.child(div().mt_2().px_2().text_color(hsla(ui.text)).child(repo.name.clone()));
+            // Each repository by name when there are several, or one is not
+            // the tab's: changed elsewhere by the session, or not in Git.
+            if r.found.repos.len() > 1 || repo.outside || !repo.git {
+                let tag = |text: &'static str, color: Rgb| div().flex_none().px_1().rounded_sm().bg(hsla_alpha(color, 0.15)).text_size(px(10.0 * z)).text_color(hsla(ui.ink(color))).child(text);
+                list = list.child(
+                    div()
+                        .id(("review-repo", ri))
+                        .debug_selector(move || format!("review-repo-{ri}"))
+                        .mt_2()
+                        .px_2()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .tooltip(menu::tooltip_text(shed_save::home_relative(&repo.repo.root)))
+                        .child(svg().path(icon(if repo.git { "branch" } else { "folder" })).size(px(12.0)).flex_none().text_color(hsla(ui.text_dim)))
+                        .child(div().flex_none().text_color(hsla(ui.text)).child(repo.name.clone()))
+                        .when(repo.outside, |d| d.child(tag("outside this tab's folders", amber)))
+                        .when(!repo.git, |d| d.child(tag("not in a Git repository", grey))),
+                );
             }
             let row = |i: usize, c: &Change, depth: Option<usize>| {
                 let selected = r.selected == Some(i);
@@ -742,6 +764,11 @@ impl AiView {
                 list = list.child(section(format!("NOT STAGED ({})", unstaged.len()), grey));
                 list = list.children(files(format!("{ri}|worktree"), unstaged));
             }
+            let files_now = mine(&|l| *l == Layer::File);
+            if !files_now.is_empty() {
+                list = list.child(section(format!("AS THEY ARE NOW ({})", files_now.len()), grey));
+                list = list.children(files(format!("{ri}|file"), files_now));
+            }
             let staged = mine(&|l| *l == Layer::Staged);
             if !staged.is_empty() {
                 list = list.child(section(format!("STAGED ({})", staged.len()), blue));
@@ -813,7 +840,7 @@ impl AiView {
                 let in_commit = mine(&|l| matches!(l, Layer::Committed { hash: h, .. } if *h == hash));
                 list = list.children(files(format!("{ri}|{hash}"), in_commit));
             }
-            if repo.base.is_none() && self.review_since(r.scope).is_some() {
+            if repo.git && repo.base.is_none() && self.review_since(r.scope).is_some() {
                 list = list.child(div().mt_2().px_2().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).child("Git's record does not go back to the start of this; commits are not shown."));
             }
         }
@@ -908,6 +935,7 @@ impl AiView {
             Layer::Staged => ("staged", Rgb::hex(0x539BF5)),
             Layer::Committed { pushed: false, .. } => ("committed, not pushed", Rgb::hex(0xC69026)),
             Layer::Committed { pushed: true, .. } => ("pushed", ui.danger),
+            Layer::File => ("not in Git: as it is now", ui.text_dim),
         };
         let path = c.path.clone();
         let remote = r.marks.is_some();
@@ -948,7 +976,7 @@ impl AiView {
                     this.review_op("Unstaging…", repo1.clone(), move |r| r.unstage(&p).map(|_| String::new()), cx);
                 })));
             }
-            Layer::Committed { .. } => {}
+            Layer::Committed { .. } | Layer::File => {}
         }
         // What changed and why, asked aside.
         let explaining = r.explaining.contains(&r.found.key(c));
@@ -975,7 +1003,12 @@ impl AiView {
         let lines = if let Some(Some((old, new))) = r.pictures.get(i) {
             div().flex_1().min_h_0().bg(hsla(ui.background)).child(crate::picture::pair(&format!("review-picture-{i}"), old.as_ref(), new.as_ref(), ui, 11.0 * z)).into_any_element()
         } else if c.hunks.is_empty() {
-            div().flex_1().p_3().text_color(hsla(ui.text_dim)).child("No differences in the text (a binary file, or only its mode).").into_any_element()
+            let why = match (&c.layer, c.code) {
+                (Layer::File, 'D') => "Not there any more.",
+                (Layer::File, _) => "Nothing to show: an empty or binary file.",
+                _ => "No differences in the text (a binary file, or only its mode).",
+            };
+            div().flex_1().p_3().text_color(hsla(ui.text_dim)).child(why).into_any_element()
         } else {
             let list = uniform_list("review-diff", count, cx.processor(|this, range, _, cx| this.render_review_rows(range, cx))).track_scroll(&r.diff_scroll).flex_1().min_h_0();
             crate::scrollbar::with_bar(list, crate::scrollbar::Source::uniform(&r.diff_scroll), &r.diff_bar, ui).flex_1().into_any_element()
@@ -1031,5 +1064,69 @@ impl AiView {
             .when(explaining, |d| d.child(div().mx_3().mt_2().text_size(px(12.0 * z)).text_color(hsla(ui.ink(self.accent))).child("Asking what changed here and why…")))
             .child(lines)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shed_model::{BenchId, TabId};
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+    }
+
+    fn repo(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+        for (k, v) in [("user.email", "t@example.com"), ("user.name", "T"), ("commit.gpgsign", "false")] {
+            git(dir, &["config", k, v]);
+        }
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-qm", "first"]);
+    }
+
+    /// A repository the session changed a file in, outside the tab's
+    /// folder, is in the review under a heading of its own.
+    #[gpui::test]
+    fn changes_outside_the_tabs_folders_are_reviewed_under_their_repository(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (work, other) = (dir.path().join("work"), dir.path().join("other"));
+        repo(&work);
+        repo(&other);
+        std::fs::write(work.join("a.txt"), "a, here\n").unwrap();
+        std::fs::write(other.join("b.txt"), "b\n").unwrap();
+        let folder = work.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let ai = shed_model::AiTab { folder, session: Some("s".into()), ..Default::default() };
+            AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), crate::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default(), cx)
+        });
+        let edit = shed_ai::Tool { name: "Write".into(), file: Some(other.join("b.txt").display().to_string()), result: Some("ok".into()), ..Default::default() };
+        view.update(cx, |v, _| {
+            v.entries = vec![shed_ai::Entry::User { text: "go".into(), images: 0, at: 0, pictures: Vec::new(), uuid: String::new() }, shed_ai::Entry::Tool(edit)];
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(Scope::Turn, window, cx)));
+        // (The review is read off the UI thread.)
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if view.read_with(cx, |v, _| v.review.as_ref().is_some_and(|r| r.loading.is_none())) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        view.read_with(cx, |v, _| {
+            let found = &v.review.as_ref().unwrap().found;
+            let repos: Vec<(&str, bool)> = found.repos.iter().map(|r| (r.name.as_str(), r.outside)).collect();
+            assert_eq!(repos, [("work", false), ("other", true)]);
+            assert_eq!(found.changes.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["a.txt", "b.txt"]);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-repo-1").is_some(), "the other repository's heading is drawn");
     }
 }
