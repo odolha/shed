@@ -51,6 +51,7 @@ const LOOKING = new Set<Call['type']>([
   'Browse',
   'RenderMarkdownPicture',
   'HighlightCode',
+  'ReadFileBytes',
 ]);
 
 const NAMED_COLORS: Record<string, string> = {
@@ -680,6 +681,9 @@ async function dispatch(call: Call): Promise<Reply> {
     case 'ReadFile':
       projectTabOf(call.content.tab);
       return { type: 'File', content: project.readFile(call.content.path) };
+    case 'ReadFileBytes':
+      projectTabOf(call.content.tab);
+      return { type: 'FileBytes', content: await project.fileBytes(call.content.path, call.content.offset ?? 0, call.content.len) };
     case 'WriteFile':
       projectTabOf(call.content.tab);
       project.filesChanged(project.writeFile(call.content.path, call.content.text));

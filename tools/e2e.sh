@@ -4,7 +4,8 @@
 # a keeper of its own (with a stand-in claude) and its link, pairs them with
 # `shed nexus join`, then drives the web app in a headless Chrome: signing in
 # with TOTP, the overview, a terminal, the logbook, a project's diff and file,
-# a README in its View (its diagram drawn by the workspace),
+# a README in its View (its diagram drawn by the workspace), a PDF that
+# cannot be shown downloaded (in pieces) and opened in a new tab,
 # an AI tab (and a file uploaded for it). Screenshots go to $E2E_DIR/shots. Cleans up after itself,
 # stopping only what it started.
 #
@@ -58,6 +59,8 @@ printf '# Demo\n\nA project for the end-to-end test.\n\n```mermaid\nflowchart LR
 printf 'fn main() {\n    println!("hello");\n}\n' > "$project/src/main.rs"
 printf 'crabs\n' > "$project/docs/🦀-emoji.md"
 printf 'one\ntwo\n' > "$project/notes.txt"
+# A file that cannot be shown, of three pieces (1 MB each) and a bit.
+python3 -c 'import sys; sys.stdout.buffer.write(b"%PDF-1.4\n" + bytes((i * 31 + 7) % 256 for i in range(2_200_000)))' > "$project/docs/manual.pdf"
 git -C "$project" init -q
 git -C "$project" add -A
 git -C "$project" commit -qm "First version"

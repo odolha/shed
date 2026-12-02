@@ -7,7 +7,7 @@
 
 import { spawn, execFileSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Browser } from './cdp.mjs';
 
@@ -311,6 +311,30 @@ async function main() {
     await browser.waitFor(`document.querySelector('shed-md-view h1')?.innerText.includes('Demo')`, 'the README in its View');
     await browser.waitFor(`document.querySelector('shed-md-view figure.drawn img')?.naturalWidth > 0`, 'the diagram, drawn', 30000);
     await browser.screenshot(`${SHOTS}/06-readme.png`);
+
+    say('the project: a PDF that cannot be shown, downloaded in pieces and opened');
+    await browser.click('shed-file-tree *', 'docs', 'the docs folder in the tree');
+    await browser.click('shed-file-tree *', 'manual.pdf', 'manual.pdf in the tree');
+    await browser.waitFor(`document.querySelector('shed-file-view .unshown')`, 'the PDF, not shown');
+    check(await browser.eval(`[...document.querySelectorAll('shed-file-view .unshown button')].map((b) => b.innerText.trim()).join() === 'Download,Open'`), 'a PDF offers Download and Open');
+    // No save dialog in a headless browser: the pieces are kept in memory and saved by the browser.
+    const downloads = `${DIR}/downloads`;
+    mkdirSync(downloads, { recursive: true });
+    await browser.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
+    await browser.eval('window.showSaveFilePicker = undefined');
+    await browser.click('shed-file-view .unshown button', 'Download', 'Download');
+    const saved = `${downloads}/manual.pdf`;
+    for (let i = 0; i < 200 && !(existsSync(saved) && !readdirSync(downloads).some((f) => f.endsWith('.crdownload'))); i++) await sleep(100);
+    const original = readFileSync(`${PROJECT}/docs/manual.pdf`);
+    check(existsSync(saved) && readFileSync(saved).equals(original), `the download is the file, byte for byte (${original.length} bytes, three pieces and a bit)`);
+    await browser.screenshot(`${SHOTS}/06-download.png`);
+    await browser.click('shed-file-view .unshown button', 'Open', 'Open');
+    let opened = null;
+    for (let i = 0; i < 100 && !opened; i++) {
+      await sleep(100);
+      opened = (await browser.send('Target.getTargets')).targetInfos.find((t) => t.type === 'page' && t.url.startsWith('blob:'));
+    }
+    check(opened, 'Open shows the PDF in a new tab (a blob: URL)');
 
     say('the AI tab: a prompt and the conversation (a stand-in claude)');
     await browser.goto(`${URL_}/w/${ws.id}/b/${bench}/t/${aiTab}`);

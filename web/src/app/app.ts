@@ -3,15 +3,19 @@ import { Router, RouterOutlet } from '@angular/router';
 import { LiveNotifications } from '../api/notifications';
 import { DialogHost } from '../ui/dialog';
 import { NoticesHost } from '../ui/notices';
+import { DownloadsBar } from './project/downloads-bar';
 
 @Component({
   selector: 'shed-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterOutlet, DialogHost, NoticesHost],
+  imports: [RouterOutlet, DialogHost, NoticesHost, DownloadsBar],
   template: `
     <router-outlet />
     <shed-dialog-host />
     <shed-notices />
+    @defer (on idle) {
+      <shed-downloads />
+    }
   `,
 })
 export class App {

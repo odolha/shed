@@ -1,7 +1,10 @@
 /**
  * A file of the project, read only: text with line numbers, coloured by the
- * workspace's highlights; pictures; a word on binary or too large files. A
- * small text file can be changed whole (`WriteFile`). A Markdown file opens
+ * workspace's highlights; pictures. Any file downloads (`Downloads`, in
+ * pieces); one that cannot be shown (binary, too large) offers Download, and
+ * Open in a new tab for kinds the browser shows safely (PDFs, pictures,
+ * sound, video, plain text). A small text file can be changed whole
+ * (`WriteFile`). A Markdown file opens
  * in its View (`MdView`), with Edit beside it: the mode is kept per file for
  * the session, and the View shows what is being edited, unsaved.
  */
@@ -30,6 +33,8 @@ import { Icon } from '../../ui/icon';
 import { Notices } from '../../ui/notices';
 import { Tooltip } from '../../ui/tooltip';
 import { pictureUrl } from '../shared/diff-view';
+import { Downloads, openableType } from './download';
+import { downloadPercent, downloadProgress } from './downloads-bar';
 import { type Segment, fileSize, highlightLine, splitPath } from './highlight';
 import { isMarkdown } from './md-doc';
 import { type MdOpen, MdView } from './md-view';
@@ -98,6 +103,9 @@ const mdModes = new Map<string, MdMode>();
           <shed-icon name="resize" [size]="15" />
         </button>
       }
+      <button class="btn small ghost dl" (click)="download()" [shedTip]="'download.tip' | t">
+        <shed-icon name="download" [size]="14" /><span class="label">{{ 'download.download' | t }}</span>
+      </button>
       <button class="icon-btn small" (click)="reload()" [shedTip]="'common.refresh' | t">
         <shed-icon name="refresh" [size]="15" />
       </button>
@@ -148,11 +156,37 @@ const mdModes = new Map<string, MdMode>();
               </div>
             }
           }
-          @case ('binary') {
-            <div class="empty">{{ 'project.binary' | t: { size: size(f.size) } }}</div>
-          }
-          @case ('tooLarge') {
-            <div class="empty">{{ 'project.tooLarge' | t: { size: size(f.size) } }}</div>
+          @default {
+            <div class="unshown">
+              <shed-icon name="file" [size]="40" />
+              <div>{{ (f.kind === 'binary' ? 'project.binary' : 'project.tooLarge') | t: { size: size(f.size) } }}</div>
+              <div class="dim small">{{ (openable() ? 'download.cannotShow' : 'download.cannotShowDownload') | t }}</div>
+              <div class="row actions">
+                <button class="btn primary" (click)="download()">
+                  <shed-icon name="download" [size]="15" />{{ 'download.download' | t }}
+                </button>
+                @if (openable()) {
+                  <button class="btn" (click)="openFile()" [shedTip]="'download.openTip' | t">
+                    <shed-icon name="external" [size]="15" />{{ 'download.open' | t }}
+                  </button>
+                }
+              </div>
+              @if (current(); as d) {
+                @if (d.error(); as e) {
+                  <div class="error-box small">{{ e }}</div>
+                } @else if (d.openUrl(); as url) {
+                  <a [href]="url" target="_blank" rel="noopener">{{ 'download.openLink' | t: { name: d.name } }}</a>
+                } @else if (d.state() === 'running') {
+                  <div class="progress">
+                    <div class="bar" role="progressbar" aria-valuemin="0" [attr.aria-valuemax]="d.size() ?? 0" [attr.aria-valuenow]="d.done()">
+                      <div class="fill" [style.width.%]="percent(d)"></div>
+                    </div>
+                    <span class="dim small nowrap">{{ progress(d) }}</span>
+                    <button class="btn small ghost" (click)="d.cancel()">{{ 'common.cancel' | t }}</button>
+                  </div>
+                }
+              }
+            </div>
           }
         }
       }
@@ -185,9 +219,43 @@ const mdModes = new Map<string, MdMode>();
       gap: 2px;
     }
     @media (max-width: 640px) {
-      .seg .label {
+      .seg .label,
+      .dl .label {
         display: none;
       }
+    }
+    .unshown {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 48px 16px;
+      text-align: center;
+    }
+    .unshown > shed-icon {
+      color: var(--text-dim);
+    }
+    .unshown .actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .progress {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: min(420px, 100%);
+    }
+    .progress .bar {
+      flex: 1 1 auto;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--hover);
+      overflow: hidden;
+    }
+    .progress .fill {
+      height: 100%;
+      background: var(--accent);
     }
     .body {
       flex: 1 1 auto;
@@ -274,6 +342,7 @@ export class FileView {
   private readonly notices = inject(Notices);
   private readonly clipboard = inject(Clipboard);
   private readonly dialogs = inject(Dialogs);
+  private readonly downloads = inject(Downloads);
   private readonly body = viewChild<ElementRef<HTMLElement>>('body');
 
   protected readonly file = signal<FileContent | null>(null);
@@ -290,6 +359,12 @@ export class FileView {
 
   protected readonly parts = computed(() => splitPath(this.path()));
   protected readonly pic = computed(() => pictureUrl(this.file()?.picture));
+  /** Opened in a new tab where it cannot be shown here: by its name, never the workspace's say. */
+  protected readonly openable = computed(() => openableType(this.path()) !== null);
+  /** This file's latest download, for its progress here. */
+  protected readonly current = computed(() => this.downloads.of(this.workspace(), this.tab(), this.path()));
+  protected readonly percent = downloadPercent;
+  protected readonly progress = downloadProgress;
   protected readonly md = computed(() => isMarkdown(this.path()) && this.file()?.kind === 'text');
   protected readonly unsaved = computed(() => this.editing() && this.draft() !== (this.file()?.text ?? ''));
   protected readonly canEdit = computed(() => {
@@ -342,6 +417,15 @@ export class FileView {
 
   protected size(bytes: number): string {
     return fileSize(bytes);
+  }
+
+  /** Saves the file (straight from the click: the save dialog needs it). */
+  protected download(): void {
+    this.downloads.save(this.workspace(), this.tab(), this.path());
+  }
+
+  protected openFile(): void {
+    this.downloads.open(this.workspace(), this.tab(), this.path());
   }
 
   protected reload(): void {

@@ -24,6 +24,7 @@ import { Icon } from '../../ui/icon';
 import { Menu, MenuTrigger } from '../../ui/menu';
 import { Notices } from '../../ui/notices';
 import { Tooltip } from '../../ui/tooltip';
+import { Downloads } from './download';
 import { parentOf } from './highlight';
 
 type FolderState = { entries: FolderEntry[] } | { loading: true } | { error: string };
@@ -124,6 +125,13 @@ function join(folder: string, name: string): string {
         </button>
         <div class="menu-sep"></div>
       }
+      @if (menuDir()) {
+        <button class="menu-item" disabled [title]="'download.foldersNot' | t">
+          <shed-icon name="download" />{{ 'download.foldersNot' | t }}
+        </button>
+      } @else {
+        <button class="menu-item" (click)="download()"><shed-icon name="download" />{{ 'download.download' | t }}</button>
+      }
       <button class="menu-item" (click)="copyPath()"><shed-icon name="copy" />{{ 'project.copyPath' | t }}</button>
     </shed-menu>
   `,
@@ -199,7 +207,10 @@ export class FileTree {
   private readonly folders = signal<Record<string, FolderState>>({});
   private readonly expanded = signal<Set<string>>(new Set());
   protected readonly menuFolder = signal<string | null>(null);
+  /** The menu is a folder's: no Download (files only). */
+  protected readonly menuDir = signal(false);
   private menuPath = '';
+  private readonly downloads = inject(Downloads);
 
   protected readonly canChange = computed(() => this.store.canChange(this.workspace()));
 
@@ -300,8 +311,14 @@ export class FileTree {
   protected onContext(e: MouseEvent, r: Row): void {
     e.preventDefault();
     this.menuPath = r.path;
+    this.menuDir.set(r.dir);
     this.menuFolder.set(this.canChange() ? (r.dir ? r.path : parentOf(r.path)) : null);
     this.rowMenu().openAt(e.clientX, e.clientY, e.currentTarget as HTMLElement);
+  }
+
+  /** Saves the file (straight from the click: the save dialog needs it). */
+  protected download(): void {
+    this.downloads.save(this.workspace(), this.tab(), this.menuPath);
   }
 
   protected async copyPath(): Promise<void> {

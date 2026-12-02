@@ -22,7 +22,7 @@ npm start        # the app on http://localhost:4200, /api proxied to the mock
 Sign in as `you` with the password `shed`; any six-digit code works but
 `000000`. The mock has a workspace `devbox` (two benches: terminals with a tiny
 fake shell, an AI tab with a scripted conversation, a sub-agent at work, Claude Code's notes and timers, files attached kept at a pretend path, a project tab with files and
-Git, whose README shows Markdown's View; a closed bench) and an offline `laptop`. A workspace `buildbox` asks to
+Git, whose README shows Markdown's View, and files that cannot be shown to download or open, `docs/manual.pdf` and a 6 MB `media/intro.mp4`, given in pieces a little slowly so the progress shows; a closed bench) and an offline `laptop`. A workspace `buildbox` asks to
 pair: approve it under Devices by typing its code `K7QF-2M9D`, or reject it
 from its row. Its switches:
 
@@ -81,7 +81,7 @@ year and revalidates the rest. See
 | `src/app/bench/` | A bench's page: tab bar, new tabs, folder picker, bench actions |
 | `src/app/ai/` | AI tabs: conversation (following its end, `follow.ts`), Markdown, permissions and questions, sub-agents and what waits, prompt, the settings sheet, sessions, review |
 | `src/app/terminal/` | Terminals from the screen's text: re-wrapping, keys, key bar |
-| `src/app/logbook/`, `project/`, `git/` | The logbook; project tabs (a Markdown file's View: `md-doc.ts` reads it into blocks, `md-view.ts` draws them, diagrams and math drawn by the workspace); Git |
+| `src/app/logbook/`, `project/`, `git/` | The logbook; project tabs (a Markdown file's View: `md-doc.ts` reads it into blocks, `md-view.ts` draws them, diagrams and math drawn by the workspace; downloads: `download.ts`, `downloads-bar.ts`); Git |
 | `src/app/setup/`, `login/`, `devices/`, `settings/` | The account, devices (with when a sign-in ends) and pairing, push |
 | `public/` | Service worker (push, notification clicks), manifest, icons |
 | `mock/` | The pretend nexus |
@@ -98,5 +98,22 @@ year and revalidates the rest. See
   strict Content-Security-Policy works: `default-src 'self'; img-src 'self' data:;
   style-src 'self' 'unsafe-inline'; connect-src 'self'` (Angular sets styles
   on elements, hence `unsafe-inline` for styles only).
+- Downloads (`project/download.ts`) ask for a file's pieces
+  (`ReadFileBytes`, 1 MB each, files up to 2 GB) one after another, the next
+  only once the last is written, and stop if the file changes meanwhile (its
+  size or last change differ from the first answer's). Where the browser has
+  `showSaveFilePicker` (Chrome, Edge) the dialog is asked for in the click and
+  the pieces go straight to that file, nothing held in memory; elsewhere they
+  are kept in memory and saved as a Blob through a temporary `a[download]`.
+  Open shows a file in a new tab from a Blob URL, only for kinds the app
+  itself lists by the file's name (`openableType`: PDFs, pictures but SVG,
+  sound, video, plain text), with that type whatever the workspace says: a
+  `blob:` URL has the app's origin, so HTML, SVG or XML there could run as the
+  app. The tab is opened in the click (the browser would block it after the
+  download) and shown the file when it is here; if it was blocked, the
+  download offers a link instead. Opened files are at most 512 MB (in
+  memory). The CSP needs nothing more: downloads are not fetched, and a
+  `blob:` document keeps the app's policy, under which Chrome's PDF viewer
+  works (`object-src 'none'` included).
 - A change that is visible updates `docs/user-guide.md`; a change in the
   API is made in `crates/shed-api` and regenerated, never here.

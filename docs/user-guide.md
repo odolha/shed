@@ -1789,6 +1789,15 @@ What the web app shows:
   (Ctrl+P), search in files, and **Changes**: stage, unstage or discard files
   and hunks (discarding asks), commit (or amend), branches, history, Fetch,
   Pull and Push. Files are read only, apart from small text files.
+  **Download** is above every file and on a file's right-click (or long
+  press) in the tree; a file that cannot be shown (a PDF, an archive, a
+  video, anything binary or too large) shows **Download** in its place and,
+  for PDFs, pictures, sound, video and plain text, **Open** (in a new tab of
+  the browser). Files come in pieces (up to 2 GB), with progress and
+  **Cancel** in the view and in a small list at the bottom right; in Chrome
+  and Edge you choose where to save first and the file is written there as
+  it comes, elsewhere the browser saves it when it is all here. Folders do
+  not download.
   **Markdown files** (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mdx`) open in
   **View**, drawn as on the desktop: headings, lists and tasks, tables
   (sideways scrolling when wide), code with its colours and **Copy**,
@@ -1826,6 +1835,8 @@ What the web app shows:
 ![An AI tab in the web app: a sub-agent and a background command as cards, what waits folded above the prompt](images/web/ai.png)
 
 ![A terminal tab in the web app: two panes, each re-flowed to its width](images/web/terminal.png)
+
+![A video that cannot be shown in the web app, downloading: Download and Open in its place, progress below and in the list at the bottom right](images/web/download.png)
 
 On a phone (a screen narrower than 700 pixels) the web app makes room:
 

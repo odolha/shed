@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import type { Call, FileContent, Reply } from '../../api/gen/api';
 import { WorkspacesStore } from '../../api/workspaces.store';
+import { Downloads } from './download';
 import { FileView } from './file-view';
 
 /** A workspace with one file of each kind, and what was asked of it. */
@@ -10,6 +11,8 @@ class FakeStore {
     'README.md': '# Title\n\nHello **world**, see [the guide](docs/guide.md#keys).\n\n```mermaid\ngraph TD; A-->B\n```\n',
     'src/main.rs': 'fn main() {}\n',
   };
+  /** Files that cannot be shown, by size. */
+  binaries: Record<string, number> = { 'docs/manual.pdf': 52_000, 'logo.svg': 3_000_000, 'page.html': 2_500_000 };
   canChange(): boolean {
     return true;
   }
@@ -17,6 +20,11 @@ class FakeStore {
     this.calls.push(call);
     switch (call.type) {
       case 'ReadFile': {
+        const big = this.binaries[call.content.path];
+        if (big !== undefined) {
+          const f: FileContent = { path: call.content.path, kind: call.content.path.endsWith('.pdf') ? 'binary' : 'tooLarge', size: big };
+          return f;
+        }
         const text = this.files[call.content.path] ?? '';
         const f: FileContent = { path: call.content.path, kind: 'text', text, lang: null, highlights: [], size: text.length };
         return f;
@@ -131,5 +139,43 @@ describe('FileView with a Markdown file', () => {
     expect(el.querySelector('shed-md-view')).toBeNull();
     expect(el.querySelector('button[aria-pressed]')).toBeNull();
     expect(el.textContent).toContain('fn main() {}');
+  });
+});
+
+describe('FileView with a file it cannot show', () => {
+  afterEach(() => TestBed.resetTestingModule());
+
+  function buttons(el: HTMLElement, where: string): string[] {
+    return [...el.querySelectorAll<HTMLButtonElement>(`${where} button`)].map((b) => b.textContent?.trim() ?? '');
+  }
+
+  it('offers Download and Open for a PDF', async () => {
+    const f = await open(new FakeStore(), 'docs/manual.pdf');
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('.unshown')?.textContent).toContain('A binary file (51 KB)');
+    expect(buttons(el, '.unshown .actions')).toEqual(['Download', 'Open']);
+    const downloads = TestBed.inject(Downloads);
+    const save = vi.spyOn(downloads, 'save').mockReturnValue(undefined as never);
+    const openIt = vi.spyOn(downloads, 'open').mockReturnValue(null);
+    [...el.querySelectorAll<HTMLButtonElement>('.unshown .actions button')][0].click();
+    [...el.querySelectorAll<HTMLButtonElement>('.unshown .actions button')][1].click();
+    expect(save).toHaveBeenCalledWith('w', 't', 'docs/manual.pdf');
+    expect(openIt).toHaveBeenCalledWith('w', 't', 'docs/manual.pdf');
+  });
+
+  it('offers only Download for kinds that could run as the page (SVG, HTML)', async () => {
+    for (const path of ['logo.svg', 'page.html']) {
+      const f = await open(new FakeStore(), path);
+      const el = f.nativeElement as HTMLElement;
+      expect(el.querySelector('.unshown')?.textContent).toContain('A large file');
+      expect(buttons(el, '.unshown .actions'), path).toEqual(['Download']);
+      f.destroy();
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('has Download in the header for every file', async () => {
+    const f = await open(new FakeStore(), 'src/main.rs');
+    expect(buttons(f.nativeElement, '.head')).toContain('Download');
   });
 });

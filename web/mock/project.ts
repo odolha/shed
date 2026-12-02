@@ -9,6 +9,7 @@ import type {
   Diff,
   DiffSource,
   Event,
+  FileBytes,
   FileContent,
   FileMatch,
   FolderEntry,
@@ -164,7 +165,30 @@ const PACKAGE_JSON = `{
 }
 `;
 
-type FileBody = { text: string } | { picture: string } | { binary: number };
+type FileBody = { text: string } | { picture: string } | { binary: number } | { bytes: Buffer };
+
+/** A small real PDF (one page of text), so Open shows something. */
+function samplePdf(): Buffer {
+  const text = 'BT /F1 24 Tf 72 720 Td (Shed: a pretend manual) Tj 0 -36 Td /F1 14 Tf (Downloaded in pieces from the workspace.) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let out = '%PDF-1.4\n';
+  const at: number[] = [];
+  objects.forEach((o, i) => {
+    at.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const a of at) out += `${String(a).padStart(10, '0')} 00000 n \n`;
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
 
 const files = new Map<string, FileBody>([
   ['README.md', { text: README }],
@@ -178,7 +202,11 @@ const files = new Map<string, FileBody>([
   ['docs/new.md', { text: '# Notes\n\nWhat changed this week.\n' }],
   ['assets/logo.png', { picture: gradientPng(96, 96, '#FF9A5A', '#F0475E') }],
   ['assets/font.bin', { binary: 18432 }],
+  ['docs/manual.pdf', { bytes: samplePdf() }],
+  ['media/intro.mp4', { binary: 6_500_000 }],
 ]);
+/** When each file last changed (Unix ms), for downloads. */
+const MODIFIED = Date.now() - 3_600_000;
 /** Folders with nothing listed in them, and ignored ones. */
 const emptyDirs = new Set<string>(['target']);
 const ignored = new Set<string>(['target']);
@@ -309,8 +337,42 @@ export function readFile(path: string): FileContent {
     return { path: p, kind: 'picture', picture: { mediaType: 'image/png', data: body.picture }, size: Math.round((body.picture.length * 3) / 4) };
   }
   if ('binary' in body) return { path: p, kind: 'binary', size: body.binary };
+  if ('bytes' in body) return { path: p, kind: 'binary', size: body.bytes.length };
   const lang = langOf(p);
   return { path: p, kind: 'text', text: body.text, lang, highlights: highlight(body.text, lang), size: Buffer.byteLength(body.text) };
+}
+
+/** A file's whole bytes, as the workspace would read them. */
+function bytesOf(body: FileBody): Buffer {
+  if ('text' in body) return Buffer.from(body.text);
+  if ('picture' in body) return Buffer.from(body.picture, 'base64');
+  if ('bytes' in body) return body.bytes;
+  const out = Buffer.alloc(body.binary);
+  for (let i = 0; i < out.length; i++) out[i] = (i * 31 + 7) & 0xff;
+  return out;
+}
+
+const MEDIA: Record<string, string> = { pdf: 'application/pdf', png: 'image/png', mp4: 'video/mp4', md: 'text/markdown', json: 'application/json' };
+
+/** A piece of a file (`ReadFileBytes`): a little slow, so progress shows. */
+export async function fileBytes(path: string, offset: number, len: number): Promise<FileBytes> {
+  const p = clean(path);
+  if (!p || allDirs().has(p)) throw new Fail('invalid', 'that is a folder: only files download');
+  const body = files.get(p);
+  if (!body) throw new Fail('notFound', `no file ${p}`);
+  const all = bytesOf(body);
+  if (!Number.isInteger(offset) || offset < 0 || offset > all.length) throw new Fail('invalid', `the file has ${all.length} bytes, not ${offset}`);
+  const piece = all.subarray(offset, offset + Math.min(len, 1_048_576));
+  if (piece.length) await sleep(120);
+  const ext = /\.([^./]+)$/.exec(p)?.[1]?.toLowerCase() ?? '';
+  return {
+    data: piece.toString('base64'),
+    offset,
+    size: all.length,
+    modified: MODIFIED,
+    mediaType: MEDIA[ext] ?? 'application/octet-stream',
+    done: offset + piece.length >= all.length,
+  };
 }
 
 export function fileText(path: string): string | null {

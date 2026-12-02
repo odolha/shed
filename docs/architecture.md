@@ -1796,7 +1796,15 @@ their tab, and pushes when no app is in view are the service worker's
 (`public/sw.js`). Its own list preferences stay in the browser
 (`localStorage`: "Hide parked benches" is `shed.hideParked`); parking itself is
 the `SetParked` call, the bench's `parked` comes in the state. `web/mock/` is a
-pretend nexus to develop against.
+pretend nexus to develop against. Downloads (`project/download.ts`) ask for
+a file's pieces one after another; with `showSaveFilePicker` (asked for in
+the click) they are written straight to the chosen file, else kept and
+saved as a Blob through an `a[download]`. **Open** shows a file in a new tab
+from a Blob URL only for kinds the app lists by name (`openableType`: PDFs,
+pictures but SVG, sound, video, plain text), typed by the app, never by the
+workspace: a `blob:` URL has the app's origin, so HTML or SVG there could
+run as the app. The CSP needs nothing more (a `blob:` document keeps the
+app's policy; Chrome's PDF viewer works under it).
 
 `browser/chrome/` is the browser extension (built into `shed`, written out by
 `shed browser setup`). `vendor/` holds the patched copies of `alacritty_terminal`, `gpui_ce_wgpu`,
