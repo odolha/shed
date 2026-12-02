@@ -1754,7 +1754,11 @@ the ntfy app, and the app leaves UnifiedPush; ntfy's `Click` opens the
 connector library keeps the RFC 8291 keys and decrypts; the app hands the
 distributor's endpoint to `POST /api/v1/push/subscribe`. The app's own
 preferences (the theme, the lock, "Hide parked benches") are `Settings`, in
-SharedPreferences; Park and Unpark send `SetParked`.
+SharedPreferences; Park and Unpark send `SetParked`. Downloads (`data/Download.kt`,
+`ui/project/Downloads.kt`) write each piece as it comes into a MediaStore
+Downloads entry (minSdk 29: no permission), pending until whole and removed
+on failure or Cancel; **Open** is `ACTION_VIEW` on its `content://` URI
+with the workspace's media type and a read grant.
 
 ## The code
 

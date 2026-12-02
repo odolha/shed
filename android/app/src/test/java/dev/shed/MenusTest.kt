@@ -50,7 +50,7 @@ class MenusTest {
 
     @Test
     fun filesAndFolders() {
-        assertEquals(listOf(FileMenu.Open, FileMenu.CopyPath, FileMenu.CopyRelative), fileMenu(dir = false, expanded = false))
+        assertEquals(listOf(FileMenu.Open, FileMenu.Download, FileMenu.CopyPath, FileMenu.CopyRelative), fileMenu(dir = false, expanded = false))
         assertEquals(listOf(FileMenu.Open, FileMenu.CopyPath, FileMenu.CopyRelative), fileMenu(dir = true, expanded = false))
         assertEquals(listOf(FileMenu.Fold, FileMenu.CopyPath, FileMenu.CopyRelative), fileMenu(dir = true, expanded = true))
         assertEquals("/home/you/shed/src/main.rs", fullPath("/home/you/shed", "src/main.rs"))

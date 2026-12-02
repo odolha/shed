@@ -178,8 +178,15 @@
     <string name="project_copy_path">Copy Path</string>
     <string name="project_copy_relative">Copy Relative Path</string>
     <string name="project_fold">Fold</string>
-    <string name="project_binary">A binary file: not shown.</string>
-    <string name="project_too_large">Too large to show here.</string>
+    <string name="project_binary">This file cannot be shown here: download it to open it in another app.</string>
+    <string name="project_too_large">Too large to show here: download it to open it in another app.</string>
+    <string name="download">Download</string>
+    <string name="download_running">Downloading %1$s… %2$s</string>
+    <string name="download_of">%1$s of %2$s</string>
+    <string name="download_done">%1$s is in Downloads</string>
+    <string name="download_failed">%1$s did not download: %2$s</string>
+    <string name="download_changed">the file changed on the workspace while it was downloading; try again</string>
+    <string name="download_no_app">No app on this phone opens this kind of file; it is in Downloads.</string>
     <string name="md_view">View</string>
     <string name="md_text">Text</string>
     <string name="md_mode">View the file or its text</string>

@@ -1888,7 +1888,7 @@ still work.
 
 <img src="images/android/lock.png" alt="Shed locked on the phone" width="200"> <img src="images/android/settings-lock.png" alt="Settings: security alerts always on, and when the app locks" width="200"> <img src="images/android/devices.png" alt="Devices, with when each sign-in ends" width="200">
 
-<img src="images/android/markdown.png" alt="A README in its View: an alert, coloured code, a table and a diagram" width="200"> <img src="images/android/markdown-light.png" alt="The same in the light theme" width="200"> <img src="images/android/ai.png" alt="An AI tab on the phone" width="200"> <img src="images/android/ai-agent.png" alt="A sub-agent's sheet: what it was asked, its steps" width="200"> <img src="images/android/ai-settings.png" alt="The AI tab's settings sheet: model, effort, mode, follow, browser, folders" width="200"> <img src="images/android/review.png" alt="The review in the AI tab: a repository outside the tab's folders, and a question asked about a file" width="200"> <img src="images/android/terminal.png" alt="A terminal on the phone, re-wrapped, with text selected" width="200">
+<img src="images/android/markdown.png" alt="A README in its View: an alert, coloured code, a table and a diagram" width="200"> <img src="images/android/markdown-light.png" alt="The same in the light theme" width="200"> <img src="images/android/ai.png" alt="An AI tab on the phone" width="200"> <img src="images/android/ai-agent.png" alt="A sub-agent's sheet: what it was asked, its steps" width="200"> <img src="images/android/ai-settings.png" alt="The AI tab's settings sheet: model, effort, mode, follow, browser, folders" width="200"> <img src="images/android/review.png" alt="The review in the AI tab: a repository outside the tab's folders, and a question asked about a file" width="200"> <img src="images/android/terminal.png" alt="A terminal on the phone, re-wrapped, with text selected" width="200"> <img src="images/android/download.png" alt="A PDF the phone cannot show, downloaded: Open in its place and in the row at the bottom" width="200">
 
 - **Workspaces**: each linked computer, online or when it was last seen, with
   its benches (in their colours), how many AI tabs work or wait for you, and
@@ -1963,7 +1963,13 @@ still work.
   diagrams and math drawn by the workspace in the app's colours; tap a
   picture or diagram for its full size; links to the project's files open
   them, `#anchors` scroll, the web's open in the browser; **Text** shows the
-  file as text, and each file keeps its choice while the app runs) and **Git** (stage, unstage or discard by hunk, commit, history,
+  file as text, and each file keeps its choice while the app runs;
+  **Download** in a file's top bar and on a file's long press in the tree
+  saves it to the phone's **Downloads** (up to 2 GB, in pieces, with
+  progress and **Cancel** at the bottom), then offers **Open** in the
+  phone's app for it, a PDF in its PDF viewer; a file the app cannot show
+  has **Download** and then **Open** in its place; folders do not download)
+  and **Git** (stage, unstage or discard by hunk, commit, history,
   branches, fetch, pull, push; pull down to look again, as in **Devices**).
 - **Devices**: everything signed in or paired (with when a phone's or
   desktop's sign-in ends), revoking (with a code), and

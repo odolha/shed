@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -133,6 +134,14 @@ fun ProjectScreen(nav: NavController, ws: String, bench: Bench, tab: ApiTab, pro
     val home = workspaceState(ws)?.home.orEmpty()
     BackHandler(enabled = file != null) { file = null }
     val session = LocalSession.current
+    val context = LocalContext.current
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
+    val noApp = stringResource(R.string.download_no_app)
+    val download: (String) -> Unit = { path -> Downloads.start(context, session.socket, DownloadKey(ws, tab.id, path)) }
+    val openDone: (DownloadState.Done) -> Unit = { d ->
+        if (!openDownloaded(context, d.uri, d.mediaType)) scope.launch { snackbar.showSnackbar(noApp) }
+    }
     val refresh = remember { mutableIntStateOf(0) }
     LaunchedEffect(ws, tab.id) {
         session.socket.subscribe(ws, Topic.Project(ProjectTopic(tab.id))).collect {
@@ -146,6 +155,9 @@ fun ProjectScreen(nav: NavController, ws: String, bench: Bench, tab: ApiTab, pro
         accent = benchColor(bench.color),
         onBack = { if (file != null) file = null else nav.popBackStack() },
         actions = {
+            file?.let { open ->
+                IconButton(onClick = { download(open) }) { Icon(Icons.Default.Download, stringResource(R.string.download)) }
+            }
             IconButton(onClick = { quickOpen = true }) { Icon(Icons.Default.Search, stringResource(R.string.project_quick_open)) }
             IconButton(onClick = { nav.navigate(Routes.git(ws, tab.id)) }) { Icon(Icons.Default.AccountTree, stringResource(R.string.git_title)) }
         },
@@ -153,7 +165,8 @@ fun ProjectScreen(nav: NavController, ws: String, bench: Bench, tab: ApiTab, pro
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
             val open = file
             if (open != null) {
-                FileViewer(ws, tab.id, open, line, refresh.intValue, anchor) { path, at ->
+              Box(Modifier.weight(1f)) {
+                FileViewer(ws, tab.id, open, line, refresh.intValue, anchor, { download(open) }, openDone) { path, at ->
                     // A link in a Markdown file: another file, at a heading or a line (`#L12`).
                     val lineAt = at?.let { Regex("^L(\\d+)").find(it) }?.groupValues?.get(1)?.toIntOrNull()
                     file = path
@@ -165,17 +178,21 @@ fun ProjectScreen(nav: NavController, ws: String, bench: Bench, tab: ApiTab, pro
                         anchor = at
                     }
                 }
+              }
             } else {
                 PrimaryTabRow(selectedTabIndex = page) {
                     Tab(page == 0, { page = 0 }, text = { Text(stringResource(R.string.project_files)) })
                     Tab(page == 1, { page = 1 }, text = { Text(stringResource(R.string.project_search)) })
                 }
-                if (page == 0) {
-                    FileTree(ws, tab.id, project.root, refresh.intValue) { file = it; line = 0; anchor = null }
-                } else {
-                    SearchPage(ws, tab.id) { path, at -> file = path; line = at; anchor = null }
+                Box(Modifier.weight(1f)) {
+                    if (page == 0) {
+                        FileTree(ws, tab.id, project.root, refresh.intValue, download) { file = it; line = 0; anchor = null }
+                    } else {
+                        SearchPage(ws, tab.id) { path, at -> file = path; line = at; anchor = null }
+                    }
                 }
             }
+            DownloadRows(ws, tab.id, openDone)
         }
     }
     if (quickOpen) {
@@ -189,6 +206,7 @@ private data class TreeRow(val path: String, val entry: FolderEntry, val depth: 
 enum class FileMenu(@StringRes override val label: Int) : MenuChoice {
     Open(R.string.open),
     Fold(R.string.project_fold),
+    Download(R.string.download),
     CopyPath(R.string.project_copy_path),
     CopyRelative(R.string.project_copy_relative),
     ;
@@ -196,21 +214,23 @@ enum class FileMenu(@StringRes override val label: Int) : MenuChoice {
     override val icon: ImageVector get() = when (this) {
         Open -> Icons.AutoMirrored.Filled.OpenInNew
         Fold -> Icons.Default.UnfoldLess
+        Download -> Icons.Default.Download
         CopyPath -> Icons.Default.ContentCopy
         CopyRelative -> Icons.Default.ContentCopy
     }
 }
 
-/** A file's menu (Open, the paths); a folder's (Open or Fold, the paths). */
+/** A file's menu (Open, Download, the paths); a folder's (Open or Fold, the paths: folders do not download). */
 fun fileMenu(dir: Boolean, expanded: Boolean): List<FileMenu> =
-    listOf(if (dir && expanded) FileMenu.Fold else FileMenu.Open, FileMenu.CopyPath, FileMenu.CopyRelative)
+    if (dir) listOf(if (expanded) FileMenu.Fold else FileMenu.Open, FileMenu.CopyPath, FileMenu.CopyRelative)
+    else listOf(FileMenu.Open, FileMenu.Download, FileMenu.CopyPath, FileMenu.CopyRelative)
 
 /** A project's file by its path inside the project, as the workspace has it. */
 fun fullPath(root: String, path: String): String =
     if (path.isEmpty()) root else root.trimEnd('/') + "/" + path.trimStart('/')
 
 @Composable
-private fun FileTree(ws: String, tab: String, root: String, version: Int, onOpen: (String) -> Unit) {
+private fun FileTree(ws: String, tab: String, root: String, version: Int, onDownload: (String) -> Unit, onOpen: (String) -> Unit) {
     val session = LocalSession.current
     val shed = LocalShed.current
     val context = LocalContext.current
@@ -293,6 +313,7 @@ private fun FileTree(ws: String, tab: String, root: String, version: Int, onOpen
             ChoiceMenu(menuFor == row.path, fileMenu(row.entry.dir, row.path in expanded), onDismiss = { menuFor = null }) {
                 when (it) {
                     FileMenu.Open, FileMenu.Fold -> toggle(row)
+                    FileMenu.Download -> onDownload(row.path)
                     FileMenu.CopyPath -> copyText(fullPath(root, row.path))
                     FileMenu.CopyRelative -> copyText(row.path)
                 }
@@ -329,7 +350,17 @@ fun highlightLine(text: String, highlights: List<Highlight>, shed: ShedColors): 
 }
 
 @Composable
-private fun FileViewer(ws: String, tab: String, path: String, line: Int, version: Int, anchor: String?, onOpen: (String, String?) -> Unit) {
+private fun FileViewer(
+    ws: String,
+    tab: String,
+    path: String,
+    line: Int,
+    version: Int,
+    anchor: String?,
+    onDownload: () -> Unit,
+    onOpenDownload: (DownloadState.Done) -> Unit,
+    onOpen: (String, String?) -> Unit,
+) {
     val session = LocalSession.current
     val context = LocalContext.current
     val shed = LocalShed.current
@@ -346,8 +377,13 @@ private fun FileViewer(ws: String, tab: String, path: String, line: Int, version
     val c = content ?: return if (error != null) EmptyNote(error!!) else Loading()
     when (c.kind) {
         FileKind.Picture -> c.picture?.let { PictureView(it, Modifier.fillMaxWidth().padding(8.dp)) }
-        FileKind.Binary -> EmptyNote(stringResource(R.string.project_binary))
-        FileKind.TooLarge -> EmptyNote(stringResource(R.string.project_too_large))
+        FileKind.Binary, FileKind.TooLarge -> CannotShow(
+            stringResource(if (c.kind == FileKind.Binary) R.string.project_binary else R.string.project_too_large),
+            c.size.toLong(),
+            DownloadKey(ws, tab, path),
+            onDownload,
+            onOpenDownload,
+        )
         FileKind.Text -> Column(Modifier.fillMaxSize()) {
             val markdown = Markdown.isMarkdown(path)
             // A Markdown file: View (drawn) or its text, kept per file; a heading asked for shows in View.
