@@ -425,7 +425,8 @@ impl AiView {
         self.settings.config.git.tree = tree;
         self.base.config.git.tree = tree;
         if let Some(state) = cx.try_global::<crate::state::AppHandle>().and_then(|h| h.0.upgrade()) {
-            state.update(cx, |state, cx| state.set_config_value(Some("git"), "tree", tree.into(), cx));
+            // After this update: applying the settings updates this view too.
+            cx.defer(move |cx| state.update(cx, |state, cx| state.set_config_value(Some("git"), "tree", tree.into(), cx)));
         }
         cx.notify();
     }

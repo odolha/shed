@@ -330,8 +330,10 @@ impl ProjectView {
                 view.update(cx, |v, cx| v.set_wrap(wrap, cx));
             }
         }
+        // Saved and spread after this update: applying the settings updates
+        // every project view, this one too, which cannot happen inside it.
         if let Some(state) = cx.try_global::<crate::state::AppHandle>().and_then(|h| h.0.upgrade()) {
-            state.update(cx, |state, cx| state.set_config_value(Some("editor"), "wrap", wrap.into(), cx));
+            cx.defer(move |cx| state.update(cx, |state, cx| state.set_config_value(Some("editor"), "wrap", wrap.into(), cx)));
         }
         cx.notify();
     }
@@ -2348,6 +2350,35 @@ mod tests {
             v.create_entry(&root, "../outside.txt", false, cx);
             assert!(!root.parent().unwrap().join("outside.txt").exists());
         });
+    }
+
+    /// Wrap (and the other toggles that are settings) saved from inside the
+    /// view: applying the settings updates every project view, this one too,
+    /// so it happens after the view's own update, not inside it (it panicked).
+    #[gpui::test]
+    fn wrap_is_saved_without_updating_the_view_twice(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: this test's own temp folder; nothing else here reads the real one.
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.path().join("config")) };
+        let root = dir.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let state = cx.new(|_| crate::state::AppState::new(KeeperConn::detached(), Settings::default()));
+        cx.update(|cx| cx.set_global(crate::state::AppHandle(state.downgrade())));
+        let project = Project { root: root.clone(), ..Default::default() };
+        let tab = TabId::new();
+        let (view, cx) = cx.add_window_view(|_, cx| ProjectView::new(BenchId::new(), tab, &project, Rgb::hex(0xFF8A57), KeeperConn::detached(), Settings::default(), None, cx));
+        state.update(cx, |s, _| {
+            s.projects.insert(tab, view.clone());
+        });
+        view.update(cx, |v, cx| v.set_wrap(true, cx));
+        cx.run_until_parked();
+        let saved = std::fs::read_to_string(shed_model::config::Config::path()).unwrap();
+        assert!(saved.contains("wrap = true"), "{saved}");
+        assert!(view.read_with(cx, |v, _| v.settings.config.editor.wrap));
     }
 
     /// Close Others, Close to the Right and Close All, on files without
