@@ -816,8 +816,12 @@ terminal of the bench.
 - **After a turn**, the files it changed are listed above the prompt: click one to
   see its diff in its project tab, ready to stage or throw away. When Claude keeps
   a task list, it shows there too.
-- **Review** (**Review…** beside those files, **Review Changes** in the **⋯**
-  menu, or Ctrl+Shift+R) shows, in place of the conversation, everything that
+- **Conversation | Review**, under the session's title, switches between the
+  conversation and its review; **Review** counts the changes there are to
+  review (read again when a turn ends). **Review…** beside the files a turn
+  changed, **Review Changes** in the **⋯** menu and Ctrl+Shift+R open it too
+  (Ctrl+Shift+R again, Escape, or **Conversation** go back).
+- **Review** shows, in place of the conversation, everything that
   changed in the repositories the tab works in, during **This turn** or **This
   session**, whatever did it: Claude may have staged, committed or even pushed
   some of it. Repositories elsewhere that the session changed files in (its
@@ -1282,7 +1286,7 @@ the file, Ctrl+Shift+V switches a Markdown file between View and Edit; in its
 file tree F2 renames, Delete deletes (to the trash), Ctrl+X, Ctrl+C and Ctrl+V
 cut, copy and paste files and folders; and the
 editor's own keys are listed under [Project tabs](#project-tabs).
-In an **AI tab**: Ctrl+Shift+R opens the review, Ctrl+Enter sends (or queues while Claude works), Enter breaks the line, Ctrl+Up and Ctrl+Down
+In an **AI tab**: Ctrl+Shift+R opens the review (and closes it again), Ctrl+Enter sends (or queues while Claude works), Enter breaks the line, Ctrl+Up and Ctrl+Down
 go through earlier prompts, Escape stops a turn, Ctrl+F finds in the conversation.
 `new_project_tab` can be bound to a key in `[keys]`. On macOS, Cmd takes Ctrl's
 place in these.
@@ -1754,8 +1758,8 @@ What the web app shows:
   are behind the sliders beside **Send** (see below). The clock button lists the
   sessions (draft sessions first; double-click to rename; right-click for
   **Delete Session…**, which asks first and moves its files to Shed's trash,
-  as in the window); **Review** shows
-  what Claude changed, with **Viewed** and **Explain**.
+  as in the window); **Conversation | Review** at the top switches to what
+  Claude changed (counted once read), with **Viewed** and **Explain**.
 - **Terminals** show the text of the screen, re-flowed to the width of the
   browser, so a shell's output reads well on a phone; full-screen programs
   (vim, htop) show as they are, scaled to fit or panned. Scroll up for older
@@ -1907,7 +1911,7 @@ still work.
   background command · 2 timers`) that opens to the list. Tap an agent for its
   sheet, a timer for what it will tell Claude. While Claude works, messages
   queue. Drafts, sessions, and **Review** with Viewed and **Explain** are there
-  too. Your messages have **Copy** beside their time; a long press offers
+  too: **Conversation | Review** under the top bar switches between them. Your messages have **Copy** beside their time; a long press offers
   Copy, **Select Text…** (to copy a part), Edit and Resend…, Send Again and
   Revert…; on a session in the sessions list, Rename… and Delete Session…
   (asks first).

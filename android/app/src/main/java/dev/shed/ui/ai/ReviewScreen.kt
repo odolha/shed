@@ -64,9 +64,21 @@ import dev.shed.ui.theme.Mono
 import dev.shed.ui.workspaceState
 import kotlinx.coroutines.launch
 
-/** What Claude changed in the tab's repositories: diffs, Viewed marks, explanations. */
+/** What Claude changed, on a screen of its own (the AI tab shows it in place, under Review). */
 @Composable
 fun ReviewScreen(nav: NavController, ws: String, tab: String) {
+    ShedScaffold(title = stringResource(R.string.ai_review), onBack = { nav.popBackStack() }) { padding ->
+        ReviewPanel(ws, tab, Modifier.padding(padding))
+    }
+}
+
+/**
+ * What Claude changed in the tab's repositories (and elsewhere): diffs,
+ * Viewed marks, explanations. [onCount] hears how many changes there are
+ * each time it is read.
+ */
+@Composable
+fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount: (Int) -> Unit = {}) {
     val session = LocalSession.current
     val context = LocalContext.current
     val shed = LocalShed.current
@@ -84,8 +96,10 @@ fun ReviewScreen(nav: NavController, ws: String, tab: String) {
 
     LaunchedEffect(refresh) {
         try {
-            review = (session.socket.call(ws, Call.AiReview(TabOnly(tab)), 60_000) as? Reply.Review)?.content
+            val r = (session.socket.call(ws, Call.AiReview(TabOnly(tab)), 60_000) as? Reply.Review)?.content
+            review = r
             error = null
+            if (r != null) onCount(r.repos.sumOf { it.changes.size })
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             error = errorText(context, e)
@@ -120,11 +134,14 @@ fun ReviewScreen(nav: NavController, ws: String, tab: String) {
     }
 
     val all = review?.repos.orEmpty().flatMap { it.changes }
-    ShedScaffold(
-        title = stringResource(R.string.ai_review),
-        subtitle = if (all.isNotEmpty()) stringResource(R.string.review_viewed, all.count { it.viewed }, all.size) else null,
-        onBack = { nav.popBackStack() },
-        actions = {
+    Column(modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (all.isNotEmpty()) stringResource(R.string.review_viewed, all.count { it.viewed }, all.size) else "",
+                color = shed.textDim,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
             if (canChange && all.isNotEmpty()) {
                 TextButton(onClick = { explain(all.map { it.key }) }) {
                     Icon(Icons.Default.AutoAwesome, null)
@@ -133,14 +150,13 @@ fun ReviewScreen(nav: NavController, ws: String, tab: String) {
                 }
             }
             IconButton(onClick = { refresh++ }) { Icon(Icons.Default.Refresh, stringResource(R.string.refresh)) }
-        },
-    ) { padding ->
+        }
         val r = review
         when {
-            r == null && error != null -> EmptyNote(error!!, Modifier.padding(padding))
-            r == null -> Loading(Modifier.padding(padding))
-            all.isEmpty() -> EmptyNote(stringResource(R.string.review_none), Modifier.padding(padding))
-            else -> LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 32.dp)) {
+            r == null && error != null -> EmptyNote(error!!)
+            r == null -> Loading()
+            all.isEmpty() -> EmptyNote(stringResource(R.string.review_none))
+            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
                 for (repo in r.repos) {
                     if (repo.changes.isEmpty()) continue
                     item(key = "repo-" + repo.root) { SectionTitle(repoTitle(repo, home)) }

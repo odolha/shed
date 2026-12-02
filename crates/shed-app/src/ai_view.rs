@@ -223,6 +223,12 @@ pub struct AiView {
     entry_views: HashMap<usize, Entity<EntryView>>,
     /// Reviewing what Claude changed, in place of the conversation.
     review: Option<review::Review>,
+    /// The scope the review was last shown in (the switch opens it so).
+    review_scope: review::Scope,
+    /// How many changes there are to review in that scope, for the switch
+    /// (read again when a turn ends; `None` until read).
+    review_count: Option<usize>,
+    count_task: Option<Task<()>>,
     /// A session being renamed: its id, and the field with its name.
     renaming: Option<(String, Entity<LineEditor>, Subscription)>,
     /// The field is in the title above the conversation, not in the list.
@@ -468,6 +474,9 @@ impl AiView {
             open_families: HashSet::new(),
             entry_views: HashMap::new(),
             review: None,
+            review_scope: review::Scope::Turn,
+            review_count: None,
+            count_task: None,
             renaming: None,
             renaming_title: false,
             sessions_task: None,
@@ -622,6 +631,10 @@ impl AiView {
         }
         self.open_steps.retain(|(e, _)| *e < from);
         self.set_status(status, cx);
+        // A conversation shown anew: how much there is to review in it.
+        if from == 0 {
+            self.count_review(cx);
+        }
         self.try_jump(cx);
     }
 
@@ -645,6 +658,7 @@ impl AiView {
         self.status = status;
         if finished {
             self.load_sessions(cx);
+            self.count_review(cx);
             // Files Claude made in the turn: links to them, now they exist.
             self.file_exists.clear();
             self.file_lookups.clear();
@@ -888,7 +902,7 @@ impl AiView {
         let conversation = self.transcript_markdown();
         let prompt = self.prompt.read(cx).buffer.text();
         vec![
-            menu::item("Review Changes", |this: &mut Self, window, cx| this.open_review(review::Scope::Turn, window, cx)).icon("branch"),
+            menu::item("Review Changes", |this: &mut Self, window, cx| this.open_review(this.review_scope, window, cx)).icon("branch"),
             menu::item("Find in the Conversation…", |this: &mut Self, window, cx| this.open_find(window, cx)).icon("search"),
             if self.ai.browser {
                 menu::item("Disconnect from the Browser", |this: &mut Self, _, _| this.set_browser(false)).icon("globe")
@@ -1414,7 +1428,7 @@ impl AiView {
             "escape" if self.status.state != AiState::Idle => self.stop(),
             "f" if sec => self.open_find(window, cx),
             // Ctrl+Shift+R: the review of what changed.
-            "r" if sec && ks.modifiers.shift => self.open_review(review::Scope::Turn, window, cx),
+            "r" if sec && ks.modifiers.shift => self.open_review(self.review_scope, window, cx),
             // (Ctrl+Shift+arrows go from message to message.)
             "up" | "down" if sec && !ks.modifiers.shift => {
                 let prompts: Vec<&String> = self.entries.iter().filter_map(|e| if let Entry::User { text, .. } = e { Some(text) } else { None }).collect();
@@ -3665,7 +3679,70 @@ impl AiView {
                             }),
                     ),
             )
-            .child(chips)
+            .child(div().flex().items_center().gap_3().child(self.render_switch(ui, cx)).child(chips.flex_1().min_w_0()))
+    }
+
+    /// Conversation | Review: which the tab shows, always in reach; the
+    /// review's count of changes beside it.
+    fn render_switch(&self, ui: &UiColors, cx: &mut Context<Self>) -> impl IntoElement {
+        let (accent, z) = (self.accent, self.z());
+        let reviewing = self.review.is_some();
+        // (Set as the review is read, too.)
+        let count = self.review_count;
+        let segment = |id: &'static str, glyph: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(on, |d| d.bg(hsla_alpha(accent, 0.22)).text_color(hsla(ui.text)))
+                .when(!on, |d| d.text_color(hsla(ui.text_dim)).hover(|s| s.bg(hsla(ui.tab_hover))))
+                .child(svg().path(icon(glyph)).size(px(12.0)).flex_none().text_color(hsla(if on { ui.ink(accent) } else { ui.text_dim })))
+                .child(label)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .gap_0p5()
+            .p_0p5()
+            .rounded_md()
+            .bg(hsla(ui.tab_active))
+            .text_size(px(12.0 * z))
+            .child(
+                segment("ai-switch-conversation", "ai", "Conversation", !reviewing)
+                    .tooltip(menu::tooltip("The conversation with Claude (Escape from the review)"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.review.is_some() {
+                            this.close_review(window, cx);
+                        }
+                    })),
+            )
+            .child(
+                segment("ai-switch-review", "branch", "Review", reviewing)
+                    .tooltip(menu::tooltip("What changed in this turn or session, to review (Ctrl+Shift+R)"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.review.is_none() {
+                            this.open_review(this.review_scope, window, cx);
+                        }
+                    }))
+                    .when_some(count.filter(|n| *n > 0), |d, n| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "ai-switch-count".into())
+                                .px_1()
+                                .rounded_md()
+                                .bg(hsla_alpha(accent, 0.3))
+                                .text_size(px(10.5 * z))
+                                .text_color(hsla(ui.ink(accent)))
+                                .child(n.to_string()),
+                        )
+                    }),
+            )
     }
 
     fn render_footer(&self, ui: &UiColors, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4156,7 +4233,7 @@ impl AiView {
                     .cursor_pointer()
                     .hover(|s| s.bg(hsla_alpha(accent, 0.3)))
                     .tooltip(menu::tooltip("Every change of this turn or the session: not staged, staged, committed, pushed"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_review(review::Scope::Turn, window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_review(this.review_scope, window, cx)))
                     .child(svg().path(icon("branch")).size(px(12.0)).text_color(hsla(ui.ink(accent))))
                     .child("Review…"),
             );
@@ -4367,8 +4444,8 @@ impl Render for AiView {
                     .h_full()
                     .flex()
                     .flex_col()
+                    .child(self.render_header(&ui, cx))
                     .when(self.review.is_some(), |d| d.child(self.render_review(&ui, cx)))
-                    .when(self.review.is_none(), |d| d.child(self.render_header(&ui, cx)))
                     .when(self.review.is_none(), |d| d.child(if empty {
                         div()
                             .flex_1()

@@ -96,6 +96,7 @@ impl AiView {
         if let Some(r) = &mut self.review {
             // Another workspace reviews the whole session only.
             r.scope = if self.remote.is_some() { Scope::Session } else { scope };
+            self.review_scope = r.scope;
             let focus = r.focus.clone();
             window.focus(&focus, cx);
         }
@@ -134,6 +135,7 @@ impl AiView {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                this.review_count = Some(found.changes.len());
                 if let Some(r) = &mut this.review {
                     let keep = r.selected.and_then(|i| r.found.changes.get(i)).map(|c| (c.repo, c.layer.clone(), c.path.clone()));
                     r.found = found;
@@ -181,6 +183,7 @@ impl AiView {
                     r.loading = None;
                     match read {
                         Ok((found, pictures, marks)) => {
+                            this.review_count = Some(found.changes.len());
                             let keep = r.selected.and_then(|i| r.found.changes.get(i)).map(|c| (c.repo, c.layer.clone(), c.path.clone()));
                             r.found = found;
                             r.pictures = pictures;
@@ -200,6 +203,27 @@ impl AiView {
             r.loading = Some(task);
         }
         cx.notify();
+    }
+
+    /// Counts the changes to review in the last scope shown, for the
+    /// switch above the conversation (this PC's tabs; another workspace's
+    /// counts when its review is read).
+    pub(super) fn count_review(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_some() || self.review.is_some() || self.ai.session.is_none() {
+            return;
+        }
+        let scope = self.review_scope;
+        let (dirs, since) = (shed_review::dirs(&self.ai), self.review_since(scope));
+        let touched = shed_review::touched(&self.entries, scope, &self.ai.folder);
+        self.count_task = Some(cx.spawn(async move |this, cx| {
+            let n = cx.background_executor().spawn(async move { shed_review::read_with(dirs, touched, since).changes.len() }).await;
+            this.update(cx, |this, cx| {
+                this.review_count = Some(n);
+                this.count_task = None;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// A change's place in the review, by reference.
@@ -303,8 +327,11 @@ impl AiView {
         }
         let n = r.found.changes.len();
         let at = r.selected.unwrap_or(0);
+        let sec = e.keystroke.modifiers.secondary();
         match e.keystroke.key.as_str() {
             "escape" => self.close_review(window, cx),
+            // Ctrl+Shift+R again: back to the conversation.
+            "r" if sec && e.keystroke.modifiers.shift => self.close_review(window, cx),
             "down" | "j" if n > 0 => self.review_select((at + 1).min(n - 1), cx),
             "up" | "k" if n > 0 => self.review_select(at.saturating_sub(1), cx),
             "space" if n > 0 => self.toggle_viewed(at, cx),
@@ -607,8 +634,6 @@ impl AiView {
             .py_1p5()
             .border_b_1()
             .border_color(hsla(ui.divider))
-            .child(svg().path(icon("branch")).size(px(14.0)).text_color(hsla(ui.ink(accent))))
-            .child(div().text_color(hsla(ui.text)).child("Review"))
             .child(div().flex().gap_0p5().p_0p5().rounded_md().bg(hsla(ui.tab_active)).text_size(px(12.0 * z)).child(scope_button("review-turn", "This turn", Scope::Turn)).child(scope_button("review-session", "This session", Scope::Session)))
             .child(div().flex_1())
             .when_some(r.busy.clone().or(r.loading.as_ref().map(|_| "Reading…".to_string())), |d, b| d.child(div().text_color(hsla(ui.ink(accent))).child(b)))
@@ -637,18 +662,7 @@ impl AiView {
                     .tooltip(menu::tooltip(if tree { "Show the files in a flat list" } else { "Show the files by folder" }))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_review_tree(!tree, cx)))
                     .child(svg().path(icon(if tree { "view-list" } else { "folder" })).size(px(13.0)).text_color(hsla(ui.text_dim)))
-            })
-            .child(
-                div()
-                    .id("review-close")
-                    .p_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hsla(ui.tab_hover)))
-                    .tooltip(menu::tooltip("Back to the conversation (Escape)"))
-                    .on_click(cx.listener(|this, _, window, cx| this.close_review(window, cx)))
-                    .child(svg().path(icon("close")).size(px(14.0)).text_color(hsla(ui.text_dim))),
-            );
+            });
 
         // The list: per repository, what is not staged, staged, then each commit.
         let mut list = div().id("review-list").flex_none().w(px(300.0)).h_full().overflow_y_scroll().border_r_1().border_color(hsla(ui.divider)).py_1().flex().flex_col();
@@ -1128,5 +1142,68 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("review-repo-1").is_some(), "the other repository's heading is drawn");
+    }
+
+    fn settle(view: &Entity<AiView>, cx: &mut gpui::VisualTestContext) {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if view.read_with(cx, |v, _| v.count_task.is_none() && v.review.as_ref().is_none_or(|r| r.loading.is_none())) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+        let modifiers = gpui::Modifiers::none();
+        let button = gpui::MouseButton::Left;
+        cx.simulate_event(gpui::MouseDownEvent { position: at, modifiers, button, click_count: 1, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { position: at, modifiers, button, click_count: 1 });
+        cx.run_until_parked();
+    }
+
+    /// Conversation | Review above the conversation: the review a click
+    /// away, its count of changes beside it, and back again; Ctrl+Shift+R
+    /// goes there and back too.
+    #[gpui::test]
+    fn the_switch_goes_between_the_conversation_and_the_review(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        repo(&work);
+        std::fs::write(work.join("a.txt"), "a, here\n").unwrap();
+        std::fs::write(work.join("b.txt"), "b\n").unwrap();
+        let folder = work.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let ai = shed_model::AiTab { folder, session: Some("s".into()), ..Default::default() };
+            AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), crate::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default(), cx)
+        });
+        cx.update(|window, _| window.activate());
+        // The conversation shown: the changes are counted for the switch.
+        view.update(cx, |v, cx| v.count_review(cx));
+        settle(&view, cx);
+        assert_eq!(view.read_with(cx, |v, _| v.review_count), Some(2));
+        assert!(cx.debug_bounds("ai-switch-count").is_some(), "the count is beside Review");
+
+        click(cx, "ai-switch-review");
+        settle(&view, cx);
+        view.read_with(cx, |v, _| assert_eq!(v.review.as_ref().map(|r| r.found.changes.len()), Some(2)));
+        assert!(cx.debug_bounds("ai-switch-conversation").is_some(), "the switch stays above the review");
+        click(cx, "ai-switch-conversation");
+        assert!(view.read_with(cx, |v, _| v.review.is_none()));
+
+        // The keys: there, and back.
+        let key = if cfg!(target_os = "macos") { "cmd-shift-r" } else { "ctrl-shift-r" };
+        view.update_in(cx, |v, window, cx| window.focus(&v.focus_target(cx), cx));
+        cx.simulate_keystrokes(key);
+        settle(&view, cx);
+        assert!(view.read_with(cx, |v, _| v.review.is_some()));
+        cx.simulate_keystrokes(key);
+        assert!(view.read_with(cx, |v, _| v.review.is_none()));
     }
 }

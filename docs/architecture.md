@@ -769,7 +769,11 @@ status, every change goes into one of four layers (not staged, staged,
 committed, pushed), each with its diff. Its actions are Git commands
 (`apply` for hunks, `undo_commits` = `reset --soft`, `revert_staged` =
 `revert --no-commit`). Viewed marks are `AiTab.viewed`: a key per change and an
-FNV hash of its texts, so a change that differs since is not viewed.
+FNV hash of its texts, so a change that differs since is not viewed. The
+header's Conversation | Review switch (`AiView::render_switch`) shows how many
+changes there are: `count_review` reads the review in the background in the
+last scope shown when a conversation is shown and when a turn ends, and
+every read of the review sets it too.
 
 **Explain** asks aside (`shed_ai::aside`): the window runs `claude -p --resume
 <session> --fork-session --no-session-persistence` in plan mode, with Edit,

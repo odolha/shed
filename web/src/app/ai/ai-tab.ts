@@ -79,9 +79,31 @@ const PAGE = 150;
         </span>
       </div>
       <span class="grow"></span>
-      <button class="btn small" [class.on]="reviewing()" (click)="reviewing.set(!reviewing())" [shedTip]="'ai.review.open' | t">
-        <shed-icon name="eye" /><span class="review-label">{{ 'ai.review.open' | t }}</span>
-      </button>
+      <div class="seg" role="tablist" [attr.aria-label]="'ai.views' | t">
+        <button
+          role="tab"
+          class="btn small"
+          [class.on]="!reviewing()"
+          [attr.aria-selected]="!reviewing()"
+          (click)="reviewing.set(false)"
+          [shedTip]="'ai.conversation' | t"
+        >
+          <shed-icon name="ai" [size]="14" /><span class="review-label">{{ 'ai.conversation' | t }}</span>
+        </button>
+        <button
+          role="tab"
+          class="btn small"
+          [class.on]="reviewing()"
+          [attr.aria-selected]="reviewing()"
+          (click)="reviewing.set(true)"
+          [shedTip]="'ai.review.tip' | t"
+        >
+          <shed-icon name="eye" [size]="14" /><span class="review-label">{{ 'ai.review.open' | t }}</span>
+          @if (reviewCount()) {
+            <span class="chip accent count">{{ reviewCount() }}</span>
+          }
+        </button>
+      </div>
       <button class="icon-btn" [shedMenu]="more" [shedTip]="'common.more' | t"><shed-icon name="more" [size]="18" /></button>
       <shed-menu #more>
         <button class="menu-item" (click)="reviewing.set(true)"><shed-icon name="eye" />{{ 'ai.review.open' | t }}</button>
@@ -116,7 +138,7 @@ const PAGE = 150;
             [tab]="tabId()"
             [home]="home()"
             [canChange]="canChange()"
-            (back)="reviewing.set(false)"
+            (count)="reviewCount.set($event)"
           />
         } @else {
           <div class="view">
@@ -385,6 +407,15 @@ const PAGE = 150;
       flex-direction: column;
       flex: 1 1 auto;
       min-height: 0;
+    }
+    .seg {
+      display: inline-flex;
+      flex: none;
+      gap: 2px;
+    }
+    .seg .count {
+      height: 18px;
+      padding: 0 6px;
     }
     .head {
       display: flex;
@@ -780,6 +811,8 @@ export class AiTab {
   private measureFrame = 0;
   protected readonly sessionsOpen = signal(false);
   protected readonly reviewing = signal(false);
+  /** How many changes the review had when last read (for the switch). */
+  protected readonly reviewCount = signal(0);
   protected readonly draftsOpen = signal(false);
   protected readonly sessionsReload = signal(0);
   protected readonly editing = signal<number | null>(null);

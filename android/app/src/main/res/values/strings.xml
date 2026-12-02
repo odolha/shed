@@ -242,6 +242,8 @@
     <string name="ai_delete_session_body">“%1$s”\n%2$s · %3$s%4$s.\n\nClaude Code\'s files for it move to Shed\'s trash (~/.local/state/shed/ai-trash), kept 30 days, then deleted.</string>
     <string name="ai_delete_session_confirm">Delete Session</string>
     <string name="ai_review">Review</string>
+    <string name="ai_review_n">Review (%1$d)</string>
+    <string name="ai_conversation">Conversation</string>
     <string name="ai_drafts">Drafts</string>
     <string name="ai_drafts_n">Drafts (%1$d)</string>
     <string name="ai_no_drafts">No drafts in this session.</string>

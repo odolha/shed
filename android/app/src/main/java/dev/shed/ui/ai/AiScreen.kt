@@ -52,6 +52,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -74,6 +75,9 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -91,6 +95,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -311,7 +316,7 @@ fun AiScreen(nav: NavController, ws: String, tabId: String) {
             timer = { timer = it },
         )
     }
-    AiTabView(data, actions, { now.longValue }, mergeIn) { mergeIn = null }
+    AiTabView(data, actions, { now.longValue }, mergeIn, review = { modifier, onCount -> ReviewPanel(ws, tabId, modifier, onCount) }) { mergeIn = null }
 
     timer?.let { t ->
         AlertDialog(
@@ -374,7 +379,15 @@ fun AiScreen(nav: NavController, ws: String, tabId: String) {
  * the keyboard away brings it all back.
  */
 @Composable
-fun AiTabView(data: AiTabData, on: AiTabActions, now: () -> Long, mergeIn: String? = null, onMerged: () -> Unit = {}) {
+fun AiTabView(
+    data: AiTabData,
+    on: AiTabActions,
+    now: () -> Long,
+    mergeIn: String? = null,
+    /** The review, shown in place of the conversation under Conversation | Review; without it, the top bar's button opens it. */
+    review: (@Composable (Modifier, (Int) -> Unit) -> Unit)? = null,
+    onMerged: () -> Unit = {},
+) {
     val runner = rememberRunner()
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
@@ -383,6 +396,9 @@ fun AiTabView(data: AiTabData, on: AiTabActions, now: () -> Long, mergeIn: Strin
     var typing by remember { mutableStateOf(false) }
     var openRun by rememberSaveable { mutableStateOf<String?>(null) }
     var selecting by remember { mutableStateOf<String?>(null) }
+    var reviewing by rememberSaveable(data.tab) { mutableStateOf(false) }
+    var reviewCount by remember(data.tab) { mutableIntStateOf(0) }
+    val shed = LocalShed.current
     val copied = stringResource(R.string.copied)
     fun copyText(text: String) {
         copy(context, text)
@@ -402,7 +418,7 @@ fun AiTabView(data: AiTabData, on: AiTabActions, now: () -> Long, mergeIn: Strin
         onBack = on.back,
         actions = {
             IconButton(onClick = on.sessions) { Icon(Icons.Default.History, stringResource(R.string.ai_sessions)) }
-            IconButton(onClick = on.review) { Icon(Icons.Default.RateReview, stringResource(R.string.ai_review)) }
+            if (review == null) IconButton(onClick = on.review) { Icon(Icons.Default.RateReview, stringResource(R.string.ai_review)) }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.more)) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -426,8 +442,26 @@ fun AiTabView(data: AiTabData, on: AiTabActions, now: () -> Long, mergeIn: Strin
         ) {
             // Typing: the prompt has the whole room. The conversation stays
             // composed (at no height), so it comes back scrolled where it was.
-            val full = typing && data.canChange
+            val full = typing && data.canChange && !reviewing
             Column(Modifier.fillMaxSize()) {
+                // Conversation | Review: the review a tap away, in place.
+                if (review != null && !full) {
+                    val colors = SegmentedButtonDefaults.colors(activeContainerColor = shed.accent.copy(alpha = 0.18f), activeContentColor = shed.text, activeBorderColor = shed.divider, inactiveBorderColor = shed.divider)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        SegmentedButton(!reviewing, { reviewing = false }, SegmentedButtonDefaults.itemShape(0, 2), colors = colors, icon = {
+                            Icon(Icons.Default.AutoAwesome, null, Modifier.size(SegmentedButtonDefaults.IconSize))
+                        }) { Text(stringResource(R.string.ai_conversation), maxLines = 1) }
+                        SegmentedButton(reviewing, { reviewing = true }, SegmentedButtonDefaults.itemShape(1, 2), colors = colors, icon = {
+                            Icon(Icons.Default.RateReview, null, Modifier.size(SegmentedButtonDefaults.IconSize))
+                        }) {
+                            Text(if (reviewCount > 0) stringResource(R.string.ai_review_n, reviewCount) else stringResource(R.string.ai_review), maxLines = 1)
+                        }
+                    }
+                }
+                if (review != null && reviewing) {
+                    review(Modifier.weight(1f).navigationBarsPadding()) { reviewCount = it }
+                    return@Column
+                }
                 if (!full) StatusLine(data.ai, data.status, data.limits, compact = false)
                 val list = data.entries
                 Box(if (full) Modifier.height(0.dp).clipToBounds() else Modifier.weight(1f)) {

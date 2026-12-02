@@ -15,7 +15,6 @@ import { tildify } from '../shared/tabs';
   imports: [TPipe, Icon, DiffView],
   template: `
     <header class="head">
-      <button class="btn ghost" (click)="back.emit()"><shed-icon name="arrow-left" />{{ 'ai.review.back' | t }}</button>
       <h2 class="grow">{{ 'ai.review.title' | t }}</h2>
       @if (all().length) {
         <span class="dim small">{{ 'ai.review.viewed' | t: { n: viewedCount(), of: all().length } }}</span>
@@ -157,7 +156,8 @@ export class AiReviewView {
   readonly tab = input.required<string>();
   readonly home = input('');
   readonly canChange = input(false);
-  readonly back = output<void>();
+  /** How many changes there are, each time the review is read. */
+  readonly count = output<number>();
 
   private readonly store = inject(WorkspacesStore);
   private readonly notices = inject(Notices);
@@ -215,7 +215,9 @@ export class AiReviewView {
     this.error.set(null);
     this.unsupported.set(false);
     try {
-      this.review.set(await this.store.call(this.workspace(), { type: 'AiReview', content: { tab: this.tab() } }, 'Review', 60_000));
+      const review = await this.store.call(this.workspace(), { type: 'AiReview', content: { tab: this.tab() } }, 'Review', 60_000);
+      this.review.set(review);
+      this.count.emit(review.repos.reduce((n, r) => n + r.changes.length, 0));
     } catch (e) {
       if (isFailure(e, 'unsupported')) this.unsupported.set(true);
       else this.error.set(errorText(e));
