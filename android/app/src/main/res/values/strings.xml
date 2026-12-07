@@ -378,6 +378,26 @@
     <string name="ai_spend_ask_title">Over your spending limit</string>
     <string name="ai_spend_ask_text">%1$s. Send anyway? Claude works on it until the turn ends.</string>
     <string name="ai_spend_send_anyway">Send Anyway</string>
+    <string name="ai_spend_resume_agents">Resume stopped agents when the limit lets go</string>
+    <string name="ai_spend_resume_agents_detail">Shed tells Claude to start again the background agents the stop stopped; off, the tab offers Resume Agents</string>
+    <plurals name="ai_stopped_agents_held">
+        <item quantity="one">Also stopped %1$d background agent: %2$s; Resume Agents starts it again once the limit lets go.</item>
+        <item quantity="other">Also stopped %1$d background agents: %2$s; Resume Agents starts them again once the limit lets go.</item>
+    </plurals>
+    <plurals name="ai_stopped_agents_held_resume">
+        <item quantity="one">Also stopped %1$d background agent: %2$s; it starts again when the limit lets go.</item>
+        <item quantity="other">Also stopped %1$d background agents: %2$s; they start again when the limit lets go.</item>
+    </plurals>
+    <plurals name="ai_stopped_agents">
+        <item quantity="one">The spending limit stopped %1$d background agent: %2$s.</item>
+        <item quantity="other">The spending limit stopped %1$d background agents: %2$s.</item>
+    </plurals>
+    <plurals name="ai_stopped_agents_resume">
+        <item quantity="one">The spending limit stopped %1$d background agent: %2$s. Shed tells Claude to start it again once it is free.</item>
+        <item quantity="other">The spending limit stopped %1$d background agents: %2$s. Shed tells Claude to start them again once it is free.</item>
+    </plurals>
+    <string name="ai_resume_agents">Resume Agents</string>
+    <string name="ai_dismiss_agents">Dismiss</string>
     <string name="ai_copy_message">Copy your message</string>
     <string name="ai_message_select_title">Your message</string>
     <string name="ai_copy_all">Copy All</string>

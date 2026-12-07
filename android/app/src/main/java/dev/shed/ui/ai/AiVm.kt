@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import dev.shed.api.AiEntry
 import dev.shed.api.AiInfo
 import dev.shed.api.AiPictureName
+import dev.shed.api.AiResumeAgents
 import dev.shed.api.AiSession
 import dev.shed.api.AiStatus
 import dev.shed.api.AiTopic
@@ -27,6 +28,12 @@ import java.util.Base64
 /** A conversation as a list: `AiTranscript` events replace entries from `from` on. */
 fun applyTranscript(entries: List<AiEntry>, update: AiTranscript): List<AiEntry> =
     entries.take(update.from.toInt().coerceAtMost(entries.size)) + update.entries
+
+/**
+ * The background agents the spending stop stopped: [send] tells Claude to
+ * start them again (refused while the stop holds), else they are forgotten.
+ */
+fun resumeAgentsCall(tab: String, send: Boolean): Call = Call.AiResumeAgents(AiResumeAgents(tab, send))
 
 /** An AI tab while it is shown: its transcript, status, what Claude Code offers, sessions, pictures. */
 class AiVm(private val socket: NexusSocket, private val ws: String, val tab: String) : ViewModel() {

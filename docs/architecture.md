@@ -843,6 +843,35 @@ in the strip above the prompt); the link answers `ErrorCode::OverLimit`
 unless the call has `force`, which it turns into `AiAllowOver`. Notifications
 of a turn ending while held say why (`notify.rs`, `AppState::tell_about_ai`).
 
+Background agents spend too: as a tab's stop starts to hold, and whenever it
+stops a turn (`stop_for_limit`, for the shown runtime and those away), the
+keeper first asks Claude Code to stop each agent the conversation left
+working in the background (`shed_ai::resume::agents_to_stop`: Agent/Task
+tools with a running, backgrounded run whose task id is known; background
+Bash and Monitor runs are left), with the control request
+`{"subtype": "stop_task", "task_id": …}` (`AiRt::agent_stops`), then
+interrupts. The notice names them (`resume::notice_part`; `AiRt::agent_notices`
+keeps its entry). `settle_agent_stops` (on each event of that process, and
+every 5 s from `spend_loop`) decides what became of each: its run no longer
+running is stopped (`Done`: it had finished by itself), a `control_response`
+`error` or still running 15 s later (`AGENT_STOP_WAIT`) did not stop (logged,
+and the notice rewritten in place, `Transcript::set_notice`). The agents
+stopped are kept on the tab (`AiTab::stopped_agents`: `StoppedAgent` task,
+description, kind, prompt, session; saved as `SavedAi::stopped_agents`);
+those that finished or would not stop come off. When nothing holds and
+Claude is free (the hold letting go, a turn ending not held, every check for
+a tab with stopped agents, once no stop is pending), `send_next_waiting`
+sends, before the queue, `resume::message` (in Shed's own tag `<shed-note>`,
+which `notes::read_user_text` reads back as `NoteKind::Shed`, "Sent by
+Shed: …", live through `Transcript::sent_by_shed`), when the tab's
+`AiTab::resume_agents` (`AiChange::ResumeAgents`; `None`: shed.toml's `[ai]
+stop_resume_agents`, copied into `resume_agents_default`) says so or the user
+asked (`ClientMsg::AiResumeAgents { send: true }`, Resume Agents; `false`
+dismisses them), and clears the list. A turn allowed over the stop
+(`AiAllowOver`) ends still held, so it sends nothing. Plain Stop sends only
+the interrupt, as before. API: `AiTab.stoppedAgents`/`resumeAgents`,
+`AiSettings.resumeAgents`, `Call::AiResumeAgents`, `AiNoteKind::Shed`.
+
 `list_sessions` links each session to the one it came from: the one Shed
 noted it was started from (`shed-lineage.json`), else the session holding
 the message its first message follows (the earliest such), else an older one

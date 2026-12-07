@@ -34,6 +34,7 @@ from its row. Its switches:
 | `MOCK_LATENCY=300` | every answer comes that many ms late |
 | `MOCK_NO_REVIEW=1` | the AI review answers `unsupported` |
 | `MOCK_NTFY_TOPIC=https://ntfy.example.com/alerts-shed` | the nexus has a ntfy topic for phones (`PushInfo.ntfyTopic`) |
+| `MOCK_STOPPED_AGENTS=1` | the AI tab's spending stop stopped two background agents: Resume Agents or Dismiss them (`held`: the stop still holds; changing it lets go) |
 
 The mock answers `RenderMarkdownPicture` with a pretend diagram (two boxes
 and an arrow) or formula in the colours asked for, as a PNG, and refuses a

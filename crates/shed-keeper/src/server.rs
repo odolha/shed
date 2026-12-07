@@ -854,7 +854,7 @@ impl Keeper {
             ClientMsg::AiEdit { tab, entry, text, images } => self.ai_edit(client, tab, entry as usize, text, images),
             ClientMsg::AiRevert { tab, entry, files } => self.ai_revert(client, tab, entry as usize, files),
             ClientMsg::AiChange { tab, change } => {
-                let spend = matches!(change, shed_proto::AiChange::Spend(_));
+                let spend = matches!(change, shed_proto::AiChange::Spend(_) | shed_proto::AiChange::ResumeAgents(_));
                 self.ai_change(tab, change);
                 // A stop raised or taken off lets go of the hold (and one
                 // lowered stops what goes on).
@@ -863,6 +863,7 @@ impl Keeper {
                 }
             }
             ClientMsg::AiAllowOver { tab } => self.ai_allow_over(tab),
+            ClientMsg::AiResumeAgents { tab, send } => self.ai_resume_agents(client, tab, send),
             ClientMsg::AiDeleteSession { tab, session } => self.ai_delete_session(client, tab, session),
             ClientMsg::AiAnswerQuestions { tab, request, answers } => self.ai_answer_questions(tab, request, answers),
             ClientMsg::ResetZoom => self.reset_zoom(client),

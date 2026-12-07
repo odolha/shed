@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use shed_api::calls::*;
 use shed_api::http::{PairApproved, PairState, PushPrefs, SignedIn};
 use shed_api::state::{
-    AiActivity, AiDraft, AiSpend, AiTab, Bench, ClosedBench, Divider, Layout, LimitWindow, Limits, Link,
+    AiActivity, AiDraft, AiSpend, AiStoppedAgent, AiTab, Bench, ClosedBench, Divider, Layout, LimitWindow, Limits, Link,
     Pane, ProjectTab, RemoteTab, Split, SplitDir, Tab, TabKind, Tag, WorkspaceState,
 };
 use shed_api::topics::{
@@ -90,6 +90,8 @@ fn state() -> WorkspaceState {
             drafts: vec![AiDraft { session: "s1".into(), text: "later".into() }],
             spend: AiSpend { five_hour: Some(80), week: Some(90), pace: "both".into() },
             held: Some("5-hour usage reached 82 % (your limit: 80 %)".into()),
+            stopped_agents: vec![AiStoppedAgent { description: "Check CI".into(), agent: "general-purpose".into() }],
+            resume_agents: true,
             ..Default::default()
         }),
         ..Default::default()
@@ -430,9 +432,11 @@ fn samples() -> Vec<(&'static str, Value)> {
                     add_dirs: Some(vec!["/tmp".into()]),
                     spend: Some(AiSpend { five_hour: Some(80), week: None, pace: "week".into() }),
                     spend_default: None,
+                    resume_agents: Some(false),
                 }),
             )),
         ),
+        ("ClientFrame", to_json(&request(10, Call::AiResumeAgents(AiResumeAgents { tab: "t3".into(), send: true })))),
         (
             "ClientFrame",
             to_json(&request(

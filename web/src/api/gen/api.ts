@@ -201,7 +201,12 @@ export type AiNoteKind =
 	/** A message from another Claude session or agent. */
 	| "message"
 	/** Context a hook added to a prompt. */
-	| "hook";
+	| "hook"
+	/**
+	 * A message Shed sent Claude by itself (the background agents a
+	 * spending stop stopped, to start again).
+	 */
+	| "shed";
 
 export interface AiNote {
 	/** Missing when this version does not know the kind: shown as `task`. */
@@ -297,6 +302,12 @@ export interface AiRenameSession {
 	tab: string;
 	session: string;
 	name: string;
+}
+
+export interface AiResumeAgents {
+	tab: string;
+	/** Start them again; `false`: forget them (Dismiss). */
+	send?: boolean;
 }
 
 export interface AiRevert {
@@ -411,6 +422,19 @@ export interface AiSettings {
 	spend?: AiSpend | null;
 	/** `Some(true)`: back to shed.toml's spending stop. */
 	spendDefault?: boolean | null;
+	/**
+	 * Whether the agents the spending stop stopped start again by
+	 * themselves when it lets go (the tab's own setting from then on).
+	 */
+	resumeAgents?: boolean | null;
+}
+
+/** A background agent the spending stop stopped. */
+export interface AiStoppedAgent {
+	/** What it was for. */
+	description: string;
+	/** The kind of agent (`general-purpose`, `Explore`); empty if not known. */
+	agent?: string;
 }
 
 export interface AiTab {
@@ -445,6 +469,18 @@ export interface AiTab {
 	 * limit: 80 %)"). Claude starts nothing by itself; sending needs `force`.
 	 */
 	held?: string | null;
+	/**
+	 * Background agents the spending stop stopped, oldest first: Claude is
+	 * told to start again those still needed once it lets go, by itself
+	 * (`resume_agents`) or with `Call::AiResumeAgents`.
+	 */
+	stoppedAgents?: AiStoppedAgent[];
+	/**
+	 * Stopped agents start again by themselves when the stop lets go (the
+	 * tab's setting, else shed.toml's); otherwise the apps offer Resume
+	 * Agents.
+	 */
+	resumeAgents?: boolean;
 }
 
 export interface AiText {
@@ -1656,6 +1692,13 @@ export type Call =
 	 * Shed's state folder, deleted after a while. → `Text` (its path)
 	 */
 	| { type: "AiUpload", content: AiUpload }
+	/**
+	 * The background agents the spending stop stopped (`AiTab::stopped_agents`):
+	 * `send` tells Claude to start again those still needed (once Claude is
+	 * free; refused with `OverLimit` while the stop holds), else they are
+	 * forgotten. → `Done`
+	 */
+	| { type: "AiResumeAgents", content: AiResumeAgents }
 	/** A folder's entries. → `Folder` */
 	| { type: "ListFolder", content: ProjectPath }
 	/** Files whose names match, best first. → `Files` */

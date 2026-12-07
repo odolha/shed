@@ -87,7 +87,62 @@ pub(super) struct AiRt {
     /// The turn under way started by itself (a wake-up, a background task
     /// telling Claude something), not from a message.
     self_started: bool,
+    /// Background agents asked to stop for the spending stop
+    /// (`stop_task`), until it is known whether they did.
+    agent_stops: Vec<AgentStop>,
+    /// The spending stop's notices that name agents asked to stop, to say
+    /// which would not.
+    agent_notices: Vec<AgentNotice>,
+    /// The user asked to start the stopped agents again (Resume Agents)
+    /// while Claude was busy: the message goes once it is free.
+    resume_asked: bool,
 }
+
+/// A background agent asked to stop (Claude Code's `stop_task`).
+struct AgentStop {
+    /// The control request's id.
+    request: String,
+    task: String,
+    /// When (Unix seconds).
+    asked: u64,
+    /// Claude Code refused, saying why.
+    refused: Option<String>,
+}
+
+/// What became of a background agent asked to stop.
+#[derive(Clone, Debug, PartialEq)]
+enum AgentOutcome {
+    Asked,
+    Stopped,
+    /// It finished by itself meanwhile: nothing to start again.
+    Finished,
+    /// It did not stop: why.
+    Failed(String),
+}
+
+/// A spending stop's notice that names the agents it stopped.
+struct AgentNotice {
+    /// Its entry in the conversation.
+    entry: usize,
+    /// What it says before the agents ("Stopped: …").
+    head: String,
+    /// The turn was stopped too ("Also stopped …").
+    also: bool,
+    /// Each agent: its task, its description, and what became of it.
+    agents: Vec<(String, String, AgentOutcome)>,
+}
+
+impl AgentNotice {
+    fn text(&self) -> String {
+        let stopped: Vec<&str> = self.agents.iter().filter(|(.., o)| matches!(o, AgentOutcome::Asked | AgentOutcome::Stopped)).map(|(_, d, _)| d.as_str()).collect();
+        let failed: Vec<(&str, &str)> = self.agents.iter().filter_map(|(_, d, o)| if let AgentOutcome::Failed(why) = o { Some((d.as_str(), why.as_str())) } else { None }).collect();
+        let part = shed_ai::resume::notice_part(self.also, &stopped, &failed);
+        if part.is_empty() { self.head.clone() } else { format!("{}. {part}", self.head) }
+    }
+}
+
+/// How long a background agent asked to stop has to stop.
+const AGENT_STOP_WAIT: u64 = 15;
 
 /// Where a copy Claude Code makes comes from (`shed_ai::sessions::Origin`).
 #[derive(Clone)]
@@ -130,6 +185,9 @@ impl AiRt {
             allow_over: false,
             spend_stopping: false,
             self_started: false,
+            agent_stops: Vec::new(),
+            agent_notices: Vec::new(),
+            resume_asked: false,
         }
     }
 
@@ -193,21 +251,110 @@ fn glimpse(entry: &mut shed_ai::Entry) -> shed_ai::Entry {
     }
 }
 
-/// Stops a conversation's turn for the spending stop (`why`), as Stop does,
-/// unless the user said to go on, or it is not at one; whether it did.
-fn stop_for_limit(rt: &mut AiRt, why: &str) -> bool {
-    if rt.allow_over || rt.spend_stopping || rt.input.is_none() || rt.transcript.status.state == AiState::Idle {
-        return false;
+/// Stops a conversation for the spending stop (`why`), unless the user
+/// said to go on: the agents it left working in the background (they
+/// spend; commands and watches do not, and go on) when the stop has just
+/// started to hold (`fresh`) or a turn is under way, and that turn, as Stop
+/// does. Says so in a notice. The agents asked to stop, if it did anything.
+fn stop_for_limit(rt: &mut AiRt, why: &str, fresh: bool) -> Option<Vec<shed_model::StoppedAgent>> {
+    if rt.allow_over || rt.input.is_none() {
+        return None;
     }
-    rt.spend_stopping = true;
-    rt.control(json!({"subtype": "interrupt"}));
-    let text = if rt.self_started {
+    let turn = !rt.spend_stopping && rt.transcript.status.state != AiState::Idle;
+    if !turn && !fresh {
+        return None;
+    }
+    // The agents first: an interrupt may end them without a word.
+    let agents = ask_agents_to_stop(rt);
+    if !turn && agents.is_empty() {
+        return None;
+    }
+    if turn {
+        rt.spend_stopping = true;
+        rt.control(json!({"subtype": "interrupt"}));
+    }
+    let head = if !turn {
+        format!("Spending limit: {why}")
+    } else if rt.self_started {
         format!("Held: {why}. Claude went on by itself (a wake-up, or background work that finished) and was stopped; send a message to go on")
     } else {
         format!("Stopped: {why}")
     };
-    rt.transcript.notice(text, false);
-    true
+    let notice = AgentNotice { entry: 0, head, also: turn, agents: agents.iter().map(|a| (a.task.clone(), a.description.clone(), AgentOutcome::Asked)).collect() };
+    rt.transcript.notice(notice.text(), false);
+    if !agents.is_empty() {
+        let entry = rt.transcript.entries.len() - 1;
+        rt.agent_notices.push(AgentNotice { entry, ..notice });
+    }
+    Some(agents)
+}
+
+/// Asks Claude Code to stop each agent the conversation left working in
+/// the background (`stop_task`), those not asked already; them.
+fn ask_agents_to_stop(rt: &mut AiRt) -> Vec<shed_model::StoppedAgent> {
+    let session = rt.transcript.status.session.clone();
+    let mut asked = Vec::new();
+    for mut agent in shed_ai::resume::agents_to_stop(&rt.transcript) {
+        if rt.agent_stops.iter().any(|s| s.task == agent.task) {
+            continue;
+        }
+        let Some(request) = rt.control_id(json!({"subtype": "stop_task", "task_id": agent.task})) else { break };
+        info!(task = %agent.task, description = %agent.description, "spending stop: asking Claude Code to stop a background agent");
+        rt.agent_stops.push(AgentStop { request, task: agent.task.clone(), asked: unix_now(), refused: None });
+        agent.session = session.clone();
+        asked.push(agent);
+    }
+    asked
+}
+
+/// What became of the agents a conversation asked to stop, as far as it
+/// is known now (their runs, Claude Code's answers, the time gone): those
+/// newly known, and the notices that named them updated.
+fn settle_agent_stops(rt: &mut AiRt, tab: TabId, now: u64) -> Vec<(String, AgentOutcome)> {
+    if rt.agent_stops.is_empty() {
+        return Vec::new();
+    }
+    let states: HashMap<String, shed_ai::RunState> = shed_ai::background_work(&rt.transcript.entries, &rt.transcript.status)
+        .iter()
+        .filter_map(|w| w.run.filter(|r| !r.task.is_empty()).map(|r| (r.task.clone(), r.state)))
+        .collect();
+    let mut known = Vec::new();
+    rt.agent_stops.retain(|s| {
+        let outcome = match states.get(&s.task) {
+            Some(shed_ai::RunState::Running) => match &s.refused {
+                Some(why) => AgentOutcome::Failed(why.clone()),
+                None if now >= s.asked + AGENT_STOP_WAIT => AgentOutcome::Failed(format!("still running {AGENT_STOP_WAIT} s after Shed asked")),
+                None => return true,
+            },
+            Some(shed_ai::RunState::Done) => AgentOutcome::Finished,
+            // Stopped, failed, or gone with its process.
+            _ => AgentOutcome::Stopped,
+        };
+        match &outcome {
+            AgentOutcome::Failed(why) => warn!(%tab, task = %s.task, "spending stop: a background agent did not stop: {why}"),
+            AgentOutcome::Finished => info!(%tab, task = %s.task, "spending stop: the background agent had finished"),
+            _ => info!(%tab, task = %s.task, "spending stop: background agent stopped"),
+        }
+        known.push((s.task.clone(), outcome));
+        false
+    });
+    for n in &mut rt.agent_notices {
+        for (task, _, o) in &mut n.agents {
+            if let Some((_, outcome)) = known.iter().find(|(t, _)| t == task) {
+                *o = outcome.clone();
+            }
+        }
+        let text = n.text();
+        rt.transcript.set_notice(n.entry, text);
+    }
+    rt.agent_notices.retain(|n| n.agents.iter().any(|(.., o)| *o == AgentOutcome::Asked));
+    known
+}
+
+/// Some of the tab's conversations still wait to know whether agents they
+/// asked to stop did.
+fn stops_pending(st: &State, tab: TabId) -> bool {
+    st.ai.get(&tab).is_some_and(|rt| !rt.agent_stops.is_empty()) || st.ai_away.get(&tab).is_some_and(|rts| rts.iter().any(|rt| !rt.agent_stops.is_empty()))
 }
 
 /// The tab's spending stop holds, and the user has not said to go on.
@@ -498,6 +645,12 @@ impl Keeper {
     }
 
     fn ai_send_locked(self: &Arc<Self>, st: &mut State, client: ClientId, tab: TabId, text: String, images: Vec<AiImage>) {
+        self.ai_send_as(st, client, tab, text, images, false);
+    }
+
+    /// Sends a message to Claude: the user's, or one of Shed's own (`by_shed`,
+    /// shown as a note of Shed's).
+    fn ai_send_as(self: &Arc<Self>, st: &mut State, client: ClientId, tab: TabId, text: String, images: Vec<AiImage>, by_shed: bool) {
         if self.ai_rt(st, tab).is_none() {
             return;
         }
@@ -523,7 +676,11 @@ impl Keeper {
         // back to it and putting files back both need it.
         let uuid = uuid::Uuid::new_v4().to_string();
         let pictures: Vec<(String, Vec<u8>)> = images.iter().map(|i| (i.media_type.clone(), i.data.clone())).collect();
-        rt.transcript.user(&text, &pictures, now(), Some(uuid.clone()));
+        if by_shed {
+            rt.transcript.sent_by_shed(&text, now(), Some(uuid.clone()));
+        } else {
+            rt.transcript.user(&text, &pictures, now(), Some(uuid.clone()));
+        }
         rt.write(json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": content}}));
     }
 
@@ -772,6 +929,18 @@ impl Keeper {
         if kind == "control_response" {
             let response = &v["response"];
             let id = response.get("request_id").and_then(Value::as_str);
+            // Claude Code's answer to `stop_task`: refused, it says why; done,
+            // the agent's run says it stopped (or the wait runs out).
+            if let Some(stop) = rt.agent_stops.iter_mut().find(|s| Some(s.request.as_str()) == id) {
+                if response.get("subtype").and_then(Value::as_str) == Some("error") {
+                    let why = response.get("error").and_then(Value::as_str).unwrap_or("Claude Code refused").to_string();
+                    warn!(?tab, task = %stop.task, "stop_task refused: {why}");
+                    stop.refused = Some(why);
+                }
+                self.ai_settle_stops(&mut st, tab);
+                drop(st);
+                return self.ai_dirty.notify_one();
+            }
             if let Some(edit) = rt.editing.take_if(|e| Some(e.request.as_str()) == id) {
                 let reply = response.get("response");
                 let problem = if response.get("subtype").and_then(Value::as_str) == Some("error") {
@@ -821,10 +990,16 @@ impl Keeper {
         let turn_ended = was_busy && !busy && kind == "result";
         // (The queue is the shown session's.) Over the spending stop it
         // waits: the user's go-ahead was for the turn that ended.
+        let stops = !rt.agent_stops.is_empty();
+        if stops {
+            self.ai_settle_stops(&mut st, tab);
+        }
         if turn_ended && shown {
-            rt.allow_over = false;
+            if let Some(rt) = st.ai.get_mut(&tab) {
+                rt.allow_over = false;
+            }
             if !held(&st, tab) {
-                self.send_next_queued(&mut st, tab);
+                self.send_next_waiting(&mut st, tab);
             }
         }
         if let Some(mut limits) = limits {
@@ -856,22 +1031,29 @@ impl Keeper {
     /// Every AI tab's spending stop against the usage limits as Claude Code
     /// last reported them: holds (`AiTab::held`) and stops the turns under
     /// way (shown or going on in the background) where usage is past it,
-    /// lets go where it is not any more (a window reset, the stop raised or
-    /// taken off), sending what waited in the queue.
+    /// and, as it starts to hold or stops a turn, the agents Claude left
+    /// working in the background (kept on the tab, `stopped_agents`, to
+    /// start again); lets go where it is not past any more (a window reset,
+    /// the stop raised or taken off), sending what waited: the message
+    /// about those agents first, then the queue.
     pub(super) fn ai_check_spend(self: &Arc<Self>, st: &mut State) {
         let now = unix_now();
         let limits = st.ai_limits;
         let default = st.config.ai.spend();
+        let resume_default = st.config.ai.stop_resume_agents;
         let mut tree_changed = false;
         let mut holds = Vec::new();
         let mut freed = Vec::new();
+        let mut waiting = Vec::new();
         for t in st.tree.benches.iter_mut().flat_map(|b| &mut b.tabs) {
             let TabKind::Ai(ai) = &mut t.kind else { continue };
-            if ai.spend_default != default {
+            if ai.spend_default != default || ai.resume_agents_default != resume_default {
                 ai.spend_default = default;
+                ai.resume_agents_default = resume_default;
                 tree_changed = true;
             }
             let why = shed_ai::spend::over(limits.as_ref(), &ai.spend_stop(), now);
+            let fresh = ai.held.is_none() && why.is_some();
             if ai.held != why {
                 match &why {
                     Some(why) => info!(tab = %t.id, "spending stop holds: {why}"),
@@ -883,24 +1065,46 @@ impl Keeper {
                 ai.held = why.clone();
                 tree_changed = true;
             }
-            if let Some(why) = why {
-                holds.push((t.id, why));
+            match why {
+                Some(why) => holds.push((t.id, why, fresh)),
+                // Agents stopped before, and nothing holds them (a restart
+                // in between, the setting turned on): they may go again.
+                None if !ai.stopped_agents.is_empty() && ai.resumes_agents() => waiting.push(t.id),
+                None => {}
             }
         }
         let mut stopped = false;
-        for (tab, why) in &holds {
-            if let Some(rt) = st.ai.get_mut(tab) {
-                stopped |= stop_for_limit(rt, why);
+        for (tab, why, fresh) in &holds {
+            let mut agents = Vec::new();
+            if let Some(rt) = st.ai.get_mut(tab)
+                && let Some(a) = stop_for_limit(rt, why, *fresh)
+            {
+                stopped = true;
+                agents.extend(a);
             }
             for rt in st.ai_away.get_mut(tab).into_iter().flatten() {
-                stopped |= stop_for_limit(rt, why);
+                if let Some(a) = stop_for_limit(rt, why, *fresh) {
+                    stopped = true;
+                    agents.extend(a);
+                }
+            }
+            if !agents.is_empty()
+                && let Some(TabKind::Ai(ai)) = st.tree.tab_mut(*tab).map(|t| &mut t.kind)
+            {
+                for a in agents {
+                    if !ai.stopped_agents.iter().any(|x| x.task == a.task) {
+                        ai.stopped_agents.push(a);
+                    }
+                }
+                tree_changed = true;
+                self.save_soon.notify_one();
             }
         }
         if tree_changed {
             st.broadcast_tree();
         }
         // Back under: what waited goes, as at the end of a turn.
-        for tab in freed {
+        for tab in freed.into_iter().chain(waiting) {
             let idle = match st.ai.get_mut(&tab) {
                 Some(rt) => {
                     rt.allow_over = false;
@@ -909,7 +1113,7 @@ impl Keeper {
                 None => true,
             };
             if idle {
-                self.send_next_queued(st, tab);
+                self.send_next_waiting(st, tab);
             }
         }
         if stopped || tree_changed {
@@ -917,15 +1121,116 @@ impl Keeper {
         }
     }
 
+    /// What became of the agents a tab's conversations asked to stop
+    /// (`settle_agent_stops`): those that finished by themselves or would
+    /// not stop are not to start again. Once all are known, what waited for
+    /// that goes (when nothing holds and Claude is free).
+    fn ai_settle_stops(self: &Arc<Self>, st: &mut State, tab: TabId) {
+        let now = unix_now();
+        let mut known = Vec::new();
+        if let Some(rt) = st.ai.get_mut(&tab) {
+            known.extend(settle_agent_stops(rt, tab, now));
+        }
+        for rt in st.ai_away.get_mut(&tab).into_iter().flatten() {
+            known.extend(settle_agent_stops(rt, tab, now));
+        }
+        if known.is_empty() {
+            return;
+        }
+        let gone: Vec<&String> = known.iter().filter(|(_, o)| matches!(o, AgentOutcome::Finished | AgentOutcome::Failed(_))).map(|(t, _)| t).collect();
+        if !gone.is_empty()
+            && let Some(TabKind::Ai(ai)) = st.tree.tab_mut(tab).map(|t| &mut t.kind)
+        {
+            ai.stopped_agents.retain(|a| !gone.contains(&&a.task));
+            st.broadcast_tree();
+            self.save_soon.notify_one();
+        }
+        self.ai_dirty.notify_one();
+        let free = ai_tab(st, tab).is_some_and(|a| a.held.is_none()) && st.ai.get(&tab).is_none_or(|rt| rt.transcript.status.state == AiState::Idle);
+        if free && !stops_pending(st, tab) {
+            self.send_next_waiting(st, tab);
+        }
+    }
+
+    /// What waits for Claude to be free goes, first things first: the
+    /// message about the agents the spending stop stopped (when they start
+    /// again by themselves, or the user asked; once it is known which
+    /// stopped), else the next queued message.
+    fn send_next_waiting(self: &Arc<Self>, st: &mut State, tab: TabId) {
+        let Some(ai) = ai_tab(st, tab) else { return };
+        let asked = st.ai.get(&tab).is_some_and(|rt| rt.resume_asked);
+        if !ai.stopped_agents.is_empty() && (ai.resumes_agents() || asked) {
+            if !stops_pending(st, tab) {
+                self.send_resume(st, tab);
+            }
+            return;
+        }
+        self.send_next_queued(st, tab);
+    }
+
+    /// Tells Claude which background agents the spending stop stopped, to
+    /// start again those still needed (a message of Shed's, in its tag),
+    /// and forgets them.
+    fn send_resume(self: &Arc<Self>, st: &mut State, tab: TabId) {
+        let Some(TabKind::Ai(ai)) = st.tree.tab_mut(tab).map(|t| &mut t.kind) else { return };
+        if ai.stopped_agents.is_empty() {
+            return;
+        }
+        let text = shed_ai::resume::message(&ai.stopped_agents, ai.session.as_deref());
+        info!(%tab, agents = ai.stopped_agents.len(), "telling Claude to start again the agents the spending stop stopped");
+        ai.stopped_agents.clear();
+        st.broadcast_tree();
+        self.save_soon.notify_one();
+        if let Some(rt) = st.ai.get_mut(&tab) {
+            rt.resume_asked = false;
+        }
+        self.ai_send_as(st, u64::MAX, tab, text, Vec::new(), true);
+        self.ai_dirty.notify_one();
+    }
+
+    /// The agents the spending stop stopped: started again now (Resume
+    /// Agents; once Claude is free if it is busy), or forgotten.
+    pub(super) fn ai_resume_agents(self: &Arc<Self>, client: ClientId, tab: TabId, send: bool) {
+        let mut st = self.lock();
+        let Some(ai) = ai_tab(&st, tab) else { return };
+        if ai.stopped_agents.is_empty() {
+            return;
+        }
+        if !send {
+            if let Some(TabKind::Ai(ai)) = st.tree.tab_mut(tab).map(|t| &mut t.kind) {
+                ai.stopped_agents.clear();
+            }
+            st.broadcast_tree();
+            self.save_soon.notify_one();
+            return;
+        }
+        if held(&st, tab) {
+            return st.send(client, KeeperMsg::Error("Over your spending limit: the agents can start again once it lets go".into()));
+        }
+        let Some(rt) = self.ai_rt(&mut st, tab) else { return };
+        rt.resume_asked = true;
+        if rt.transcript.status.state == AiState::Idle {
+            self.send_next_waiting(&mut st, tab);
+        }
+    }
+
     /// Checks the spending stops now and then (`ai_check_spend`): a window
     /// resets, a pace catches up, shed.toml changes, between Claude Code's
-    /// reports.
+    /// reports. And agents asked to stop that take too long.
     pub(crate) async fn spend_loop(self: Arc<Self>) {
-        let mut tick = tokio::time::interval(Duration::from_secs(20));
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        let mut n = 0u32;
         loop {
             tick.tick().await;
             let mut st = self.lock();
-            self.ai_check_spend(&mut st);
+            let stopping: Vec<TabId> = st.ai.iter().chain(st.ai_away.iter().flat_map(|(t, rts)| rts.iter().map(move |rt| (t, rt)))).filter(|(_, rt)| !rt.agent_stops.is_empty()).map(|(t, _)| *t).collect();
+            for tab in stopping {
+                self.ai_settle_stops(&mut st, tab);
+            }
+            if n.is_multiple_of(4) {
+                self.ai_check_spend(&mut st);
+            }
+            n = n.wrapping_add(1);
         }
     }
 
@@ -1302,6 +1607,7 @@ impl Keeper {
             }
             AiChange::ForgetAsked { about } => ai.asked.retain(|(a, _, _)| *a != about),
             AiChange::Spend(spend) => ai.spend = spend,
+            AiChange::ResumeAgents(on) => ai.resume_agents = on,
         });
     }
 

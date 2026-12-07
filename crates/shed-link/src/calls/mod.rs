@@ -361,6 +361,7 @@ pub(crate) async fn call(ctx: Arc<Ctx>, call: Call) -> Result<Reply, ApiError> {
         | Call::AiAnswer(_)
         | Call::AiAnswerQuestions(_)
         | Call::AiUpload(_)
+        | Call::AiResumeAgents(_)
         | Call::AiEdit(_)
         | Call::AiRevert(_)
         | Call::AiQueued(_)

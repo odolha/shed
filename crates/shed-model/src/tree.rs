@@ -396,6 +396,17 @@ pub struct AiTab {
     /// shed.toml's spending stop, which `spend: None` follows, for windows
     /// and apps to show. Set by the keeper only, never saved.
     pub spend_default: SpendStop,
+    /// Background agents the spending stop stopped, oldest first: Shed
+    /// tells Claude to start again those still needed once the stop lets
+    /// go (`resumes_agents`), or the user does (Resume Agents). Set by the
+    /// keeper; saved, until that message goes or the user dismisses them.
+    pub stopped_agents: Vec<StoppedAgent>,
+    /// Whether that message goes by itself when the stop lets go; `None`:
+    /// as shed.toml says (`[ai] stop_resume_agents`).
+    pub resume_agents: Option<bool>,
+    /// shed.toml's `stop_resume_agents`, which `resume_agents: None`
+    /// follows. Set by the keeper only, never saved.
+    pub resume_agents_default: bool,
 }
 
 impl AiTab {
@@ -403,6 +414,30 @@ impl AiTab {
     pub fn spend_stop(&self) -> SpendStop {
         self.spend.unwrap_or(self.spend_default)
     }
+
+    /// Stopped agents are started again by themselves when the spending
+    /// stop lets go: the tab's own setting, else shed.toml's.
+    pub fn resumes_agents(&self) -> bool {
+        self.resume_agents.unwrap_or(self.resume_agents_default)
+    }
+}
+
+/// A background agent the spending stop stopped (with Claude Code's
+/// `stop_task`): what Claude needs to start it again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoppedAgent {
+    /// Claude Code's task id for it (gone with it: a new one starts over).
+    pub task: String,
+    /// What it was for (the Agent tool's `description`).
+    pub description: String,
+    /// The kind of agent (`general-purpose`, `Explore`); empty if not known.
+    pub agent: String,
+    /// What it was asked (the Agent tool's `prompt`), in full.
+    pub prompt: String,
+    /// The session it worked for (the tab's, or one the tab moved away
+    /// from while Claude was still at it); none while not named yet.
+    pub session: Option<String>,
 }
 
 /// An AI tab's spending stop: Claude's turn stops, and nothing starts by
@@ -727,6 +762,8 @@ impl Tab {
                 effort: a.effort.clone(),
                 follow: a.follow,
                 spend: a.spend,
+                resume_agents: a.resume_agents,
+                resume_agents_default: a.resume_agents_default,
                 // An unstarted fork's copy forks the same session.
                 fork_of: a.session.clone().or_else(|| a.fork_of.clone()),
                 ..Default::default()

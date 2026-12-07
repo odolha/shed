@@ -279,6 +279,30 @@ impl Transcript {
         self.status.since = Some(now);
     }
 
+    /// A message Shed sends by itself (in `resume::TAG`), as it goes out:
+    /// a note of Shed's in the conversation, not the user's words.
+    pub fn sent_by_shed(&mut self, text: &str, now: u64, uuid: Option<String>) {
+        self.clock = now;
+        for inner in crate::notes::read_user_text(text).shed {
+            self.note(NoteKind::Shed, crate::resume::note_title(&inner), inner, false);
+        }
+        let entry = self.entries.len().saturating_sub(1);
+        self.mark_prompt(entry, uuid);
+        self.status.state = State::Working;
+        self.status.since = Some(now);
+    }
+
+    /// Changes the text of the notice at `entry` (one that said what a
+    /// stop did, once known); whether it is one.
+    pub fn set_notice(&mut self, entry: usize, text: String) -> bool {
+        let Some(Entry::Notice { text: t, .. }) = self.entries.get_mut(entry) else { return false };
+        if *t != text {
+            *t = text;
+            self.touch_one(entry);
+        }
+        true
+    }
+
     fn mark_prompt(&mut self, entry: usize, uuid: Option<String>) {
         self.prompts.push(PromptMark { entry, uuid: uuid.clone(), before: self.last_uuid.clone(), session: self.last_session.clone() });
         if uuid.is_some() {
@@ -657,6 +681,9 @@ impl Transcript {
         for (from, said) in &read.peers {
             self.woken = true;
             self.peer_said(from, said, None);
+        }
+        for inner in &read.shed {
+            self.note(NoteKind::Shed, crate::resume::note_title(inner), inner.clone(), false);
         }
         for (line, detail, error) in read.outputs {
             let detail = if detail == line { String::new() } else { detail };

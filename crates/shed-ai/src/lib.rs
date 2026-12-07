@@ -7,6 +7,7 @@ pub mod aside;
 pub mod background;
 pub mod listing;
 pub mod notes;
+pub mod resume;
 pub mod sessions;
 pub mod spend;
 mod summary;
@@ -90,6 +91,9 @@ pub enum NoteKind {
     Message,
     /// Context a hook added to a prompt.
     Hook,
+    /// A message Shed sent Claude by itself (the background agents a
+    /// spending stop stopped, to start again).
+    Shed,
 }
 
 /// A tool that goes on after its call: a sub-agent, or a command or watch

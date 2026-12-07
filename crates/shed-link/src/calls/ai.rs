@@ -207,8 +207,15 @@ pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, Ap
                 browser: a.browser,
                 add_dirs,
             };
+            if let Some(on) = a.resume_agents {
+                ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::ResumeAgents(Some(on)) })?;
+            }
             if a.spend_default == Some(true) {
+                // Back to shed.toml's: the stop, and whether agents it stops start again.
                 ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::Spend(None) })?;
+                if a.resume_agents.is_none() {
+                    ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::ResumeAgents(None) })?;
+                }
             } else if let Some(s) = a.spend {
                 ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::Spend(Some(spend_of(&s)?)) })?;
             }
@@ -301,6 +308,15 @@ pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, Ap
                 None => shed_review::ALL.to_string(),
             };
             quiet(ClientMsg::AiChange { tab, change: AiChange::ForgetAsked { about } })
+        }
+        Call::AiResumeAgents(a) => {
+            let (tab, ai) = ai_tab(tree, &a.tab)?;
+            if a.send
+                && let Some(why) = &ai.held
+            {
+                return Err(ApiError::new(ErrorCode::OverLimit, why.clone()));
+            }
+            quiet(ClientMsg::AiResumeAgents { tab, send: a.send })
         }
         Call::AiUpload(a) => {
             let (tab, _) = ai_tab(tree, &a.tab)?;

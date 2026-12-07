@@ -82,6 +82,11 @@ const GLYPHS: Record<Exclude<Mark, 'turning'>, string> = {
   stopped: '■',
 };
 
+/** Notes in the accent colour: a turn that started by itself, a message Shed sent Claude by itself. */
+export function noteAccent(note: AiNote): boolean {
+  return !note.error && (note.kind === 'wakeup' || note.kind === 'shed');
+}
+
 /** The icon of one of Claude Code's notes, by its kind (one it does not know: a task's). */
 export function noteIcon(note: AiNote): string {
   if (note.error) return 'alert';
@@ -96,6 +101,8 @@ export function noteIcon(note: AiNote): string {
       return 'send';
     case 'hook':
       return 'settings';
+    case 'shed':
+      return 'shed';
     default:
       return 'tool';
   }
@@ -712,7 +719,7 @@ export class AiToolEntry {
       @if (n.detail) {
         <shed-icon [name]="open() ? 'chevron-down' : 'chevron-right'" [size]="14" />
       }
-      <shed-icon [name]="icon()" [size]="14" [class.accent]="!n.error && n.kind === 'wakeup'" />
+      <shed-icon [name]="icon()" [size]="14" [class.accent]="accent()" />
       <span class="ellipsis grow">{{ n.title }}</span>
       @if (n.at) {
         <span class="at">{{ n.at | clock }}</span>
@@ -778,6 +785,7 @@ export class AiNoteEntry {
   readonly entry = input.required<AiNote>();
   protected readonly open = signal(false);
   protected readonly icon = computed(() => noteIcon(this.entry()));
+  protected readonly accent = computed(() => noteAccent(this.entry()));
 }
 
 /** Claude asks to use a tool, or asks questions. */

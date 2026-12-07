@@ -238,6 +238,13 @@ pub struct SavedAi {
     /// Its own spending stop (none: shed.toml's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend: Option<shed_model::SpendStop>,
+    /// Background agents the spending stop stopped, to start again when
+    /// it lets go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped_agents: Vec<shed_model::StoppedAgent>,
+    /// Whether they start again by themselves (none: shed.toml's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_agents: Option<bool>,
 }
 
 impl SavedAi {
@@ -261,6 +268,8 @@ impl SavedAi {
             browser: false,
             fork_of: a.fork_of.clone(),
             spend: a.spend,
+            stopped_agents: a.stopped_agents.clone(),
+            resume_agents: a.resume_agents,
         }
     }
 
@@ -300,6 +309,10 @@ impl SavedAi {
             spend: self.spend,
             held: None,
             spend_default: Default::default(),
+            stopped_agents: self.stopped_agents.clone(),
+            resume_agents: self.resume_agents,
+            // (Set by the keeper, from shed.toml.)
+            resume_agents_default: false,
         }
     }
 }
@@ -661,7 +674,7 @@ impl SavedBench {
         let id = self.add_project_tab(folder);
         let tab = self.tab_mut(id).unwrap();
         tab.project = None;
-        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false, spend: None });
+        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false, spend: None, stopped_agents: Vec::new(), resume_agents: None });
         id
     }
 
@@ -1239,6 +1252,35 @@ mod tests {
         assert!(!SavedBench::from_bench(&sample(), |_| PaneExtras::default()).to_toml().contains("spend"));
         let (back, _) = SavedBench::from_toml(&text.replace("[tabs.ai.spend]", "[tabs.ai.ignored]")).unwrap().to_bench().unwrap();
         assert_eq!(back.tabs.last().and_then(|t| t.ai_info()).unwrap().spend, None);
+    }
+
+    #[test]
+    fn agents_the_spending_stop_stopped_are_kept_until_resumed() {
+        let mut bench = sample();
+        let mut ai = Tab::ai("/tmp".into());
+        let agent = shed_model::StoppedAgent {
+            task: "a1".into(),
+            description: "Check CI".into(),
+            agent: "general-purpose".into(),
+            prompt: "Look at the last CI run\nand say what failed".into(),
+            session: Some("s-away".into()),
+        };
+        if let TabKind::Ai(a) = &mut ai.kind {
+            a.stopped_agents = vec![agent.clone()];
+            a.resume_agents = Some(false);
+        }
+        bench.tabs.push(ai);
+        let text = SavedBench::from_bench(&bench, |_| PaneExtras::default()).to_toml();
+        assert!(text.contains("[[tabs.ai.stopped_agents]]") && text.contains("resume_agents = false"), "{text}");
+        let (back, _) = SavedBench::from_toml(&text).unwrap().to_bench().unwrap();
+        let a = back.tabs.last().and_then(|t| t.ai_info()).unwrap();
+        assert_eq!((a.stopped_agents.clone(), a.resume_agents), (vec![agent], Some(false)));
+        // Files from before, and tabs with none: nothing written, nothing read.
+        assert!(!SavedBench::from_bench(&sample(), |_| PaneExtras::default()).to_toml().contains("stopped_agents"));
+        let old = text.replace("[[tabs.ai.stopped_agents]]", "[[tabs.ai.ignored]]").replace("resume_agents = false\n", "");
+        let (back, _) = SavedBench::from_toml(&old).unwrap().to_bench().unwrap();
+        let a = back.tabs.last().and_then(|t| t.ai_info()).unwrap();
+        assert!(a.stopped_agents.is_empty() && a.resume_agents.is_none());
     }
 
     #[test]

@@ -206,6 +206,28 @@ pub struct AiTab {
     /// limit: 80 %)"). Claude starts nothing by itself; sending needs `force`.
     #[serde(default)]
     pub held: Option<String>,
+    /// Background agents the spending stop stopped, oldest first: Claude is
+    /// told to start again those still needed once it lets go, by itself
+    /// (`resume_agents`) or with `Call::AiResumeAgents`.
+    #[serde(default)]
+    pub stopped_agents: Vec<AiStoppedAgent>,
+    /// Stopped agents start again by themselves when the stop lets go (the
+    /// tab's setting, else shed.toml's); otherwise the apps offer Resume
+    /// Agents.
+    #[serde(default)]
+    pub resume_agents: bool,
+}
+
+/// A background agent the spending stop stopped.
+#[typeshare]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStoppedAgent {
+    /// What it was for.
+    pub description: String,
+    /// The kind of agent (`general-purpose`, `Explore`); empty if not known.
+    #[serde(default)]
+    pub agent: String,
 }
 
 /// An AI tab's spending stop.

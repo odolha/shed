@@ -15,6 +15,10 @@ import dev.shed.ui.ai.asksOverLimit
 import dev.shed.ui.ai.forced
 import dev.shed.ui.ai.pickSpend
 import dev.shed.ui.ai.spendChoices
+import dev.shed.ui.ai.pickResumeAgents
+import dev.shed.ui.ai.shortened
+import dev.shed.ui.ai.stoppedAgents
+import dev.shed.api.AiStoppedAgent
 import dev.shed.api.AiSend
 import dev.shed.api.AiSpend
 import dev.shed.api.Call
@@ -118,5 +122,53 @@ class AiSettingsTest {
         assertFalse(asksOverLimit(tab()))
         val sent = forced(Call.AiSend(AiSend("t", "go on")))
         assertEquals(true, (sent as Call.AiSend).content.force)
+    }
+
+    @Test
+    fun resumingStoppedAgentsIsASwitch() {
+        assertTrue(spendChoices(tab().copy(resumeAgents = true)).resumeAgents)
+        assertFalse(spendChoices(tab().copy(resumeAgents = false)).resumeAgents)
+        // A workspace that does not say: off.
+        assertFalse(spendChoices(tab()).resumeAgents)
+        assertEquals(AiSettings("t", resumeAgents = false), pickResumeAgents("t", false))
+        assertEquals(AiSettings("t", resumeAgents = true), pickResumeAgents("t", true))
+    }
+
+    @Test
+    fun stoppedAgentsWhileHeldAndAfter() {
+        val agents = listOf(AiStoppedAgent("Review the parser", "general-purpose"), AiStoppedAgent("Find callers"))
+        assertNull(stoppedAgents(tab()))
+        assertNull(stoppedAgents(tab().copy(stoppedAgents = emptyList(), held = "over")))
+
+        // While the stop holds: a line of its strip, no strip of their own, no Resume Agents.
+        val held = stoppedAgents(tab().copy(stoppedAgents = agents, held = "over", resumeAgents = false))!!
+        assertEquals(2, held.count)
+        assertEquals("“Review the parser”, “Find callers”", held.names)
+        assertFalse(held.strip)
+        assertFalse(held.offersResume)
+
+        // Let go, not by themselves: the strip offers Resume Agents and Dismiss.
+        val offered = stoppedAgents(tab().copy(stoppedAgents = agents, resumeAgents = false))!!
+        assertTrue(offered.strip)
+        assertTrue(offered.offersResume)
+
+        // Let go, by themselves: the strip says so, only Dismiss.
+        val auto = stoppedAgents(tab().copy(stoppedAgents = agents, resumeAgents = true))!!
+        assertTrue(auto.strip)
+        assertTrue(auto.resumes)
+        assertFalse(auto.offersResume)
+    }
+
+    @Test
+    fun longDescriptionsAreShortened() {
+        assertEquals("Find callers", shortened("Find\n  callers "))
+        val long = "Review every parser in the workspace for the cases the new grammar misses and fix them"
+        val short = shortened(long)
+        assertTrue(short, short.length <= 61)
+        assertTrue(short.endsWith("…"))
+        // Cut at a word.
+        assertEquals("Review every parser in the workspace for the cases the new…", short)
+        // No space near the end: cut where it is.
+        assertEquals("a".repeat(60) + "…", shortened("a".repeat(80)))
     }
 }

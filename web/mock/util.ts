@@ -44,6 +44,11 @@ export const env = {
   noReview: process.env['MOCK_NO_REVIEW'] === '1',
   /** A ntfy topic the nexus would publish to (shown in the Android app's settings). */
   ntfyTopic: process.env['MOCK_NTFY_TOPIC'] || null,
+  /**
+   * The AI tab's spending stop stopped two background agents: `1` it let go
+   * (Resume Agents is offered), `held` it still holds (lowering the stop lets go).
+   */
+  stoppedAgents: process.env['MOCK_STOPPED_AGENTS'] ?? '',
 };
 
 export const HOME = '/home/you';

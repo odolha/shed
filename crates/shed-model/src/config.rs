@@ -213,6 +213,9 @@ pub struct AiConfig {
     /// `"both"` (`true`: both, `false`: off).
     #[serde(deserialize_with = "pace_setting")]
     pub stop_pace: crate::PaceStop,
+    /// Background agents the spending stop stopped are started again (Shed
+    /// tells Claude which) once it lets go, unless a tab says otherwise.
+    pub stop_resume_agents: bool,
 }
 
 impl Default for AiConfig {
@@ -225,6 +228,7 @@ impl Default for AiConfig {
             stop_5h: None,
             stop_week: None,
             stop_pace: crate::PaceStop::Off,
+            stop_resume_agents: true,
         }
     }
 }
@@ -822,6 +826,9 @@ mod tests {
         assert_eq!(read("[ai]\nstop_pace = true\n").unwrap().pace, crate::PaceStop::Both);
         assert_eq!(read("[ai]\nstop_pace = false\nstop_5h = 0\n").unwrap(), crate::SpendStop::default(), "0: no stop");
         assert!(read("[ai]\nstop_pace = \"daily\"\n").is_err());
+        let resume = |t: &str| toml::from_str::<Config>(t).map(|c| c.ai.stop_resume_agents).unwrap();
+        assert!(resume(""), "stopped agents start again unless told not to");
+        assert!(!resume("[ai]\nstop_resume_agents = false\n"));
     }
 
     #[test]

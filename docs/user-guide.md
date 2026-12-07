@@ -929,10 +929,28 @@ terminal of the bench.
   window's first 2 %, too early to tell). A tab follows `[ai] stop_5h`,
   `stop_week` and `stop_pace` in shed.toml (off unless set) until you choose
   its own; **Use shed.toml's** goes back to those. Once usage gets there while
-  Claude works, Shed stops the turn as **Stop** does (work it left in the
-  background goes on, as with Stop), says so in the conversation ("Stopped:
-  5-hour usage reached 82 % (your limit: 80 %)") and notifies you, on the
-  phone too ("Claude stopped: …"). While usage stays past the stop, a strip
+  Claude works, Shed stops the turn as **Stop** does, says so in the
+  conversation ("Stopped: 5-hour usage reached 82 % (your limit: 80 %)") and
+  notifies you, on the phone too ("Claude stopped: …"). As the stop starts to
+  hold (and when it stops a turn), it also stops the **background agents**
+  Claude left working, since they spend too, between turns as well, and the
+  notice names them ("… Also stopped 2 background agents: “find where tabs are
+  counted”, “check CI”."; one that would not stop is named too, "Could not
+  stop …"). Background commands and watches are not stopped: they do not
+  spend, and a dev server keeps running. A stopped agent cannot carry on where
+  it was: when started again it starts over, and what it had not handed back
+  is lost. The tab keeps the stopped agents (their descriptions, kinds and
+  what they were asked; across a restart or the bench closing too), and once
+  the stop lets go Shed sends Claude one message of its own, before any
+  queued ones, listing them ("Shed stopped these background agents when your
+  spending limit was reached: 1. find where tabs are counted (Explore) — …
+  The limit has let go. Start again those still needed, and carry on."). It
+  shows in the conversation as a note sent by Shed, not as your words. **Send
+  Anyway** while it holds does not send it; only the stop letting go does.
+  **Resume stopped agents when the limit lets go** in the chip's menu (on by
+  default; shed.toml's `[ai] stop_resume_agents`) turns that off: then a strip
+  above the prompt lists them once it lets go, with **Resume Agents** (sends
+  that message) and **Dismiss**. While usage stays past the stop, a strip
   above the prompt says so: queued messages wait, a wake-up or background
   work that would have Claude go on by itself is stopped at once (with a note
   saying so; send a message to go on), and sending asks first: **Send
@@ -1899,7 +1917,8 @@ On a phone (a screen narrower than 700 pixels) the web app makes room:
 - In an AI tab the sliders beside **Send** open the tab's settings as a sheet
   from the bottom: the model, its effort, the mode (**Full Auto…** asks first,
   and turns the sliders red), **Follow edits**, **Use the browser**, **Stop
-  when** (the spending stop: 5 hours, the week, a steady pace; **Use
+  when** (the spending stop: 5 hours, the week, a steady pace, whether
+  stopped background agents start again by themselves; **Use
   shed.toml's**) and the folders Claude works in besides the tab's (**Add a
   Folder…**, × to drop one). The usage limits are two thin bars (5 hours, the week) in the bench's
   bar; tap them for the percentages and when each resets.
@@ -1985,8 +2004,10 @@ still work.
   spending stop, as on the desktop: a percentage of the 5 hours or the week,
   or a steady pace) and the folders Claude works in besides the tab's (**Add
   a Folder…**, × to drop one). While the stop holds, a line above the prompt
-  says why, and sending (or **Send Again**, or an edit) asks first, with
-  **Send Anyway**. A sub-agent or a
+  says why (and which background agents it stopped), and sending (or **Send
+  Again**, or an edit) asks first, with **Send Anyway**. With **Resume
+  stopped agents when the limit lets go** off, once it lets go a strip lists
+  the agents it stopped, with **Resume Agents** and **Dismiss**. A sub-agent or a
   command in the background is a card: what it was asked to do (two lines),
   its state (running, done, failed) with for how long and how many tool calls,
   and what it does now; tap it for a sheet with what it was asked, its steps
@@ -2182,6 +2203,7 @@ browser_minutes = 60           # an AI tab connected to the browser lets go afte
 stop_5h = 80                   # AI tabs' spending stop, unless a tab has its own: % of the 5-hour window (unset: none)
 stop_week = 90                 # … % of the week's window (unset: none)
 stop_pace = "off"              # … ahead of a steady pace: "off", "5h", "week", "both" (true: both)
+stop_resume_agents = true      # background agents the stop stopped start again (Shed tells Claude) when it lets go
 
 [git]                          # Git in project tabs
 fetch_minutes = 5              # fetch this often while a project tab is open; 0: never

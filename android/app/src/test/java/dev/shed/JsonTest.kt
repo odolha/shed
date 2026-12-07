@@ -213,4 +213,27 @@ class JsonTest {
         val call = Call.ReconnectRemote(dev.shed.api.TabOnly("t"))
         same("""{"type":"ReconnectRemote","content":{"tab":"t"}}""", ShedJson.encodeToString(Call.serializer(), call))
     }
+
+    @Test
+    fun resumeAgentsCall() {
+        same("""{"type":"AiResumeAgents","content":{"tab":"t","send":true}}""", ShedJson.encodeToString(Call.serializer(), dev.shed.ui.ai.resumeAgentsCall("t", true)))
+        same("""{"type":"AiResumeAgents","content":{"tab":"t","send":false}}""", ShedJson.encodeToString(Call.serializer(), dev.shed.ui.ai.resumeAgentsCall("t", false)))
+        val settings = Call.AiSettings(dev.shed.api.AiSettings(tab = "t", resumeAgents = false))
+        same("""{"type":"AiSettings","content":{"tab":"t","resumeAgents":false}}""", ShedJson.encodeToString(Call.serializer(), settings))
+    }
+
+    @Test
+    fun stoppedAgentsAndShedsNote() {
+        val ai = ShedJson.decodeFromString(
+            dev.shed.api.AiTab.serializer(),
+            """{"folder":"/home/you/shed","mode":"auto","activity":"idle","held":"5-hour usage reached 82 %",
+               "stoppedAgents":[{"description":"Review the parser","agent":"general-purpose"},{"description":"Find callers"}],"resumeAgents":true}""",
+        )
+        assertEquals(listOf("Review the parser", "Find callers"), ai.stoppedAgents!!.map { it.description })
+        assertEquals("general-purpose", ai.stoppedAgents!![0].agent)
+        assertNull(ai.stoppedAgents!![1].agent)
+        assertEquals(true, ai.resumeAgents)
+        val note = ShedJson.decodeFromString(dev.shed.api.AiNote.serializer(), """{"kind":"shed","title":"Sent by Shed: start again the 2 background agents"}""")
+        assertEquals(dev.shed.api.AiNoteKind.Shed, note.kind)
+    }
 }

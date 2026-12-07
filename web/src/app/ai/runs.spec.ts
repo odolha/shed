@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import type { AiEntry, AiRun, AiTimer, AiTool } from '../../api/gen/api';
-import { AiEntryView, noteIcon } from './entries';
+import { AiEntryView, noteAccent, noteIcon } from './entries';
 import { isPicture, mergedDraft } from './prompt';
 import {
   coarse,
@@ -115,6 +115,14 @@ describe('notes', () => {
     expect(noteIcon({ title: 'x' })).toBe('tool');
     expect(noteIcon({ kind: 'later' as never, title: 'x' })).toBe('tool');
     expect(noteIcon({ kind: 'command', title: 'x', error: true })).toBe('alert');
+    expect(noteIcon({ kind: 'shed', title: 'x' })).toBe('shed');
+  });
+
+  it('in the accent when a turn started by itself or Shed sent Claude something', () => {
+    expect(noteAccent({ kind: 'wakeup', title: 'x' })).toBe(true);
+    expect(noteAccent({ kind: 'shed', title: 'x' })).toBe(true);
+    expect(noteAccent({ kind: 'shed', title: 'x', error: true })).toBe(false);
+    expect(noteAccent({ kind: 'task', title: 'x' })).toBe(false);
   });
 });
 
@@ -133,6 +141,16 @@ describe('AiEntryView', () => {
     const el = render({ type: 'Hologram', content: { text: 'hi' } } as unknown as AiEntry);
     expect(el.textContent?.trim()).toBe('');
     expect(render({ type: 'Unknown' }).textContent?.trim()).toBe('');
+  });
+
+  it('shows a message Shed sent by itself as a note, its message folded', () => {
+    const el = render({
+      type: 'Note',
+      content: { kind: 'shed', title: 'Sent by Shed: start again the 2 background agents the spending limit stopped', detail: 'Start **again**' },
+    });
+    expect(el.textContent).toContain('Sent by Shed');
+    expect(el.textContent).not.toContain('again**');
+    expect(el.querySelector('shed-icon.accent')).not.toBeNull();
   });
 
   it('shows a note with its title', () => {

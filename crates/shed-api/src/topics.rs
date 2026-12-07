@@ -166,6 +166,9 @@ pub enum AiNoteKind {
     Message,
     /// Context a hook added to a prompt.
     Hook,
+    /// A message Shed sent Claude by itself (the background agents a
+    /// spending stop stopped, to start again).
+    Shed,
 }
 
 /// A tool that goes on after its call: a sub-agent, or a command or watch

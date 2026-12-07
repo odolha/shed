@@ -135,6 +135,8 @@ pub(crate) fn tab(t: &Tab, held: &HashSet<PaneId>) -> api::Tab {
             spend: spend(a.spend_stop()),
             spend_own: a.spend.is_some(),
             held: a.held.clone(),
+            stopped_agents: a.stopped_agents.iter().map(|s| api::AiStoppedAgent { description: s.description.clone(), agent: s.agent.clone() }).collect(),
+            resume_agents: a.resumes_agents(),
         }),
         TabKind::Remote(r) => api::TabKind::Remote(api::RemoteTab { host: r.host.clone(), id: r.id.clone() }),
     };

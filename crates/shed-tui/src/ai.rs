@@ -267,6 +267,7 @@ impl AiView {
                         NoteKind::Compacted => "≡ ",
                         NoteKind::Message => "✉ ",
                         NoteKind::Hook => "⚙ ",
+                        NoteKind::Shed => "▣ ",
                     };
                     let fold = if n.detail.is_empty() || open { "" } else { " …" };
                     let mark_style = if n.kind == NoteKind::Wakeup && !n.error { c.accent() } else { style };
@@ -888,6 +889,13 @@ impl App {
         // Over the spending stop: why; queued messages wait (Alt+Q sends one anyway).
         if let Some(why) = &ai.held {
             extra.push(Line::from(vec![Span::styled("⛔ over your spending limit: ", c.danger()), Span::raw(fit(why, w.saturating_sub(30)))]));
+        }
+        // Background agents it stopped: they start again when it lets go
+        // (or with Resume Agents in a window or the apps).
+        if !ai.stopped_agents.is_empty() {
+            let names: Vec<&str> = ai.stopped_agents.iter().map(|a| a.description.as_str()).collect();
+            let then = if ai.resumes_agents() { "start again when it lets go" } else { "not started again by themselves" };
+            extra.push(Line::from(vec![Span::styled(format!("■ stopped agents ({then}): "), c.dim()), Span::raw(fit(&shed_ai::resume::names(&names), w.saturating_sub(50)))]));
         }
         for q in &ai.queued {
             extra.push(Line::from(vec![Span::styled("⏳ queued ", c.dim()), Span::raw(fit(&q.text.replace('\n', " "), w.saturating_sub(10)))]));

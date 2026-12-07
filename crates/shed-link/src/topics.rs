@@ -97,6 +97,7 @@ fn entry(e: &shed_ai::Entry) -> api::AiEntry {
                 shed_ai::NoteKind::Compacted => api::AiNoteKind::Compacted,
                 shed_ai::NoteKind::Message => api::AiNoteKind::Message,
                 shed_ai::NoteKind::Hook => api::AiNoteKind::Hook,
+                shed_ai::NoteKind::Shed => api::AiNoteKind::Shed,
             },
             title: n.text.clone(),
             detail: n.detail.clone(),

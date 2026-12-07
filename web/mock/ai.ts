@@ -305,14 +305,22 @@ export class AiRuntime {
 
   // ---------------------------------------------------------------- the script
 
-  private startTurn(text: string, pictures: Picture[]): void {
+  /** The message Shed sends Claude by itself to start the stopped agents again, after the turn under way. */
+  private resumeNext: { title: string; text: string } | null = null;
+
+  /** `byShed`: a message Shed sent by itself, shown as a note with this title. */
+  private startTurn(text: string, pictures: Picture[], byShed?: string): void {
     const names = pictures.map((p) => {
       const name = `pic-${hex(3)}.${p.mediaType.split('/')[1] ?? 'png'}`;
       this.pictures.set(name, p);
       return name;
     });
     this.makeSessionReal(text);
-    this.push({ type: 'User', content: { text, at: now(), pictures: names, images: names.length } });
+    this.push(
+      byShed
+        ? { type: 'Note', content: { kind: 'shed', title: byShed, detail: text, error: false, at: now() } }
+        : { type: 'User', content: { text, at: now(), pictures: names, images: names.length } },
+    );
     const tok = { cancelled: false };
     this.turn = tok;
     this.status.since = now();
@@ -412,11 +420,33 @@ export class AiRuntime {
     this.turn = null;
     this.waiting = null;
     this.setActivity('idle');
+    // The stopped agents' message goes before the queued ones.
+    const resume = this.resumeNext;
+    this.resumeNext = null;
+    if (resume) {
+      this.changed();
+      setTimeout(() => this.startTurn(resume.text, [], resume.title), 300);
+      return;
+    }
     const next = this.ai.queued?.shift();
     if (next !== undefined) {
       this.changed();
       setTimeout(() => this.startTurn(next, []), 300);
     }
+  }
+
+  /** Tells Claude to start again the agents the spending stop stopped: now, or once the turn under way ends. */
+  private resumeAgents(): void {
+    const agents = this.ai.stoppedAgents ?? [];
+    if (!agents.length) return;
+    const n = agents.length;
+    const title = `Sent by Shed: start again ${n === 1 ? 'the background agent' : `the ${n} background agents`} the spending limit stopped`;
+    const list = agents.map((a) => `- “${a.description}”${a.agent ? ` (${a.agent})` : ''}`).join('\n');
+    const text = `My spending limit made Shed stop ${n === 1 ? 'this background agent' : 'these background agents'} of yours; they did not fail:\n\n${list}\n\nStart again those still needed.`;
+    this.ai.stoppedAgents = [];
+    if (this.turn || this.ai.activity !== 'idle') this.resumeNext = { title, text };
+    else this.startTurn(text, [], title);
+    this.changed();
   }
 
   private interrupt(): void {
@@ -619,9 +649,26 @@ export class AiRuntime {
           this.ai.spend = s.spend;
           this.ai.spendOwn = true;
         }
+        if (s.resumeAgents != null) this.ai.resumeAgents = s.resumeAgents;
+        // Any change to the stop lets a (pretend) hold go; the stopped agents start again if the tab says so.
+        if (this.ai.held && (s.spend || s.spendDefault)) {
+          this.ai.held = null;
+          if (this.ai.resumeAgents) this.resumeAgents();
+        }
         if (s.model != null) this.status.model = s.model === '' ? 'claude-opus-5-5' : `claude-${s.model}`;
         this.changed();
         this.emitFrom(this.entries.length);
+        return { type: 'Done' };
+      }
+      case 'AiResumeAgents': {
+        if (!call.content.send) {
+          this.ai.stoppedAgents = [];
+          this.changed();
+        } else if (this.ai.held) {
+          throw new Fail('overLimit', this.ai.held);
+        } else {
+          this.resumeAgents();
+        }
         return { type: 'Done' };
       }
       case 'AiSetUnsent':

@@ -1,12 +1,19 @@
-import type { AiInfo, AiTab } from '../../api/gen/api';
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import type { AiInfo, AiSettings, AiTab } from '../../api/gen/api';
+import { DialogRef } from '../../ui/dialog';
 import type { Dialogs } from '../../ui/dialog';
 import {
+  AGENT_CHARS,
+  AiSettingsSheet,
   FULL_AUTO,
+  agentList,
   askOverLimit,
   pickMode,
   settingsChoices,
   spendChoices,
   spendLabel,
+  stoppedAgentsLine,
   withFolder,
   withSpend,
   withoutFolder,
@@ -94,6 +101,11 @@ describe('spendChoices', () => {
     expect(spendChoices(tab()).pace.find((o) => o.selected)?.value).toBe('off');
   });
 
+  it('shows whether stopped agents start again by themselves', () => {
+    expect(spendChoices(tab()).resumeAgents).toBe(false);
+    expect(spendChoices(tab({ resumeAgents: true })).resumeAgents).toBe(true);
+  });
+
   it('changes one row and keeps the others', () => {
     const ai = tab({ spend: { fiveHour: 80, week: 90, pace: 'off' } });
     expect(withSpend(ai, 'week', '0')).toEqual({ fiveHour: 80, week: null, pace: 'off' });
@@ -116,5 +128,66 @@ describe('spendLabel', () => {
   it('says the stop shortly', () => {
     expect(spendLabel(tab())).toBe('No stop');
     expect(spendLabel(tab({ spend: { fiveHour: 80, week: null, pace: 'week' } }))).toBe("Stops at 5h 80 % · week's pace");
+  });
+});
+
+describe('stopped agents', () => {
+  const two = [{ description: 'Look around', agent: 'Explore' }, { description: 'Run the tests' }];
+
+  it('are listed quoted, long ones cut', () => {
+    expect(agentList(two)).toBe('“Look around”, “Run the tests”');
+    expect(agentList([{ description: '', agent: 'Explore' }, { description: '' }])).toBe('“Explore”, an agent');
+    const long = agentList([{ description: 'x'.repeat(100) }]);
+    expect(long.length).toBe(AGENT_CHARS + 2);
+    expect(long.endsWith('…”')).toBe(true);
+  });
+
+  it('show nothing when none were stopped', () => {
+    expect(stoppedAgentsLine(tab())).toBeNull();
+    expect(stoppedAgentsLine(tab({ held: 'x', stoppedAgents: [] }))).toBeNull();
+  });
+
+  it('are named under the hold, saying whether they start again by themselves', () => {
+    expect(stoppedAgentsLine(tab({ held: 'x', stoppedAgents: two, resumeAgents: true }))).toEqual({
+      offer: false,
+      text: 'Also stopped: “Look around”, “Run the tests” — they start again when the limit lets go.',
+    });
+    expect(stoppedAgentsLine(tab({ held: 'x', stoppedAgents: two }))).toEqual({
+      offer: false,
+      text: 'Also stopped: “Look around”, “Run the tests” — Resume Agents once it lets go.',
+    });
+  });
+
+  it('are offered to resume once the stop lets go, unless they resume by themselves', () => {
+    expect(stoppedAgentsLine(tab({ stoppedAgents: two }))).toEqual({
+      offer: true,
+      text: 'The spending limit stopped 2 background agents: “Look around”, “Run the tests”.',
+    });
+    expect(stoppedAgentsLine(tab({ stoppedAgents: two.slice(0, 1) }))?.text).toBe('The spending limit stopped a background agent: “Look around”.');
+    expect(stoppedAgentsLine(tab({ stoppedAgents: two, resumeAgents: true }))).toBeNull();
+  });
+});
+
+describe('AiSettingsSheet', () => {
+  it('turns resuming stopped agents on and off', () => {
+    const changes: Omit<AiSettings, 'tab'>[] = [];
+    const data = {
+      ai: signal(tab({ resumeAgents: true })),
+      info: signal(null),
+      canChange: signal(true),
+      home: signal('/home/you'),
+      change: (c: Omit<AiSettings, 'tab'>) => changes.push(c),
+      fullAuto: async () => undefined,
+      pickFolder: async () => null,
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: DialogRef, useValue: new DialogRef(data, () => undefined) }] });
+    const f = TestBed.createComponent(AiSettingsSheet);
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    const row = [...el.querySelectorAll('label.switch')].find((l) => l.textContent?.includes('Resume stopped agents when the limit lets go'));
+    const box = row?.querySelector('input') as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    box.click();
+    expect(changes).toEqual([{ resumeAgents: false }]);
   });
 });

@@ -518,9 +518,11 @@ fun NoteEntry(note: AiNote) {
     var open by rememberSaveable(note.title, note.at?.toLong() ?: 0L) { mutableStateOf(false) }
     val error = note.error == true
     val kind = note.kind ?: AiNoteKind.Task
+    // `null`: Shed's own mark (a message Shed sent Claude by itself).
     val (icon, color) = when {
         error -> Icons.Default.ErrorOutline to shed.danger
         kind == AiNoteKind.Wakeup -> Icons.Default.Schedule to shed.ink(shed.accent)
+        kind == AiNoteKind.Shed -> null to shed.ink(shed.accent)
         kind == AiNoteKind.Command -> Icons.Default.Terminal to shed.textDim
         kind == AiNoteKind.Compacted -> Icons.Default.History to shed.textDim
         kind == AiNoteKind.Message -> Icons.AutoMirrored.Filled.Send to shed.textDim
@@ -536,7 +538,11 @@ fun NoteEntry(note: AiNote) {
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, null, tint = color, modifier = Modifier.size(16.dp))
+            if (icon != null) {
+                Icon(icon, null, tint = color, modifier = Modifier.size(16.dp))
+            } else {
+                Icon(painterResource(R.drawable.ic_notification), null, tint = color, modifier = Modifier.size(16.dp))
+            }
             HSpace(8)
             Text(
                 note.title,

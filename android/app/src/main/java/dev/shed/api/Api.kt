@@ -277,6 +277,10 @@ enum class AiNoteKind(val string: String) {
 	/// Context a hook added to a prompt.
 	@SerialName("hook")
 	Hook("hook"),
+	/// A message Shed sent Claude by itself (the background agents a
+	/// spending stop stopped, to start again).
+	@SerialName("shed")
+	Shed("shed"),
 }
 
 @Serializable
@@ -378,6 +382,13 @@ data class AiRenameSession (
 	val tab: String,
 	val session: String,
 	val name: String
+)
+
+@Serializable
+data class AiResumeAgents (
+	val tab: String,
+	/// Start them again; `false`: forget them (Dismiss).
+	val send: Boolean? = null
 )
 
 @Serializable
@@ -495,7 +506,19 @@ data class AiSettings (
 	/// The tab's own spending stop, all of it.
 	val spend: AiSpend? = null,
 	/// `Some(true)`: back to shed.toml's spending stop.
-	val spendDefault: Boolean? = null
+	val spendDefault: Boolean? = null,
+	/// Whether the agents the spending stop stopped start again by
+	/// themselves when it lets go (the tab's own setting from then on).
+	val resumeAgents: Boolean? = null
+)
+
+/// A background agent the spending stop stopped.
+@Serializable
+data class AiStoppedAgent (
+	/// What it was for.
+	val description: String,
+	/// The kind of agent (`general-purpose`, `Explore`); empty if not known.
+	val agent: String? = null
 )
 
 @Serializable
@@ -526,7 +549,15 @@ data class AiTab (
 	val spendOwn: Boolean? = null,
 	/// While usage is past the stop: why ("5-hour usage reached 82 % (your
 	/// limit: 80 %)"). Claude starts nothing by itself; sending needs `force`.
-	val held: String? = null
+	val held: String? = null,
+	/// Background agents the spending stop stopped, oldest first: Claude is
+	/// told to start again those still needed once it lets go, by itself
+	/// (`resume_agents`) or with `Call::AiResumeAgents`.
+	val stoppedAgents: List<AiStoppedAgent>? = null,
+	/// Stopped agents start again by themselves when the stop lets go (the
+	/// tab's setting, else shed.toml's); otherwise the apps offer Resume
+	/// Agents.
+	val resumeAgents: Boolean? = null
 )
 
 @Serializable
@@ -2008,6 +2039,13 @@ sealed class Call {
 	@Serializable
 	@SerialName("AiUpload")
 	data class AiUpload(val content: dev.shed.api.AiUpload): Call()
+	/// The background agents the spending stop stopped (`AiTab::stopped_agents`):
+	/// `send` tells Claude to start again those still needed (once Claude is
+	/// free; refused with `OverLimit` while the stop holds), else they are
+	/// forgotten. → `Done`
+	@Serializable
+	@SerialName("AiResumeAgents")
+	data class AiResumeAgents(val content: dev.shed.api.AiResumeAgents): Call()
 	/// A folder's entries. → `Folder`
 	@Serializable
 	@SerialName("ListFolder")

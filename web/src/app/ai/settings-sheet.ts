@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, type Signal, computed, inject } from '@angular/core';
-import type { AiInfo, AiSettings, AiSpend, AiTab } from '../../api/gen/api';
+import type { AiInfo, AiSettings, AiSpend, AiStoppedAgent, AiTab } from '../../api/gen/api';
 import { TPipe, t } from '../../i18n/i18n';
 import { DialogRef, type Dialogs } from '../../ui/dialog';
 import { Icon } from '../../ui/icon';
@@ -87,6 +87,8 @@ export interface SpendChoices {
   pace: SettingChoice[];
   /** The tab has its own (else shed.toml's defaults). */
   own: boolean;
+  /** The background agents the stop stopped start again by themselves when it lets go. */
+  resumeAgents: boolean;
 }
 
 export function spendChoices(ai: AiTab): SpendChoices {
@@ -102,6 +104,7 @@ export function spendChoices(ai: AiTab): SpendChoices {
     week: percents(spend.week ?? undefined),
     pace: PACES.map((p) => ({ value: p.value, name: t(p.key), selected: p.value === pace })),
     own: !!ai.spendOwn,
+    resumeAgents: !!ai.resumeAgents,
   };
 }
 
@@ -111,6 +114,35 @@ export function withSpend(ai: AiTab, row: 'fiveHour' | 'week' | 'pace', value: s
   if (row === 'pace') return { ...spend, pace: value };
   const n = Number(value);
   return { ...spend, [row]: n > 0 ? n : null };
+}
+
+/** At most this many characters of a stopped agent's description. */
+export const AGENT_CHARS = 60;
+
+/** The background agents the spending stop stopped, for a line: `“a”, “b”`, each cut to ~60 characters. */
+export function agentList(agents: AiStoppedAgent[]): string {
+  return agents
+    .map((a) => {
+      const what = (a.description || a.agent || '').trim().replace(/\s+/g, ' ');
+      if (!what) return t('ai.stopped.unnamed');
+      return `“${what.length > AGENT_CHARS ? what.slice(0, AGENT_CHARS - 1).trimEnd() + '…' : what}”`;
+    })
+    .join(', ');
+}
+
+/**
+ * What the tab says about the background agents the spending stop stopped:
+ * while it holds, a line under the hold (`offer` false); once it let go, if
+ * they do not start again by themselves, a strip offering Resume Agents and
+ * Dismiss (`offer` true); otherwise nothing.
+ */
+export function stoppedAgentsLine(ai: AiTab): { offer: boolean; text: string } | null {
+  const agents = ai.stoppedAgents ?? [];
+  if (!agents.length) return null;
+  const list = agentList(agents);
+  if (ai.held) return { offer: false, text: t(ai.resumeAgents ? 'ai.stopped.heldResume' : 'ai.stopped.heldOffer', { list }) };
+  if (ai.resumeAgents) return null;
+  return { offer: true, text: t('ai.stopped.offer', { n: agents.length, list }) };
 }
 
 /** The spending stop in a few words, for its chip: `Stops at 5h 80 % · week's pace`, or `No stop`. */
@@ -271,6 +303,13 @@ export interface SettingsSheetData {
             </div>
           </div>
         }
+        <label class="switch">
+          <span class="col grow">
+            <span>{{ 'ai.spend.resumeAgents' | t }}</span>
+            <span class="dim small">{{ 'ai.spend.resumeAgentsDetail' | t }}</span>
+          </span>
+          <input type="checkbox" role="switch" [checked]="s.resumeAgents" [disabled]="!can" (change)="d.change({ resumeAgents: !s.resumeAgents })" />
+        </label>
         <p class="dim small note">{{ (s.own ? 'ai.spend.noteOwn' : 'ai.spend.noteDefault') | t }}</p>
         @if (s.own && can) {
           <button class="btn ghost add" (click)="d.change({ spendDefault: true })">{{ 'ai.spend.useDefaults' | t }}</button>

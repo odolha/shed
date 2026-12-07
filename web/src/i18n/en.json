@@ -695,5 +695,14 @@
   "ai.spend.chipPace.5h": "5h pace",
   "ai.spend.chipPace.week": "week's pace",
   "ai.spend.chipPace.both": "pace",
-  "ai.spend.chipTip": "When Claude stops by itself to keep within your usage limits"
+  "ai.spend.chipTip": "When Claude stops by itself to keep within your usage limits",
+  "ai.spend.resumeAgents": "Resume stopped agents when the limit lets go",
+  "ai.spend.resumeAgentsDetail": "Shed tells Claude to start again the background agents the stop stopped (background commands and watches are not stopped)",
+  "ai.stopped.unnamed": "an agent",
+  "ai.stopped.heldResume": "Also stopped: {list} — they start again when the limit lets go.",
+  "ai.stopped.heldOffer": "Also stopped: {list} — Resume Agents once it lets go.",
+  "ai.stopped.offer.one": "The spending limit stopped a background agent: {list}.",
+  "ai.stopped.offer.other": "The spending limit stopped {n} background agents: {list}.",
+  "ai.stopped.resume": "Resume Agents",
+  "ai.stopped.resumeTip": "Tell Claude to start them again, those still needed"
 }

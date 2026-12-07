@@ -80,6 +80,7 @@ const NOTE_TAGS: &[&str] = &[
     "bash-stdout",
     "bash-stderr",
     "system-reminder",
+    crate::resume::TAG,
 ];
 
 /// The complete `<name …>…</name>` block `text` starts with (after
@@ -200,6 +201,8 @@ pub struct UserText {
     pub peers: Vec<(String, String)>,
     /// "[Request interrupted by user]".
     pub interrupted: bool,
+    /// Messages Shed sent by itself (`resume::TAG`): what each says.
+    pub shed: Vec<String>,
 }
 
 /// The first line with text, cut to `max` characters.
@@ -289,6 +292,7 @@ pub fn read_user_text(text: &str) -> UserText {
             "bash-stderr" => stderr.push(inner),
             // A reminder may carry a message from another session.
             "system-reminder" => out.peers.extend(peer_messages(inner)),
+            crate::resume::TAG => out.shed.push(inner.trim().to_string()),
             // The caveat before a command's output, a command's echo.
             _ => {}
         }

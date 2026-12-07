@@ -7,6 +7,8 @@
 //   MOCK_LATENCY=300     delay every answer by this many ms
 //   MOCK_NO_REVIEW=1     AI review answers `unsupported`
 //   MOCK_NTFY_TOPIC=url  the nexus has this ntfy topic for phones (PushInfo)
+//   MOCK_STOPPED_AGENTS=1     the AI tab's spending stop stopped two background
+//                             agents (`held`: and it still holds)
 //
 // Notifications follow the nexus's rule: when an AI tab starts waiting or
 // finishes a turn, a connection in view (`Visible`) gets it live; with none

@@ -3110,6 +3110,8 @@ impl AiView {
                     NoteKind::Compacted => ("history", ui.text_dim),
                     NoteKind::Message => ("agent", ui.ink(accent)),
                     NoteKind::Hook => ("settings", ui.text_dim),
+                    // Sent by Shed itself (agents to start again).
+                    NoteKind::Shed => ("shed", ui.ink(accent)),
                 };
                 let line = div()
                     .id(("note", i))
@@ -4189,7 +4191,8 @@ impl AiView {
                     .gap_2()
                     .child(svg().path(icon("alert")).size(px(13.0)).flex_none().text_color(hsla(ui.ink(warn))))
                     .child(div().flex_1().min_w_0().text_color(hsla(ui.text)).child(format!(
-                        "Over your spending limit: {why}. Claude starts nothing by itself and queued messages wait; sending asks first. It lets go once usage is back under (a window resets) or the stop is raised."
+                        "Over your spending limit: {why}. Claude starts nothing by itself and queued messages wait; sending asks first. It lets go once usage is back under (a window resets) or the stop is raised.{}",
+                        self.stopped_agents_line(true)
                     )))
                     .child(button("ai-held-settings", "Stop Settings…", ui.text_dim).on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
                         let entries = this.spend_menu();
@@ -4214,8 +4217,82 @@ impl AiView {
         Some(strip.into_any_element())
     }
 
+    /// The background agents the spending stop stopped, for its strips:
+    /// " Also stopped 2 background agents: “a”, “b”: …" (`held`: what
+    /// happens to them when it lets go); empty when none.
+    fn stopped_agents_line(&self, held: bool) -> String {
+        let agents = &self.ai.stopped_agents;
+        if agents.is_empty() {
+            return String::new();
+        }
+        let names: Vec<&str> = agents.iter().map(|a| a.description.as_str()).collect();
+        let what = if agents.len() == 1 { "1 background agent".to_string() } else { format!("{} background agents", agents.len()) };
+        let names = shed_ai::resume::names(&names);
+        match (held, self.ai.resumes_agents()) {
+            (true, true) => format!(" Also stopped {what}: {names}; Shed tells Claude to start them again when it lets go."),
+            (true, false) => format!(" Also stopped {what}: {names}; Resume Agents starts them again once it lets go."),
+            (false, true) => format!("The spending limit stopped {what}: {names}. Shed tells Claude to start them again once it is free."),
+            (false, false) => format!("The spending limit stopped {what}: {names}. Start them again? (Each starts over.)"),
+        }
+    }
+
+    /// Once the spending stop let go, the background agents it stopped and
+    /// not started again yet: Resume Agents (when they do not start again
+    /// by themselves) and Dismiss.
+    fn render_stopped_agents(&self, ui: &UiColors, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.ai.held.is_some() || self.ai.stopped_agents.is_empty() {
+            return None;
+        }
+        let accent = self.accent;
+        let button = |id: &'static str, glyph: &'static str, label: &'static str, color: Rgb| {
+            div()
+                .id(id)
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .rounded_sm()
+                .border_1()
+                .border_color(hsla_alpha(color, 0.6))
+                .cursor_pointer()
+                .text_color(hsla(ui.ink(color)))
+                .hover(|s| s.bg(hsla_alpha(color, 0.15)))
+                .child(svg().path(icon(glyph)).size(px(12.0)).flex_none().text_color(hsla(ui.ink(color))))
+                .child(label)
+        };
+        Some(
+            div()
+                .id("ai-stopped-agents")
+                .debug_selector(|| "ai-stopped-agents".into())
+                .flex()
+                .items_center()
+                .gap_2()
+                .mx_3()
+                .mt_1()
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .bg(hsla_alpha(accent, 0.08))
+                .border_1()
+                .border_color(hsla_alpha(accent, 0.4))
+                .text_size(px(12.0 * self.z()))
+                .child(svg().path(icon("agent")).size(px(13.0)).flex_none().text_color(hsla(ui.ink(accent))))
+                .child(div().flex_1().min_w_0().text_color(hsla(ui.text)).child(self.stopped_agents_line(false)))
+                .when(!self.ai.resumes_agents(), |d| {
+                    d.child(button("ai-resume-agents", "go", "Resume Agents", accent).debug_selector(|| "ai-resume-agents".into()).on_click(cx.listener(|this, _, _, _| {
+                        this.conn.send_msg(ClientMsg::AiResumeAgents { tab: this.tab, send: true });
+                    })))
+                })
+                .child(button("ai-dismiss-agents", "close", "Dismiss", ui.text_dim).on_click(cx.listener(|this, _, _, _| {
+                    this.conn.send_msg(ClientMsg::AiResumeAgents { tab: this.tab, send: false });
+                })))
+                .into_any_element(),
+        )
+    }
+
     /// The spending stop's menu: each window's percentage, the steady pace,
-    /// back to shed.toml's.
+    /// whether the agents it stops start again, back to shed.toml's.
     fn spend_menu(&self) -> Vec<MenuEntry<Self>> {
         use shed_model::PaceStop;
         let now = self.ai.spend_stop();
@@ -4268,10 +4345,15 @@ impl AiView {
                 .collect()
             }),
         ];
+        let resume = self.ai.resumes_agents();
+        entries.push(menu::item(format!("Resume stopped agents when the limit lets go{}", check(resume)), move |this: &mut Self, _, _| {
+            this.conn.send_msg(ClientMsg::AiChange { tab: this.tab, change: AiChange::ResumeAgents(Some(!resume)) });
+        }));
         entries.push(MenuEntry::Separator);
-        if self.ai.spend.is_some() {
-            entries.push(menu::item("Use shed.toml's ([ai] stop_5h, stop_week, stop_pace)", |this: &mut Self, _, _| {
+        if self.ai.spend.is_some() || self.ai.resume_agents.is_some() {
+            entries.push(menu::item("Use shed.toml's ([ai] stop_5h, stop_week, stop_pace, stop_resume_agents)", |this: &mut Self, _, _| {
                 this.conn.send_msg(ClientMsg::AiChange { tab: this.tab, change: AiChange::Spend(None) });
+                this.conn.send_msg(ClientMsg::AiChange { tab: this.tab, change: AiChange::ResumeAgents(None) });
             }));
         }
         entries.push(menu::disabled("Checked when Claude Code reports usage", "with each answer: a stop may land a little past"));
@@ -4724,7 +4806,9 @@ impl Render for AiView {
                         transcript.into_any_element()
                     }))
                     .when(self.review.is_none(), |d| {
-                        d.children(self.render_held(&ui, cx)).children(self.render_browser(&ui, cx))
+                        d.children(self.render_held(&ui, cx))
+                            .children(self.render_stopped_agents(&ui, cx))
+                            .children(self.render_browser(&ui, cx))
                             .children(self.render_extras(&ui, cx))
                             .children(self.render_completion(&ui, cx))
                             .children(self.render_attachments(&ui, cx))
@@ -5724,7 +5808,54 @@ mod tests {
         assert!(allow.is_some() && send.is_some() && allow < send, "{msgs:?}");
         // The stop's menu sets the tab's own: a row changed, the rest kept.
         let menu = view.update(cx, |v, _| v.spend_menu());
-        assert_eq!(menu.len(), 5, "three rows, a separator, the note (no shed.toml's: it is the tab's already)");
+        assert_eq!(menu.len(), 6, "four rows, a separator, the note (no shed.toml's: it is the tab's already)");
+    }
+
+    #[gpui::test]
+    fn agents_the_spending_stop_stopped_show_and_resume(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let conn = KeeperConn::with_closer(tx, None, Arc::new(|| {}));
+        let tab = TabId::new();
+        let agents = vec![
+            shed_model::StoppedAgent { task: "a1".into(), description: "find where tabs are counted".into(), agent: "Explore".into(), ..Default::default() },
+            shed_model::StoppedAgent { task: "a2".into(), description: "check CI".into(), ..Default::default() },
+        ];
+        let held = shed_model::AiTab {
+            session: Some("s".into()),
+            held: Some("5-hour usage reached 82 % (your limit: 80 %)".into()),
+            stopped_agents: agents.clone(),
+            resume_agents_default: true,
+            ..Default::default()
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| AiView::new(BenchId::new(), tab, held.clone(), Rgb::hex(0xFF8A57), conn, crate::settings::Settings::default(), cx));
+        cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
+        cx.run_until_parked();
+        // Held: the strip says which agents stopped, and that they go again.
+        assert_eq!(
+            view.update(cx, |v, _| v.stopped_agents_line(true)),
+            " Also stopped 2 background agents: “find where tabs are counted”, “check CI”; Shed tells Claude to start them again when it lets go."
+        );
+        assert!(cx.debug_bounds("ai-stopped-agents").is_none(), "while held, the hold's strip says it");
+        // Let go, not to start again by themselves: Resume Agents, and Dismiss.
+        let free = shed_model::AiTab { held: None, resume_agents: Some(false), ..held };
+        view.update(cx, |v, cx| v.set_ai(free.clone(), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ai-stopped-agents").is_some(), "the strip shows once it lets go");
+        let at = cx.debug_bounds("ai-resume-agents").expect("Resume Agents").center();
+        let modifiers = gpui::Modifiers::none();
+        cx.simulate_event(MouseDownEvent { position: at, modifiers, button: MouseButton::Left, click_count: 1, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { position: at, modifiers, button: MouseButton::Left, click_count: 1 });
+        cx.run_until_parked();
+        let msgs: Vec<ClientMsg> = rx.try_iter().filter_map(|f| if let shed_proto::Frame::Client(m) = f { Some(m) } else { None }).collect();
+        assert!(msgs.iter().any(|m| matches!(m, ClientMsg::AiResumeAgents { tab: t, send: true } if *t == tab)), "{msgs:?}");
+        // Starting again by themselves: no button, only Dismiss.
+        view.update(cx, |v, cx| v.set_ai(shed_model::AiTab { resume_agents: Some(true), ..free }, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ai-stopped-agents").is_some() && cx.debug_bounds("ai-resume-agents").is_none());
     }
 
     #[test]

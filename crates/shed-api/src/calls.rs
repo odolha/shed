@@ -126,6 +126,11 @@ pub enum Call {
     /// the text): at most `MAX_UPLOAD` bytes, in a folder of the tab's under
     /// Shed's state folder, deleted after a while. → `Text` (its path)
     AiUpload(AiUpload),
+    /// The background agents the spending stop stopped (`AiTab::stopped_agents`):
+    /// `send` tells Claude to start again those still needed (once Claude is
+    /// free; refused with `OverLimit` while the stop holds), else they are
+    /// forgotten. → `Done`
+    AiResumeAgents(AiResumeAgents),
 
     // ---- projects (paths relative to the tab's root)
     /// A folder's entries. → `Folder`
@@ -841,6 +846,20 @@ pub struct AiSettings {
     /// `Some(true)`: back to shed.toml's spending stop.
     #[serde(default)]
     pub spend_default: Option<bool>,
+    /// Whether the agents the spending stop stopped start again by
+    /// themselves when it lets go (the tab's own setting from then on).
+    #[serde(default)]
+    pub resume_agents: Option<bool>,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiResumeAgents {
+    pub tab: String,
+    /// Start them again; `false`: forget them (Dismiss).
+    #[serde(default)]
+    pub send: bool,
 }
 
 #[typeshare]

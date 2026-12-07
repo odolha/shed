@@ -40,7 +40,7 @@ import {
 import { AiPrompt } from './prompt';
 import { AiReviewView } from './review';
 import { AiSessionsPanel } from './sessions';
-import { AiSettingsSheet, FULL_AUTO, MODES, type SettingsSheetData, askOverLimit, spendLabel } from './settings-sheet';
+import { AiSettingsSheet, FULL_AUTO, MODES, type SettingsSheetData, askOverLimit, spendLabel, stoppedAgentsLine } from './settings-sheet';
 import { AiLive, type LiveRun, liveRuns, runningStarts, tickEvery, timerLabel, timerTip, waitingSummary } from './runs';
 import { applyAiEvent, responseStarts, workingOn } from './transcript';
 
@@ -211,10 +211,31 @@ const PAGE = 150;
         }
 
         <div class="bottom">
+          @let agents = stoppedAgents();
           @if (a.held) {
             <div class="strip small held">
               <shed-icon name="alert" [size]="14" />
-              <span class="grow">{{ 'ai.spend.held' | t: { why: a.held } }}</span>
+              <span class="grow">
+                {{ 'ai.spend.held' | t: { why: a.held } }}
+                @if (agents) {
+                  <span class="agents">{{ agents.text }}</span>
+                }
+              </span>
+            </div>
+          } @else if (agents?.offer) {
+            <div class="strip small stopped-agents">
+              <shed-icon name="agent" [size]="14" />
+              <span class="grow">{{ agents?.text }}</span>
+              @if (canChange()) {
+                <span class="actions">
+                  <button class="btn ghost small" (click)="resumeAgents(true)" [shedTip]="'ai.stopped.resumeTip' | t">
+                    <shed-icon name="go" [size]="14" />{{ 'ai.stopped.resume' | t }}
+                  </button>
+                  <button class="btn ghost small" (click)="resumeAgents(false)">
+                    <shed-icon name="close" [size]="14" />{{ 'common.dismiss' | t }}
+                  </button>
+                </span>
+              }
             </div>
           }
           @if (a.browser) {
@@ -639,6 +660,22 @@ const PAGE = 150;
       padding: 4px 10px;
       background: color-mix(in srgb, var(--warn) 18%, transparent);
     }
+    .strip .agents {
+      display: block;
+    }
+    .strip.stopped-agents {
+      flex-wrap: wrap;
+      padding: 4px 4px 4px 10px;
+      background: color-mix(in srgb, var(--warn) 12%, transparent);
+    }
+    .strip.stopped-agents .grow {
+      min-width: 12em;
+    }
+    .strip .actions {
+      display: flex;
+      gap: 4px;
+      margin-left: auto;
+    }
     .timer {
       display: flex;
       align-items: center;
@@ -863,6 +900,8 @@ export class AiTab {
   protected readonly firstParts = computed(() => responseStarts(this.entries()));
   protected readonly hidden = computed(() => this.offset());
   protected readonly spendChip = computed(() => spendLabel(this.ai()));
+  /** The background agents the spending stop stopped: a line under the hold, or the strip offering Resume Agents. */
+  protected readonly stoppedAgents = computed(() => stoppedAgentsLine(this.ai()));
   protected readonly busy = computed(() => this.status().state === 'working' || this.ai().activity === 'working');
   protected readonly started = computed(() => !!this.status().session || this.entries().length > 0);
   protected readonly waitingHere = computed(() => this.status().state === 'waiting');
@@ -1155,6 +1194,11 @@ export class AiTab {
 
   protected settings(change: Omit<AiSettings, 'tab'>): void {
     void this.call({ type: 'AiSettings', content: { tab: this.tabId(), ...change } });
+  }
+
+  /** Tells Claude to start again the background agents the spending stop stopped, or forgets them. */
+  protected resumeAgents(send: boolean): void {
+    void this.call({ type: 'AiResumeAgents', content: { tab: this.tabId(), send } });
   }
 
   protected async fullAuto(): Promise<void> {

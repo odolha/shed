@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Drafts
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -961,13 +962,19 @@ private fun Prompt(data: AiTabData, on: AiTabActions, full: Boolean, modifier: M
 
     val working = ai.activity != AiActivity.Idle
     Column(modifier.fillMaxWidth().background(shed.surface).navigationBarsPadding()) {
+        val stopped = stoppedAgents(ai)
         ai.held?.let { why ->
+            // The agents it stopped too, and what happens to them when it lets go.
+            val agents = stopped?.let {
+                " " + pluralStringResource(if (it.resumes) R.plurals.ai_stopped_agents_held_resume else R.plurals.ai_stopped_agents_held, it.count, it.count, it.names)
+            }.orEmpty()
             Text(
-                stringResource(R.string.ai_spend_held, why),
+                stringResource(R.string.ai_spend_held, why) + agents,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.fillMaxWidth().background(shed.danger.copy(alpha = 0.10f)).padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
+        stopped?.takeIf { it.strip }?.let { StoppedAgentsStrip(it, resume = { call(resumeAgentsCall(tabId, true)) }, dismiss = { call(resumeAgentsCall(tabId, false)) }) }
         overAsk?.let { c ->
             ConfirmDialog(
                 title = stringResource(R.string.ai_spend_ask_title),
@@ -1168,5 +1175,49 @@ private fun Prompt(data: AiTabData, on: AiTabActions, full: Boolean, modifier: M
             onConfirm = { call(Call.AiQueued(AiQueued(tabId, i.toUInt(), it, null))) },
             onDismiss = { editQueued = null },
         )
+    }
+}
+
+/**
+ * Once the spending stop let go, the background agents it stopped and not
+ * started again yet: Resume Agents (when they do not start again by
+ * themselves) and Dismiss.
+ */
+@Composable
+private fun StoppedAgentsStrip(stopped: StoppedAgents, resume: () -> Unit, dismiss: () -> Unit) {
+    val shed = LocalShed.current
+    val ink = shed.ink(shed.accent)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(shed.accent.copy(alpha = 0.08f))
+            .border(1.dp, shed.accent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+            .padding(start = 10.dp, end = 4.dp, top = 6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(painterResource(R.drawable.ic_agent), null, tint = ink, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+            HSpace(8)
+            Text(
+                pluralStringResource(if (stopped.resumes) R.plurals.ai_stopped_agents_resume else R.plurals.ai_stopped_agents, stopped.count, stopped.count, stopped.names),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (stopped.offersResume) {
+                TextButton(onClick = resume) {
+                    Icon(Icons.Default.PlayArrow, null, tint = ink, modifier = Modifier.size(18.dp))
+                    HSpace(4)
+                    Text(stringResource(R.string.ai_resume_agents), color = ink)
+                }
+            }
+            TextButton(onClick = dismiss) {
+                Icon(Icons.Default.Close, null, tint = shed.textDim, modifier = Modifier.size(18.dp))
+                HSpace(4)
+                Text(stringResource(R.string.ai_dismiss_agents), color = shed.textDim)
+            }
+        }
     }
 }

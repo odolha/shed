@@ -140,12 +140,27 @@ const limits: Limits = {
   seen: t0,
 };
 
+/** With `MOCK_STOPPED_AGENTS`: background agents the AI tab's spending stop stopped (and whether it still holds). */
+function stoppedAgents(): Partial<AiTab> {
+  if (!env.stoppedAgents) return {};
+  return {
+    spend: { fiveHour: 80, week: null, pace: 'off' },
+    spendOwn: true,
+    held: env.stoppedAgents === 'held' ? '5-hour usage reached 82 % (your limit: 80 %)' : null,
+    stoppedAgents: [
+      { description: 'Find where tabs are counted', agent: 'Explore' },
+      { description: 'Check every test in crates/ for benches built by hand rather than with the helpers', agent: 'general-purpose' },
+    ],
+    resumeAgents: false,
+  };
+}
+
 function makeDevbox(): WorkspaceState {
   const shed = `${HOME}/shed`;
   const left = pane(shed, { title: 'you@devbox: ~/shed' });
   const right = pane(shed, { tool: 'cargo watch', title: 'cargo watch -x check' });
   const shell = terminalTab(shed, [left, right], { title: 'shell', name: 'shell' });
-  const ai = aiTab(shed);
+  const ai = aiTab(shed, stoppedAgents());
   ai.title = 'claude';
   ai.name = 'claude';
   const proj = projectTab(shed);
@@ -801,6 +816,7 @@ async function dispatch(call: Call): Promise<Reply> {
     case 'AiExplain':
     case 'AiAsk':
     case 'AiForgetAsked':
+    case 'AiResumeAgents':
     case 'AiUpload': {
       const { tab } = runningTab(call.content.tab);
       return aiFor(tab).call(call);

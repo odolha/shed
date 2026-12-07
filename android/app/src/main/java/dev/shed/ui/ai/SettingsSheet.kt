@@ -47,6 +47,7 @@ import dev.shed.R
 import dev.shed.api.AiActivity
 import dev.shed.api.AiInfo
 import dev.shed.api.AiSpend
+import dev.shed.api.AiStoppedAgent
 import dev.shed.api.Call
 import dev.shed.api.AiSettings
 import dev.shed.api.AiTab
@@ -113,7 +114,14 @@ val STOP_AT = listOf(0, 50, 70, 80, 90, 95)
 val PACES = listOf("off" to R.string.ai_spend_pace_off, "5h" to R.string.ai_spend_pace_5h, "week" to R.string.ai_spend_pace_week, "both" to R.string.ai_spend_pace_both)
 
 /** One row of the spending stop: the percentages (or paces) and which is the tab's. */
-data class SpendChoices(val fiveHour: List<SettingChoice>, val week: List<SettingChoice>, val pace: List<SettingChoice>, val own: Boolean)
+data class SpendChoices(
+    val fiveHour: List<SettingChoice>,
+    val week: List<SettingChoice>,
+    val pace: List<SettingChoice>,
+    val own: Boolean,
+    /** The background agents it stops start again by themselves when it lets go. */
+    val resumeAgents: Boolean,
+)
 
 /** The tab's spending stop as the sheet shows it (names `null`: Off). */
 fun spendChoices(ai: AiTab): SpendChoices {
@@ -124,7 +132,7 @@ fun spendChoices(ai: AiTab): SpendChoices {
         return list.map { SettingChoice(it.toString(), if (it == 0) null else "$it %", null, it == at) }
     }
     val pace = spend.pace?.takeIf { it.isNotEmpty() } ?: "off"
-    return SpendChoices(percents(spend.fiveHour), percents(spend.week), PACES.map { SettingChoice(it.first, null, null, it.first == pace) }, ai.spendOwn == true)
+    return SpendChoices(percents(spend.fiveHour), percents(spend.week), PACES.map { SettingChoice(it.first, null, null, it.first == pace) }, ai.spendOwn == true, ai.resumeAgents == true)
 }
 
 /** The change picking [value] in a row of the spending stop makes: the whole stop, that row changed. */
@@ -152,6 +160,43 @@ fun forced(c: Call): Call = when (c) {
     is Call.AiQueued -> Call.AiQueued(c.content.copy(force = true))
     else -> c
 }
+
+/** About as long as a stopped agent's description gets where it is named (as the workspace's notices). */
+const val AGENT_DESCRIPTION_MAX = 60
+
+/** [text] on one line (its whitespace one space each), cut to about [max] characters: at a word when one ends near there, with "…". */
+fun shortened(text: String, max: Int = AGENT_DESCRIPTION_MAX): String {
+    val flat = text.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+    if (flat.codePointCount(0, flat.length) <= max) return flat
+    val cut = flat.substring(0, flat.offsetByCodePoints(0, max))
+    // Back to the end of a word, unless that loses much.
+    val space = cut.lastIndexOf(' ')
+    val atWord = if (space >= 0 && cut.codePointCount(0, space) * 5 >= max * 4) cut.substring(0, space) else cut
+    return atWord.trimEnd(',', ';', ':', '.', ' ') + "…"
+}
+
+/** The agents by their descriptions, shortened: “a”, “b”. */
+fun agentNames(agents: List<AiStoppedAgent>): String = agents.joinToString(", ") { "“${shortened(it.description)}”" }
+
+/**
+ * The background agents the spending stop stopped, as the prompt tells of
+ * them: while it holds, a line in its strip; once it let go, a strip of their
+ * own with Dismiss, and Resume Agents when they do not start again by themselves.
+ */
+data class StoppedAgents(val count: Int, val names: String, val held: Boolean, val resumes: Boolean) {
+    /** Their own strip above the prompt (while the stop holds they are a line of its strip). */
+    val strip: Boolean get() = !held
+    /** Resume Agents offered: the stop let go and they do not start again by themselves. */
+    val offersResume: Boolean get() = !held && !resumes
+}
+
+/** What the tab has to say about its stopped agents; `null`: none. */
+fun stoppedAgents(ai: AiTab): StoppedAgents? = ai.stoppedAgents.orEmpty().takeIf { it.isNotEmpty() }?.let {
+    StoppedAgents(it.size, agentNames(it), ai.held != null, ai.resumeAgents == true)
+}
+
+/** The change the switch "Resume stopped agents when the limit lets go" makes. */
+fun pickResumeAgents(tab: String, on: Boolean): AiSettings = AiSettings(tab, resumeAgents = on)
 
 /** The folders with [path] added (once). */
 fun withFolder(folders: List<String>, path: String): List<String> =
@@ -245,6 +290,9 @@ fun AiSettingsSheet(
                         )
                     }
                 }
+            }
+            SwitchRow(stringResource(R.string.ai_spend_resume_agents), stringResource(R.string.ai_spend_resume_agents_detail), spend.resumeAgents) {
+                set(pickResumeAgents(tab, it))
             }
             Text(
                 stringResource(if (spend.own) R.string.ai_spend_note_own else R.string.ai_spend_note_default),
