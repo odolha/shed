@@ -701,7 +701,7 @@ impl Transcript {
                     run.last.clone_from(&summary);
                     run.tools += 1;
                     called.push(id.clone());
-                    push_step(run, Entry::Tool(Tool { id, name, summary, detail, file, diff, ..Default::default() }));
+                    push_step(run, Entry::Tool(Tool { id, name, summary, detail, file, diff, at, ..Default::default() }));
                 }
                 ("user", "tool_result") => {
                     let id = s(b, "tool_use_id");

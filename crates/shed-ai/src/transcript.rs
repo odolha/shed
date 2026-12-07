@@ -313,7 +313,8 @@ impl Transcript {
     }
 
     pub fn notice(&mut self, text: impl Into<String>, error: bool) {
-        self.push(Entry::Notice { text: text.into(), error });
+        let at = self.now();
+        self.push(Entry::Notice { text: text.into(), error, at });
     }
 
     /// One of Claude Code's notes, in the conversation: its title one line,
@@ -575,7 +576,7 @@ impl Transcript {
                     if tasks::KEEP_INPUT.contains(&name.as_str()) && (name != "Bash" || run.is_some()) {
                         self.inputs.insert(tool_id.clone(), input);
                     }
-                    let i = self.push(Entry::Tool(Tool { id: tool_id.clone(), name, summary, detail, file, diff, result: None, error: false, pictures: Vec::new(), run }));
+                    let i = self.push(Entry::Tool(Tool { id: tool_id.clone(), name, summary, detail, file, diff, result: None, error: false, pictures: Vec::new(), run, at: self.now() }));
                     self.tools.insert(tool_id, i);
                 }
                 _ => {}
@@ -720,7 +721,7 @@ impl Transcript {
         match m.get("subtype").and_then(Value::as_str).unwrap_or("") {
             "success" => self.notice(format!("Done in {secs:.0} s"), false),
             "error_during_execution" => {
-                if !matches!(self.entries.last(), Some(Entry::Notice { text, .. }) if text == "Stopped") {
+                if !matches!(self.entries.last(), Some(Entry::Notice { text, .. }) if text.starts_with("Stopped")) {
                     self.notice("Stopped", false);
                 }
             }
@@ -920,6 +921,17 @@ mod tests {
         t.apply(&json!({"type": "assistant", "uuid": "a1", "message": {"id": "m1", "content": [{"type": "text", "text": "hello"}]}}));
         assert!(matches!(t.entries[0], Entry::User { at: 1_794_488_400, .. }));
         assert!(matches!(t.entries[1], Entry::Assistant { at: 5, .. }), "live: the clock");
+        // Every part of a response, the tools between and the notice after
+        // carry their own times.
+        t.clock = 7;
+        t.apply(&json!({"type": "assistant", "uuid": "a2", "message": {"id": "m2", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}));
+        t.clock = 9;
+        t.apply(&json!({"type": "assistant", "uuid": "a3", "timestamp": "2026-11-12T13:01:00.000Z", "message": {"id": "m3", "content": [{"type": "text", "text": "done"}]}}));
+        t.clock = 11;
+        t.apply(&json!({"type": "result", "subtype": "success", "duration_ms": 1000}));
+        assert!(matches!(&t.entries[2], Entry::Tool(tool) if tool.at == 7));
+        assert!(matches!(t.entries[3], Entry::Assistant { at: 1_794_488_460, .. }), "a record's own time");
+        assert!(matches!(t.entries[4], Entry::Notice { at: 11, .. }));
     }
 
     #[test]

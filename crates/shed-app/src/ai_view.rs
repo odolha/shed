@@ -1707,6 +1707,11 @@ impl AiView {
     }
 
     /// The small "Bookmark" button beside a message's Copy.
+    /// An entry's time, small and dim (shown on hover).
+    fn time_label(&self, i: usize, text: String, ui: &UiColors) -> gpui::Div {
+        div().debug_selector(move || format!("time-{i}")).flex_none().text_size(px(11.0 * self.z())).text_color(hsla_alpha(ui.text_dim, 0.85)).child(text)
+    }
+
     fn bookmark_button(&self, i: usize, ui: &UiColors, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let key: SharedString = format!("bookmark-{i}").into();
         let done = self.copied.as_ref().is_some_and(|(k, _)| *k == key);
@@ -2794,7 +2799,19 @@ impl AiView {
                     .flex_col()
                     .children(when.map(|w| w.mb_1()))
                     .child(self.render_pieces(i, &parsed, &ui, &mono, cx))
-                    .child(div().flex().justify_end().gap_1().invisible().group_hover(group, |s| s.visible()).child(self.bookmark_button(i, &ui, cx)).child(copy))
+                    // On hover: when this part came, its bookmark and copy.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_1()
+                            .invisible()
+                            .group_hover(group, |s| s.visible())
+                            .children(when_short(at).map(|t| self.time_label(i, t, &ui).mr_1()))
+                            .child(self.bookmark_button(i, &ui, cx))
+                            .child(copy),
+                    )
                     .into_any_element()
             }
             Entry::Thinking { text } => div()
@@ -2900,7 +2917,9 @@ impl AiView {
                                         this.reveal_file(PathBuf::from(&file), None, cx);
                                     })),
                             )
-                        }),
+                        })
+                        // When Claude called it, on hover.
+                        .children((t.at > 0).then(|| self.time_label(i, local_time(t.at), &ui).invisible().group_hover("tool-head", |s| s.visible()))),
                 );
                 // A screenshot it read, to see without opening it.
                 if !t.pictures.is_empty() {
@@ -2977,11 +2996,20 @@ impl AiView {
                 };
                 card.into_any_element()
             }
-            Entry::Notice { text, error } => div()
-                .text_size(px(11.0 * self.z()))
-                .text_color(hsla(if error { ui.danger } else { ui.text_dim }))
-                .child(text)
-                .into_any_element(),
+            Entry::Notice { text, error, at } => {
+                let group: SharedString = format!("notice-{i}").into();
+                div()
+                    .id(("notice", i))
+                    .group(group.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(11.0 * self.z()))
+                    .child(div().flex_1().min_w_0().text_color(hsla(if error { ui.danger } else { ui.text_dim })).child(text))
+                    // When, on hover.
+                    .children(when_short(at).map(|t| self.time_label(i, t, &ui).invisible().group_hover(group, |s| s.visible())))
+                    .into_any_element()
+            }
             // Claude Code's own note: a line of its own kind, its detail folded.
             Entry::Note(n) => {
                 let foldable = !n.detail.is_empty();
@@ -3021,6 +3049,7 @@ impl AiView {
         let found = self.find.as_ref().is_some_and(|f| f.1 == Some(i)) || self.flash.as_ref().is_some_and(|f| f.0 == i);
         div()
             .id(("entry", i))
+            .debug_selector(move || format!("entry-{i}"))
             .px_4()
             .py_1()
             .w_full()
@@ -4545,6 +4574,13 @@ pub fn ago(secs: u64) -> String {
     }
 }
 
+/// A time shown on hover: `14:32`, with `· 3 min ago` within the hour,
+/// `12 Nov 14:32` another day; `None` when not known. (Drawn again once a
+/// minute with the conversation, so "ago" keeps up.)
+fn when_short(at: u64) -> Option<String> {
+    (at > 0).then(|| if unix_now().saturating_sub(at) < 3600 { format!("{} · {}", local_time(at), ago(at)) } else { local_time(at) })
+}
+
 /// A message's time in small text: `14:32 · 5 min ago` (another day:
 /// `12 Nov 14:32 · 2 d ago`), after `who` if given.
 fn stamp(at: u64, who: Option<&str>, ui: &UiColors, z: f32) -> Option<gpui::Div> {
@@ -5293,7 +5329,7 @@ mod tests {
         assert_eq!(tick, None);
         // Another entry where an opened one was: not opened in its place.
         let status = view.update(cx, |v, _| v.status.clone());
-        view.update(cx, |v, cx| v.update(agent, vec![Entry::Notice { text: "Stopped".into(), error: false }], status, cx));
+        view.update(cx, |v, cx| v.update(agent, vec![Entry::Notice { text: "Stopped".into(), error: false, at: 0 }], status, cx));
         assert!(!view.update(cx, |v, _| v.expanded.contains(&agent)));
     }
 
@@ -5362,6 +5398,54 @@ mod tests {
         assert!(over_text(&flex_layout, gpui::point(px(2.0), px(2.0))));
         assert!(text_index(&flex_layout, text, gpui::point(px(2.0), px(2.0))).is_some());
         assert!(text_index(&block_layout, text, gpui::point(px(2.0), px(2.0))).is_none(), "GPUI changed: blocks fill the layout now");
+    }
+
+    /// Every part of a response, each tool step and each notice has its
+    /// time, shown on hover (no frames of its own: moving over an entry
+    /// draws nothing again).
+    #[gpui::test]
+    fn every_part_of_a_response_has_its_time(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let ai = shed_model::AiTab { session: Some("s1".into()), ..Default::default() };
+            AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), KeeperConn::detached(), crate::settings::Settings::default(), cx)
+        });
+        cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
+        let now = unix_now();
+        let said = |t: &str, at: u64| Entry::Assistant { text: t.into(), at, uuid: String::new() };
+        let entries = vec![
+            Entry::User { text: "Fix the login".into(), images: 0, at: now - 300, pictures: Vec::new(), uuid: String::new() },
+            said("Looking at the cookie.", now - 290),
+            Entry::Tool(shed_ai::Tool { id: "t1".into(), name: "Bash".into(), summary: "$ ls".into(), result: Some(String::new()), at: now - 280, ..Default::default() }),
+            said("Fixed: the cookie is renewed.", now - 200),
+            Entry::Notice { text: "Done in 100 s".into(), error: false, at: now - 190 },
+        ];
+        view.update(cx, |v, cx| v.update(0, entries, Status { session: Some("s1".into()), ..Default::default() }, cx));
+        cx.run_until_parked();
+        let selector = |name: &str, i: usize| -> &'static str { Box::leak(format!("{name}-{i}").into_boxed_str()) };
+        let away = gpui::point(px(-5.0), px(-5.0));
+        assert!(cx.debug_bounds("time-3").is_none(), "hidden until hovered");
+        for i in 1..=4 {
+            let entry = cx.debug_bounds(selector("entry", i)).expect("drawn");
+            cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.simulate_mouse_move(entry.origin + gpui::point(px(30.0), px(8.0)), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds(selector("time", i)).is_some(), "entry {i} shows its time on hover");
+            // Moving on over the same entry draws nothing again (a hover
+            // change draws what any frame does; the time costs no frames).
+            RENDERED.store(0, std::sync::atomic::Ordering::Relaxed);
+            cx.simulate_mouse_move(entry.origin + gpui::point(px(36.0), px(9.0)), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let drawn = RENDERED.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(drawn, 0, "entries drawn moving over entry {i}");
+        }
+        assert_eq!(when_short(now - 180).map(|t| t.ends_with("3 min ago")), Some(true));
+        assert!(!when_short(now - 7200).unwrap().contains("ago"), "past the hour: the time alone");
+        assert_eq!(when_short(0), None);
     }
 
     #[test]

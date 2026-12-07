@@ -279,7 +279,7 @@ impl AiView {
                         }
                     }
                 }
-                Entry::Notice { text, error } => {
+                Entry::Notice { text, error, .. } => {
                     let style = if *error { c.danger() } else { c.dim() };
                     lines.extend(wrap(vec![Span::styled(text.clone(), style)], cols, vec![Span::styled("· ", style)], vec![Span::raw("  ")]));
                 }

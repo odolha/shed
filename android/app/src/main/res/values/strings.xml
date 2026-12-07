@@ -360,6 +360,7 @@
     <string name="ai_select_text">Select Text…</string>
     <string name="ai_edit_resend">Edit and Resend…</string>
     <string name="ai_message_menu">Your message’s actions</string>
+    <string name="ai_show_time">Show when</string>
     <string name="ai_copy_message">Copy your message</string>
     <string name="ai_message_select_title">Your message</string>
     <string name="ai_copy_all">Copy All</string>

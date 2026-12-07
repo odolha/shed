@@ -293,7 +293,9 @@ data class AiNote (
 @Serializable
 data class AiNotice (
 	val text: String,
-	val error: Boolean? = null
+	val error: Boolean? = null,
+	/// When, Unix seconds (0: not known).
+	val at: UInt? = null
 )
 
 @Serializable
@@ -518,7 +520,9 @@ data class AiTool (
 	val error: Boolean? = null,
 	val pictures: List<String>? = null,
 	/// For a sub-agent, or a command or watch in the background: how it runs.
-	val run: AiRun? = null
+	val run: AiRun? = null,
+	/// When Claude called it, Unix seconds (0: not known).
+	val at: UInt? = null
 )
 
 @Serializable

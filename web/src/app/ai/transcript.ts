@@ -68,3 +68,17 @@ export function workingOn(entries: AiEntry[]): string {
   }
   return t('ai.doing.working');
 }
+
+/** The entries that start a response of Claude's: its first part since the prompt. */
+export function responseStarts(entries: readonly AiEntry[]): Set<number> {
+  const first = new Set<number>();
+  let seen = false;
+  entries.forEach((e, i) => {
+    if (e.type === 'User') seen = false;
+    else if (e.type === 'Assistant' && !seen) {
+      first.add(i);
+      seen = true;
+    }
+  });
+  return first;
+}

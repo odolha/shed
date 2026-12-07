@@ -46,8 +46,14 @@ pub enum Entry {
     Tool(Tool),
     /// Claude asks to use a tool; `answer` is the user's, once given.
     Permission(Permission),
-    /// Something that happened: a finished turn, an interruption, an error.
-    Notice { text: String, error: bool },
+    /// Something that happened: a finished turn, an interruption, an
+    /// error; when (Unix seconds, 0 if not known).
+    Notice {
+        text: String,
+        error: bool,
+        #[serde(default)]
+        at: u64,
+    },
     /// One of Claude Code's own notes, never the user's words: a background
     /// task that finished, a wake-up, a command's output, what a compaction
     /// summed up. `detail` unfolds.
@@ -184,6 +190,9 @@ pub struct Tool {
     /// For a sub-agent, or a command or watch in the background: how it runs.
     #[serde(default)]
     pub run: Option<Box<Run>>,
+    /// When Claude called it (Unix seconds, 0 if not known).
+    #[serde(default)]
+    pub at: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

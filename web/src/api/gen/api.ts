@@ -216,6 +216,8 @@ export interface AiNote {
 export interface AiNotice {
 	text: string;
 	error?: boolean;
+	/** When, Unix seconds (0: not known). */
+	at?: number;
 }
 
 export interface AiOpenSession {
@@ -428,6 +430,8 @@ export interface AiTool {
 	pictures?: string[];
 	/** For a sub-agent, or a command or watch in the background: how it runs. */
 	run?: AiRun | null;
+	/** When Claude called it, Unix seconds (0: not known). */
+	at?: number;
 }
 
 export interface AiTopic {

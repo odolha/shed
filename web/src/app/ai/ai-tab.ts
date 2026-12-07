@@ -42,7 +42,7 @@ import { AiReviewView } from './review';
 import { AiSessionsPanel } from './sessions';
 import { AiSettingsSheet, FULL_AUTO, MODES, type SettingsSheetData } from './settings-sheet';
 import { AiLive, type LiveRun, liveRuns, runningStarts, tickEvery, timerLabel, timerTip, waitingSummary } from './runs';
-import { applyAiEvent, workingOn } from './transcript';
+import { applyAiEvent, responseStarts, workingOn } from './transcript';
 
 export { FULL_AUTO, MODES } from './settings-sheet';
 
@@ -174,6 +174,7 @@ const PAGE = 150;
                     [workspace]="workspace()"
                     [tab]="tabId()"
                     [canChange]="canChange()"
+                    [first]="firstParts().has($index + offset())"
                     (act)="onUserAction($event)"
                   />
                 } @empty {
@@ -845,6 +846,8 @@ export class AiTab {
 
   protected readonly offset = computed(() => Math.max(0, this.entries().length - this.shown()));
   protected readonly visible = computed(() => this.entries().slice(this.offset()));
+  /** Entries that start a response of Claude's (its first part since the prompt). */
+  protected readonly firstParts = computed(() => responseStarts(this.entries()));
   protected readonly hidden = computed(() => this.offset());
   protected readonly busy = computed(() => this.status().state === 'working' || this.ai().activity === 'working');
   protected readonly started = computed(() => !!this.status().session || this.entries().length > 0);

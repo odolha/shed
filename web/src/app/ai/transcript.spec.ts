@@ -1,6 +1,6 @@
 import type { AiEntry, AiStatus, Event } from '../../api/gen/api';
 import { matchCommands } from './prompt';
-import { applyAiEvent, applyEntries, applyTranscript, workingOn } from './transcript';
+import { applyAiEvent, applyEntries, applyTranscript, responseStarts, workingOn } from './transcript';
 
 const user = (text: string): AiEntry => ({ type: 'User', content: { text } });
 const said = (text: string): AiEntry => ({ type: 'Assistant', content: { text } });
@@ -86,5 +86,13 @@ describe('matchCommands', () => {
   it('stops once a space is typed or without a slash', () => {
     expect(matchCommands(commands, '/compact now')).toEqual([]);
     expect(matchCommands(commands, 'compact')).toEqual([]);
+  });
+});
+
+describe('responseStarts', () => {
+  it('marks the first part of each response', () => {
+    const tool: AiEntry = { type: 'Tool', content: { id: 't', name: 'Bash', summary: '$ ls' } };
+    expect([...responseStarts([user('a'), said('b'), tool, said('c'), user('d'), tool, said('e')])]).toEqual([1, 6]);
+    expect(responseStarts([])).toEqual(new Set());
   });
 });

@@ -36,6 +36,12 @@ export function clock(at: number, now = nowSecs()): string {
   return `${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${hm}`;
 }
 
+/** A time shown on hover: `14:32`, with `· 3 min ago` within the hour; the date on another day; '' when not known. */
+export function whenShort(at: number, now = nowSecs()): string {
+  if (!at) return '';
+  return now - at < 3600 ? `${clock(at, now)} · ${ago(at, now)}` : clock(at, now);
+}
+
 /** A length of time: `45s`, `12m`, `2h 14m`, `3d 4h`. */
 export function span(secs: number): string {
   const s = Math.max(0, Math.round(secs));

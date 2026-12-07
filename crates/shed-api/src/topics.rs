@@ -312,6 +312,9 @@ pub struct AiTool {
     /// For a sub-agent, or a command or watch in the background: how it runs.
     #[serde(default)]
     pub run: Option<AiRun>,
+    /// When Claude called it, Unix seconds (0: not known).
+    #[serde(default)]
+    pub at: u32,
 }
 
 /// An edit's text: what it replaced and what it put in. (Not `AiEdit`: that
@@ -375,6 +378,9 @@ pub struct AiNotice {
     pub text: String,
     #[serde(default)]
     pub error: bool,
+    /// When, Unix seconds (0: not known).
+    #[serde(default)]
+    pub at: u32,
 }
 
 #[typeshare]
@@ -593,6 +599,7 @@ mod tests {
             error: false,
             pictures: Vec::new(),
             run: Some(AiRun { steps: vec![AiEntry::Note(AiNote { kind: AiNoteKind::Wakeup, title: "Woke up".into(), detail: String::new(), error: false, at: 3 })], ..Default::default() }),
+            at: 0,
         });
         let json = serde_json::to_string(&tool).unwrap();
         assert!(json.contains(r#""state":"running""#) && json.contains(r#""kind":"wakeup""#), "{json}");

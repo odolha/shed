@@ -700,7 +700,14 @@ terminal of the bench.
   a file have **Open** for the same.
 - **Times**: under each of your messages and over each response, in small text,
   when it was written and how long ago (`14:32 · 5 min ago`; another day with the
-  date). Sessions opened again keep their times, from Claude Code's record.
+  date). Every part of Claude's answer, each step and each notice ("Done in
+  12 s") has its own time too, shown when the mouse is over it, at its right
+  (`14:32 · 3 min ago` within the hour, `14:32` after, with the date another
+  day), so long answers with steps between say when each part came without
+  cluttering the conversation. Sessions opened again keep their times, from
+  Claude Code's record. In the web app the same shows on hover (on a phone's
+  browser, beside Copy); in the Android app, tap a part of an answer or a
+  notice to see when.
 - **The conversation** streams in: answers drawn from their Markdown (headings,
   lists, tables, links, code blocks coloured by language), each tool Claude uses on
   one line (click it for the command, the change as a diff, and what came back,

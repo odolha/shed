@@ -648,7 +648,7 @@ private fun Transcript(
             itemsIndexed(entries) { index, entry ->
                 when (entry) {
                     is AiEntry.User -> UserEntry(entry.content, pictures, loadPicture, canChange, { onUser(it, index, entry.content.text) }, onPicture)
-                    is AiEntry.Assistant -> MarkdownView(entry.content.text)
+                    is AiEntry.Assistant -> AssistantEntry(entry.content.text, entry.content.at?.toLong() ?: 0L)
                     is AiEntry.Thinking -> ThinkingEntry(entry.content.text)
                     is AiEntry.Tool -> ToolEntry(entry.content, status, now, pictures, loadPicture, onPicture, onOpenRun)
                     is AiEntry.Permission -> PermissionEntry(
@@ -657,7 +657,7 @@ private fun Transcript(
                         onAnswer = { allow, always -> onAnswer(entry.content.request, allow, always) },
                         onAnswers = { onAnswers(entry.content.request, it) },
                     )
-                    is AiEntry.Notice -> NoticeEntry(entry.content.text, entry.content.error == true)
+                    is AiEntry.Notice -> NoticeEntry(entry.content.text, entry.content.error == true, entry.content.at?.toLong() ?: 0L)
                     is AiEntry.Note -> NoteEntry(entry.content)
                     // An entry a newer workspace sends that this version does not know: kept in its place, shown as nothing.
                     AiEntry.Unknown -> {}

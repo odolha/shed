@@ -99,6 +99,7 @@ import dev.shed.api.AiTool
 import dev.shed.api.AiUser
 import dev.shed.ui.common.HSpace
 import dev.shed.ui.common.clock
+import dev.shed.ui.common.ago
 import dev.shed.ui.theme.LocalShed
 import dev.shed.ui.theme.Mono
 
@@ -720,15 +721,37 @@ private fun Questions(
     }
 }
 
-/** A finished turn, an interruption, an error. */
+/** A finished turn, an interruption, an error; a tap shows when. */
 @Composable
-fun NoticeEntry(text: String, error: Boolean) {
+fun NoticeEntry(text: String, error: Boolean, at: Long = 0) {
     val shed = LocalShed.current
+    var shown by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val tapped = if (at > 0) Modifier.clickable(onClickLabel = stringResource(R.string.ai_show_time)) { shown = !shown } else Modifier
     Text(
-        text,
+        if (shown) "$text · ${whenShort(context, at)}" else text,
         color = if (error) shed.danger else shed.textDim,
         style = MaterialTheme.typography.bodySmall,
         textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().then(tapped).padding(vertical = 4.dp),
     )
 }
+
+/** A part of Claude's answer; a tap shows when it came, small under it. */
+@Composable
+fun AssistantEntry(text: String, at: Long) {
+    val shed = LocalShed.current
+    var shown by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val tapped = if (at > 0) Modifier.clickable(onClickLabel = stringResource(R.string.ai_show_time), indication = null, interactionSource = null) { shown = !shown } else Modifier
+    Column(Modifier.fillMaxWidth().then(tapped)) {
+        MarkdownView(text)
+        if (shown) {
+            Text(whenShort(context, at), color = shed.textDim, fontSize = 10.sp, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth().padding(top = 2.dp))
+        }
+    }
+}
+
+/** `14:32`, with `· 3 min ago` within the hour; the date another day. */
+fun whenShort(context: android.content.Context, at: Long, now: Long = dev.shed.ui.common.nowSeconds()): String =
+    if (now - at < 3600) "${clock(at)} · ${ago(context, at)}" else clock(at)

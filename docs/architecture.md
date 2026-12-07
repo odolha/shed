@@ -727,6 +727,17 @@ GPUI still marks the `AiView` dirty as its ancestor, and the entry views read
 it, so they are all drawn again; moving the conversation's state into a model
 of its own would let the others be reused.
 
+Entries carry their times (Unix seconds, 0 when not known): `User`, `Assistant`
+(each part of a response), `Note`, `Notice` and `Tool` (`at`, from the record's
+`timestamp` when read back, else the keeper's clock as the event comes; the
+API's `AiUser`, `AiAssistant`, `AiNote`, `AiNotice`, `AiTool` too). The window
+shows the first part's time over a response and every part's, step's and
+notice's time in its hover row (`when_short`): `group_hover` on an element
+already laid out, so a hover change costs what any hover there did, and the
+once-a-minute redraw keeps "3 min ago" current. The web app shows it in the
+hover actions (always shown on touch screens) and as a step's `title`; the
+Android app on a tap (`AssistantEntry`, `NoticeEntry`).
+
 The window's conversation list starts at `AiView::first` (the last
 `SHOWN_AT_FIRST` entries), with one row above the entries while earlier ones are
 out of it; that row, once painted, splices the next ones in (`show_from`),

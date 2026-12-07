@@ -164,6 +164,7 @@ fn samples() -> Vec<(&'static str, Value)> {
                 error: false,
                 pictures: vec![],
                 run: None,
+                at: 3,
             }),
             AiEntry::Tool(AiTool {
                 id: "tool2".into(),
@@ -187,6 +188,7 @@ fn samples() -> Vec<(&'static str, Value)> {
                     skipped: 2,
                     ..Default::default()
                 }),
+                at: 0,
             }),
             AiEntry::Note(AiNote {
                 kind: AiNoteKind::Wakeup,
@@ -210,7 +212,7 @@ fn samples() -> Vec<(&'static str, Value)> {
                 }],
                 answers: vec!["A".into()],
             }),
-            AiEntry::Notice(AiNotice { text: "Interrupted".into(), error: true }),
+            AiEntry::Notice(AiNotice { text: "Interrupted".into(), error: true, at: 0 }),
         ],
         status: AiStatus {
             session: Some("s1".into()),

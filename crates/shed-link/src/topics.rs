@@ -67,6 +67,7 @@ fn entry(e: &shed_ai::Entry) -> api::AiEntry {
             error: t.error,
             pictures: t.pictures.iter().map(|p| picture_name(p)).collect(),
             run: t.run.as_deref().map(run),
+            at: secs(t.at),
         }),
         shed_ai::Entry::Permission(p) => api::AiEntry::Permission(api::AiPermission {
             request: p.request.clone(),
@@ -87,7 +88,7 @@ fn entry(e: &shed_ai::Entry) -> api::AiEntry {
                 .collect(),
             answers: p.answers.clone(),
         }),
-        shed_ai::Entry::Notice { text, error } => api::AiEntry::Notice(api::AiNotice { text: text.clone(), error: *error }),
+        shed_ai::Entry::Notice { text, error, at } => api::AiEntry::Notice(api::AiNotice { text: text.clone(), error: *error, at: secs(*at) }),
         shed_ai::Entry::Note(n) => api::AiEntry::Note(api::AiNote {
             kind: match n.kind {
                 shed_ai::NoteKind::Task => api::AiNoteKind::Task,
@@ -306,7 +307,7 @@ mod tests {
         assert_eq!(t.entries[1], api::AiEntry::Note(api::AiNote { kind: api::AiNoteKind::Wakeup, title: "Woke up".into(), detail: "more".into(), error: false, at: 7 }));
         let timer = &t.status.timers[0];
         assert_eq!((timer.kind, timer.recurring, timer.at, timer.tool.as_str()), (api::AiTimerKind::Job, true, 9, "c"));
-        let c = changed(&[(4, shed_ai::Entry::Notice { text: "x".into(), error: false })], &status);
+        let c = changed(&[(4, shed_ai::Entry::Notice { text: "x".into(), error: false, at: 0 })], &status);
         assert_eq!(c.entries[0].index, 4);
     }
 }

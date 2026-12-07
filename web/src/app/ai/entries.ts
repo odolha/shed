@@ -9,7 +9,7 @@ import { Clipboard } from '../../ui/clipboard';
 import { DialogRef, Dialogs } from '../../ui/dialog';
 import { Icon } from '../../ui/icon';
 import { Notices } from '../../ui/notices';
-import { AgoPipe, ClockPipe } from '../../ui/time';
+import { AgoPipe, Clock, ClockPipe, whenShort } from '../../ui/time';
 import { Tooltip } from '../../ui/tooltip';
 import { NARROW, mediaSignal } from '../../ui/viewport';
 import { MarkdownDirective } from './markdown';
@@ -539,7 +539,7 @@ export function openRun(dialogs: Dialogs, data: RunSheetData, narrow: boolean): 
 @Component({
   selector: 'shed-ai-tool',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TPipe, Icon, Tooltip, AiRunCard, AiToolDetail],
+  imports: [TPipe, Icon, Tooltip, AiRunCard, AiToolDetail, ClockPipe],
   template: `
     @let tool = entry();
     @let run = tool.run;
@@ -554,7 +554,7 @@ export function openRun(dialogs: Dialogs, data: RunSheetData, narrow: boolean): 
       </div>
     } @else {
       <div class="line" [class.err]="tool.error">
-        <button class="summary" (click)="toggle()" [attr.aria-expanded]="open()">
+        <button class="summary" (click)="toggle()" [attr.aria-expanded]="open()" [attr.title]="tool.at ? (tool.at | clock) : null">
           <shed-icon [name]="open() ? 'chevron-down' : 'chevron-right'" [size]="14" />
           <shed-icon name="tool" [size]="14" />
           <span class="ellipsis mono name" [class.shrink]="!!info()">{{ tool.summary || tool.name }}</span>
@@ -1097,11 +1097,14 @@ export interface UserAction {
       }
       @case ('Assistant') {
         <div class="assistant">
-          @if (e.content.at) {
+          @if (e.content.at && first()) {
             <div class="dim small meta">{{ e.content.at | clock }} · {{ e.content.at | ago }}</div>
           }
           <div [shedMarkdown]="e.content.text"></div>
           <div class="acts">
+            @if (when(e.content.at); as w) {
+              <span class="dim small time">{{ w }}</span>
+            }
             <button class="btn ghost small" (click)="clip.copy(e.content.text)">
               <shed-icon name="copy" [size]="13" />{{ 'common.copy' | t }}
             </button>
@@ -1126,7 +1129,12 @@ export interface UserAction {
         <shed-ai-permission [entry]="e.content" [workspace]="workspace()" [tab]="tab()" [canChange]="canChange()" />
       }
       @case ('Notice') {
-        <div class="notice small" [class.danger-text]="e.content.error">{{ e.content.text }}</div>
+        <div class="notice small" [class.danger-text]="e.content.error">
+          {{ e.content.text }}
+          @if (when(e.content.at); as w) {
+            <span class="time">· {{ w }}</span>
+          }
+        </div>
       }
       @case ('Note') {
         <shed-ai-note [entry]="e.content" />
@@ -1216,6 +1224,23 @@ export interface UserAction {
       text-align: center;
       color: var(--text-dim);
     }
+    .acts .time {
+      align-self: center;
+      margin-right: 4px;
+    }
+    /* A notice's time: on hover (always on touch screens). */
+    .notice .time {
+      opacity: 0;
+      transition: opacity 0.1s;
+    }
+    .notice:hover .time {
+      opacity: 1;
+    }
+    @media (pointer: coarse) {
+      .notice .time {
+        opacity: 1;
+      }
+    }
   `,
 })
 export class AiEntryView {
@@ -1224,7 +1249,16 @@ export class AiEntryView {
   readonly workspace = input.required<string>();
   readonly tab = input.required<string>();
   readonly canChange = input(false);
+  /** The first part of Claude's response: its time shows over it. */
+  readonly first = input(false);
   readonly act = output<UserAction>();
   protected readonly open = signal(false);
   protected readonly clip = inject(Clipboard);
+  private readonly clock = inject(Clock);
+
+  /** A time shown on hover: `14:32`, `14:32 · 3 min ago` within the hour (kept current). */
+  protected when(at: number | undefined): string {
+    return whenShort(at ?? 0, this.clock.now());
+  }
 }
+
