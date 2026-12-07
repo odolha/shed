@@ -428,6 +428,7 @@ impl Keeper {
         let ai_flush = tokio::spawn(self.clone().ai_flush_loop());
         let link = tokio::spawn(self.clone().link_loop());
         let browser = tokio::spawn(self.clone().browser_loop());
+        let spend = tokio::spawn(self.clone().spend_loop());
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
@@ -448,6 +449,7 @@ impl Keeper {
         ai_flush.abort();
         link.abort();
         browser.abort();
+        spend.abort();
         {
             let mut st = self.lock();
             st.ai.clear();
@@ -848,10 +850,19 @@ impl Keeper {
             ClientMsg::NewAiTab { bench, folder } => self.new_ai_tab(client, bench, folder, None),
             ClientMsg::AiWatch { tab } => self.ai_watch(client, tab),
             ClientMsg::AiSend { tab, text, images } => self.ai_send(client, tab, text, images),
-            ClientMsg::AiQueued { tab, index, text, send } => self.ai_queued(tab, index as usize, text, send),
+            ClientMsg::AiQueued { tab, index, text, send } => self.ai_queued(client, tab, index as usize, text, send),
             ClientMsg::AiEdit { tab, entry, text, images } => self.ai_edit(client, tab, entry as usize, text, images),
             ClientMsg::AiRevert { tab, entry, files } => self.ai_revert(client, tab, entry as usize, files),
-            ClientMsg::AiChange { tab, change } => self.ai_change(tab, change),
+            ClientMsg::AiChange { tab, change } => {
+                let spend = matches!(change, shed_proto::AiChange::Spend(_));
+                self.ai_change(tab, change);
+                // A stop raised or taken off lets go of the hold (and one
+                // lowered stops what goes on).
+                if spend {
+                    self.ai_check_spend(&mut self.lock());
+                }
+            }
+            ClientMsg::AiAllowOver { tab } => self.ai_allow_over(tab),
             ClientMsg::AiDeleteSession { tab, session } => self.ai_delete_session(client, tab, session),
             ClientMsg::AiAnswerQuestions { tab, request, answers } => self.ai_answer_questions(tab, request, answers),
             ClientMsg::ResetZoom => self.reset_zoom(client),

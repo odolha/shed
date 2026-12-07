@@ -386,6 +386,79 @@ pub struct AiTab {
     /// While connected to the browser: when the keeper lets go of it (Unix
     /// seconds); `None` with no time limit. Set by the keeper only.
     pub browser_until: Option<u64>,
+    /// When Claude stops by itself to keep usage within bounds; `None`:
+    /// as `[ai]` in shed.toml says (`AiConfig::spend`).
+    pub spend: Option<SpendStop>,
+    /// While a spending stop holds (usage past it): why, as the keeper says
+    /// it ("5-hour usage reached 80 % (your limit)"). Set by the keeper
+    /// only, never saved.
+    pub held: Option<String>,
+    /// shed.toml's spending stop, which `spend: None` follows, for windows
+    /// and apps to show. Set by the keeper only, never saved.
+    pub spend_default: SpendStop,
+}
+
+impl AiTab {
+    /// The spending stop in force: the tab's own, else shed.toml's.
+    pub fn spend_stop(&self) -> SpendStop {
+        self.spend.unwrap_or(self.spend_default)
+    }
+}
+
+/// An AI tab's spending stop: Claude's turn stops, and nothing starts by
+/// itself, once the account's usage gets this far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpendStop {
+    /// Stop at this much of the 5-hour window, in percent.
+    pub five_hour: Option<u8>,
+    /// Stop at this much of the week's window, in percent.
+    pub week: Option<u8>,
+    /// Stop when usage gets ahead of a steady pace through these windows.
+    pub pace: PaceStop,
+}
+
+impl SpendStop {
+    /// Nothing stops.
+    pub fn is_off(&self) -> bool {
+        self.five_hour.is_none() && self.week.is_none() && self.pace == PaceStop::Off
+    }
+}
+
+/// Which usage windows a spending stop keeps to a steady pace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaceStop {
+    #[default]
+    Off,
+    #[serde(rename = "5h")]
+    FiveHour,
+    Week,
+    Both,
+}
+
+impl PaceStop {
+    pub fn five_hour(self) -> bool {
+        matches!(self, PaceStop::FiveHour | PaceStop::Both)
+    }
+
+    pub fn week(self) -> bool {
+        matches!(self, PaceStop::Week | PaceStop::Both)
+    }
+
+    /// As shed.toml and the apps name it: `off`, `5h`, `week`, `both`.
+    pub fn name(self) -> &'static str {
+        match self {
+            PaceStop::Off => "off",
+            PaceStop::FiveHour => "5h",
+            PaceStop::Week => "week",
+            PaceStop::Both => "both",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<PaceStop> {
+        [PaceStop::Off, PaceStop::FiveHour, PaceStop::Week, PaceStop::Both].into_iter().find(|p| p.name() == name)
+    }
 }
 
 /// A session Claude goes on with while the tab shows another.
@@ -653,6 +726,7 @@ impl Tab {
                 mode: a.mode.clone(),
                 effort: a.effort.clone(),
                 follow: a.follow,
+                spend: a.spend,
                 // An unstarted fork's copy forks the same session.
                 fork_of: a.session.clone().or_else(|| a.fork_of.clone()),
                 ..Default::default()

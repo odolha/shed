@@ -152,6 +152,7 @@ import dev.shed.ui.LocalSession
 import dev.shed.ui.Routes
 import dev.shed.ui.bench.MenuItem
 import dev.shed.ui.canChange
+import dev.shed.ui.common.ConfirmDialog
 import dev.shed.ui.common.EmptyNote
 import dev.shed.ui.common.HSpace
 import dev.shed.ui.common.LimitBars
@@ -257,6 +258,8 @@ fun AiScreen(nav: NavController, ws: String, tabId: String) {
     var mergeIn by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<UserAction?>(null) }
     var reverting by remember { mutableStateOf<UserAction?>(null) }
+    // An edit or Send Again over the spending stop, waiting for Send Anyway.
+    var overAsk by remember { mutableStateOf<Call?>(null) }
     var bigPicture by remember { mutableStateOf<ImageBitmap?>(null) }
     val context = LocalContext.current
     var timer by remember { mutableStateOf<AiTimer?>(null) }
@@ -307,7 +310,7 @@ fun AiScreen(nav: NavController, ws: String, tabId: String) {
             userAction = { action, i, text ->
                 when (action) {
                     UserMenu.Edit -> editing = UserAction(i, text)
-                    UserMenu.SendAgain -> call(Call.AiEdit(AiEdit(tabId, i.toUInt(), text, null)))
+                    UserMenu.SendAgain -> Call.AiEdit(AiEdit(tabId, i.toUInt(), text, null)).let { if (asksOverLimit(ai)) overAsk = it else call(it) }
                     UserMenu.Revert -> reverting = UserAction(i, text)
                     UserMenu.Copy, UserMenu.Select -> {}
                 }
@@ -340,8 +343,18 @@ fun AiScreen(nav: NavController, ws: String, tabId: String) {
             initial = action.text,
             confirm = stringResource(R.string.send),
             multiLine = true,
-            onConfirm = { call(Call.AiEdit(AiEdit(tabId, action.index.toUInt(), it, null))) },
+            onConfirm = { Call.AiEdit(AiEdit(tabId, action.index.toUInt(), it, null)).let { c -> if (asksOverLimit(ai)) overAsk = c else call(c) } },
             onDismiss = { editing = null },
+        )
+    }
+    overAsk?.let { c ->
+        ConfirmDialog(
+            title = stringResource(R.string.ai_spend_ask_title),
+            text = stringResource(R.string.ai_spend_ask_text, ai.held.orEmpty()),
+            confirm = stringResource(R.string.ai_spend_send_anyway),
+            danger = false,
+            onConfirm = { call(forced(c)) },
+            onDismiss = { overAsk = null },
         )
     }
     reverting?.let { action ->
@@ -852,6 +865,9 @@ private fun Prompt(data: AiTabData, on: AiTabActions, full: Boolean, modifier: M
     var fileKey by remember { mutableLongStateOf(0L) }
 
     fun call(c: Call) = runner.run { on.send(c) }
+    // Over the spending stop: a message waits for Send Anyway.
+    var overAsk by remember { mutableStateOf<Call?>(null) }
+    fun send(c: Call) = if (asksOverLimit(ai)) overAsk = c else call(c)
 
     // The keyboard put away (back): done typing, the prompt folds.
     val imeVisible = WindowInsets.isImeVisible
@@ -945,6 +961,23 @@ private fun Prompt(data: AiTabData, on: AiTabActions, full: Boolean, modifier: M
 
     val working = ai.activity != AiActivity.Idle
     Column(modifier.fillMaxWidth().background(shed.surface).navigationBarsPadding()) {
+        ai.held?.let { why ->
+            Text(
+                stringResource(R.string.ai_spend_held, why),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().background(shed.danger.copy(alpha = 0.10f)).padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+        overAsk?.let { c ->
+            ConfirmDialog(
+                title = stringResource(R.string.ai_spend_ask_title),
+                text = stringResource(R.string.ai_spend_ask_text, ai.held.orEmpty()),
+                confirm = stringResource(R.string.ai_spend_send_anyway),
+                danger = false,
+                onConfirm = { call(forced(c)) },
+                onDismiss = { overAsk = null },
+            )
+        }
         val queued = ai.queued.orEmpty()
         queued.forEachIndexed { i, q ->
             Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -952,7 +985,7 @@ private fun Prompt(data: AiTabData, on: AiTabActions, full: Boolean, modifier: M
                 HSpace(6)
                 Text(q, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 IconButton(onClick = { editQueued = i }) { Icon(Icons.Default.Edit, stringResource(R.string.ai_edit), Modifier.size(18.dp)) }
-                IconButton(onClick = { call(Call.AiQueued(AiQueued(tabId, i.toUInt(), q, true))) }) {
+                IconButton(onClick = { send(Call.AiQueued(AiQueued(tabId, i.toUInt(), q, true))) }) {
                     Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.ai_send_now), Modifier.size(18.dp))
                 }
                 IconButton(onClick = { call(Call.AiQueued(AiQueued(tabId, i.toUInt(), "", null))) }) {
@@ -1081,7 +1114,7 @@ private fun Prompt(data: AiTabData, on: AiTabActions, full: Boolean, modifier: M
                             typed = true
                             attached.clear()
                             files.clear()
-                            call(Call.AiSend(send))
+                            send(Call.AiSend(send))
                         },
                     ) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send), tint = if (canSend) shed.accent else shed.textDim) }
                 }

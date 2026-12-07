@@ -137,6 +137,9 @@ pub struct Tag {
 #[typeshare]
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "content")]
+// (An AI tab carries more than the others; boxing it would change the
+// generated types for nothing: states are built once per change.)
+#[allow(clippy::large_enum_variant)]
 pub enum TabKind {
     #[default]
     Terminal,
@@ -193,6 +196,33 @@ pub struct AiTab {
     pub browser: bool,
     #[serde(default)]
     pub follow: bool,
+    /// When Claude stops by itself, to keep usage within bounds: the tab's
+    /// own (`spend_own`), else shed.toml's.
+    #[serde(default)]
+    pub spend: AiSpend,
+    #[serde(default)]
+    pub spend_own: bool,
+    /// While usage is past the stop: why ("5-hour usage reached 82 % (your
+    /// limit: 80 %)"). Claude starts nothing by itself; sending needs `force`.
+    #[serde(default)]
+    pub held: Option<String>,
+}
+
+/// An AI tab's spending stop.
+#[typeshare]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSpend {
+    /// Stop at this percentage of the 5-hour window (none: no stop).
+    #[serde(default)]
+    pub five_hour: Option<u32>,
+    /// … of the week's window.
+    #[serde(default)]
+    pub week: Option<u32>,
+    /// Stop when usage gets ahead of a steady pace: `off`, `5h`, `week`,
+    /// `both` (empty: off).
+    #[serde(default)]
+    pub pace: String,
 }
 
 #[typeshare]

@@ -8,6 +8,7 @@ pub mod background;
 pub mod listing;
 pub mod notes;
 pub mod sessions;
+pub mod spend;
 mod summary;
 mod transcript;
 

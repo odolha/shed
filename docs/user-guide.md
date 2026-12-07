@@ -899,8 +899,9 @@ terminal of the bench.
   further back than it goes, only what is not committed is shown.
 
   ![Reviewing a turn: not staged, staged, committed and pushed changes](images/review.png)
-- **Notifications**: when Claude finishes or needs your answer while you are not
-  looking at its tab, the desktop says so. Clicking the notification (or its
+- **Notifications**: when Claude finishes, needs your answer, or was stopped
+  at your spending limit (saying why) while you are not looking at its tab,
+  the desktop says so. Clicking the notification (or its
   **Open**) brings the bench's window forward at that tab, opening the window if
   the bench was hidden. (On macOS the notification says it, but a click does not
   reach Shed.)
@@ -918,6 +919,32 @@ terminal of the bench.
   context is ("84k / 1M context": used, and the window Claude Code reports for
   the model). **Also works in** lists the bench's other projects: click one to
   let Claude read and change it too.
+- **Spending stop**: the chip below the prompt ("No stop", "Stops at 5h 80 %
+  · week's pace") sets when Claude stops by itself to keep within your usage
+  limits: **5 hours: stop at** a percentage of the 5-hour window (off, 50, 70,
+  80, 90 or 95 %), **Week: stop at** one of the week's, and **Ahead of a
+  steady pace** (off, the 5-hour window, the week, or either): usage past
+  where a steady pace through the window would be now, the thin line on the
+  usage bars (used 40 % with a third of the window gone, say; not in a
+  window's first 2 %, too early to tell). A tab follows `[ai] stop_5h`,
+  `stop_week` and `stop_pace` in shed.toml (off unless set) until you choose
+  its own; **Use shed.toml's** goes back to those. Once usage gets there while
+  Claude works, Shed stops the turn as **Stop** does (work it left in the
+  background goes on, as with Stop), says so in the conversation ("Stopped:
+  5-hour usage reached 82 % (your limit: 80 %)") and notifies you, on the
+  phone too ("Claude stopped: …"). While usage stays past the stop, a strip
+  above the prompt says so: queued messages wait, a wake-up or background
+  work that would have Claude go on by itself is stopped at once (with a note
+  saying so; send a message to go on), and sending asks first: **Send
+  Anyway** lets that message go, its turn not stopped for the limit (queued
+  ones still wait). Once usage is back under (a window resets, the pace
+  catches up) or you raise or turn off the stop, things go on as usual and
+  queued messages go. The check is only as fresh as Claude Code's reports
+  of usage, which come with each request to the model (several times a
+  turn) and are checked again every 20 seconds, so a stop may land a little
+  past the limit. The web and Android apps have the same in the tab's
+  settings (**Stop when**), the strip, and **Send Anyway** when sending while
+  it holds.
 
 Claude Code runs in the keeper, like a terminal's programs: hiding the bench or
 closing its window does not stop it. Closing the tab or the bench does; the
@@ -1793,7 +1820,9 @@ What the web app shows:
   While Claude works, sending queues the message
   (**Edit**, **Send Now**, **Remove**); **Draft** keeps it for later; **Stop**
   interrupts. Below the prompt: the model, its effort, the mode (**Full Auto…**
-  asks first), and the follow and browser switches; on a narrow screen these
+  asks first), the spending stop (its chip opens the settings sheet's **Stop
+  when**; see [AI tabs](#ai-tabs)), and the follow and browser switches; on a
+  narrow screen these
   are behind the sliders beside **Send** (see below). The clock button lists the
   sessions (draft sessions first; double-click to rename; right-click for
   **Delete Session…**, which asks first and moves its files to Shed's trash,
@@ -1869,9 +1898,10 @@ On a phone (a screen narrower than 700 pixels) the web app makes room:
 
 - In an AI tab the sliders beside **Send** open the tab's settings as a sheet
   from the bottom: the model, its effort, the mode (**Full Auto…** asks first,
-  and turns the sliders red), **Follow edits**, **Use the browser** and the
-  folders Claude works in besides the tab's (**Add a Folder…**, × to drop
-  one). The usage limits are two thin bars (5 hours, the week) in the bench's
+  and turns the sliders red), **Follow edits**, **Use the browser**, **Stop
+  when** (the spending stop: 5 hours, the week, a steady pace; **Use
+  shed.toml's**) and the folders Claude works in besides the tab's (**Add a
+  Folder…**, × to drop one). The usage limits are two thin bars (5 hours, the week) in the bench's
   bar; tap them for the percentages and when each resets.
 - The prompt shows a few lines; while you type it takes the whole tab above
   the keyboard (the conversation, what runs and waits and **▲ ▼** make way,
@@ -1951,8 +1981,12 @@ still work.
   as a draft. The sliders beside **Send** open the tab's settings: the model,
   its effort, the mode (**Full Auto…** asks first, and turns the sliders red),
   **Follow edits** (files Claude edits open in their project tab on the
-  computer), **Use the browser** (Claude in Chrome) and the folders Claude works
-  in besides the tab's (**Add a Folder…**, × to drop one). A sub-agent or a
+  computer), **Use the browser** (Claude in Chrome), **Stop when** (the
+  spending stop, as on the desktop: a percentage of the 5 hours or the week,
+  or a steady pace) and the folders Claude works in besides the tab's (**Add
+  a Folder…**, × to drop one). While the stop holds, a line above the prompt
+  says why, and sending (or **Send Again**, or an edit) asks first, with
+  **Send Anyway**. A sub-agent or a
   command in the background is a card: what it was asked to do (two lines),
   its state (running, done, failed) with for how long and how many tool calls,
   and what it does now; tap it for a sheet with what it was asked, its steps
@@ -2145,6 +2179,9 @@ command = "claude -p --no-session-persistence"   # request on stdin, prints a co
 history = true                 # send the tab's recent commands along
 screen = true                  # send the text on the screen along
 browser_minutes = 60           # an AI tab connected to the browser lets go after this; 0: no limit
+stop_5h = 80                   # AI tabs' spending stop, unless a tab has its own: % of the 5-hour window (unset: none)
+stop_week = 90                 # … % of the week's window (unset: none)
+stop_pace = "off"              # … ahead of a steady pace: "off", "5h", "week", "both" (true: both)
 
 [git]                          # Git in project tabs
 fetch_minutes = 5              # fetch this often while a project tab is open; 0: never

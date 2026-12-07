@@ -132,6 +132,9 @@ pub(crate) fn tab(t: &Tab, held: &HashSet<PaneId>) -> api::Tab {
             unsent: a.unsent.clone(),
             browser: a.browser,
             follow: a.follow,
+            spend: spend(a.spend_stop()),
+            spend_own: a.spend.is_some(),
+            held: a.held.clone(),
         }),
         TabKind::Remote(r) => api::TabKind::Remote(api::RemoteTab { host: r.host.clone(), id: r.id.clone() }),
     };
@@ -147,6 +150,11 @@ pub(crate) fn tab(t: &Tab, held: &HashSet<PaneId>) -> api::Tab {
         active_pane,
         divider,
     }
+}
+
+/// A spending stop as the apps get it.
+pub(crate) fn spend(s: shed_model::SpendStop) -> api::AiSpend {
+    api::AiSpend { five_hour: s.five_hour.map(u32::from), week: s.week.map(u32::from), pace: s.pace.name().into() }
 }
 
 pub(crate) fn activity(a: shed_model::AiActivity) -> api::AiActivity {

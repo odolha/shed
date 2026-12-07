@@ -11,6 +11,13 @@ import dev.shed.ui.ai.pickMode
 import dev.shed.ui.ai.pickModel
 import dev.shed.ui.ai.settingsChoices
 import dev.shed.ui.ai.withFolder
+import dev.shed.ui.ai.asksOverLimit
+import dev.shed.ui.ai.forced
+import dev.shed.ui.ai.pickSpend
+import dev.shed.ui.ai.spendChoices
+import dev.shed.api.AiSend
+import dev.shed.api.AiSpend
+import dev.shed.api.Call
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -84,5 +91,32 @@ class AiSettingsTest {
         // Once only, with or without a trailing slash.
         assertEquals(listOf("/srv/data"), withFolder(c.folders, "/srv/data/"))
         assertEquals(listOf("/srv/data"), withFolder(c.folders, " "))
+    }
+
+    @Test
+    fun theSpendingStopsRows() {
+        val own = tab().copy(spend = AiSpend(80u, null, "week"), spendOwn = true)
+        val c = spendChoices(own)
+        assertEquals("80", c.fiveHour.single { it.selected }.value)
+        assertEquals("0", c.week.single { it.selected }.value)
+        assertEquals("week", c.pace.single { it.selected }.value)
+        assertTrue(c.own)
+        // shed.toml's 85 %, which the sheet does not offer, shows too.
+        assertTrue(spendChoices(tab().copy(spend = AiSpend(85u, null, "off"))).fiveHour.any { it.value == "85" && it.selected })
+        assertEquals("off", spendChoices(tab()).pace.single { it.selected }.value)
+        // A row changed, the rest kept.
+        assertEquals(AiSpend(80u, null, "both"), pickSpend("t", own, "pace", "both").spend)
+        assertEquals(AiSpend(null, null, "week"), pickSpend("t", own, "fiveHour", "0").spend)
+        assertEquals(AiSpend(70u, null, "off"), pickSpend("t", tab(), "fiveHour", "70").spend)
+    }
+
+    @Test
+    fun overTheStopSendingAsksFirst() {
+        val held = tab().copy(held = "5-hour usage reached 82 % (your limit: 80 %)")
+        assertTrue(asksOverLimit(held))
+        assertFalse(asksOverLimit(held.copy(activity = AiActivity.Working)))
+        assertFalse(asksOverLimit(tab()))
+        val sent = forced(Call.AiSend(AiSend("t", "go on")))
+        assertEquals(true, (sent as Call.AiSend).content.force)
     }
 }

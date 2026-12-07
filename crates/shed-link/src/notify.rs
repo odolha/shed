@@ -44,7 +44,11 @@ impl Notifier {
                         match (before, ai.overall_activity()) {
                             (Some(b), AiActivity::Waiting) if b != AiActivity::Waiting => out.push(at(NotificationKind::AiWaiting, "Claude waits for an answer")),
                             // (Its turn over, work it started may go on: no word of that.)
-                            (Some(AiActivity::Working), AiActivity::Idle | AiActivity::Background(_)) => out.push(at(NotificationKind::AiDone, "Claude is done")),
+                            // Stopped for the spending stop: said so.
+                            (Some(AiActivity::Working), AiActivity::Idle | AiActivity::Background(_)) => match &ai.held {
+                                Some(why) => out.push(at(NotificationKind::AiDone, &format!("Claude stopped: {why}"))),
+                                None => out.push(at(NotificationKind::AiDone, "Claude is done")),
+                            },
                             _ => {}
                         }
                     }
@@ -172,6 +176,22 @@ mod tests {
         assert!(n.changed(&fewer, t0).is_empty());
         let (idle, ..) = tree(AiActivity::Idle, None, false);
         assert!(n.changed(&idle, t0).is_empty());
+    }
+
+    /// Stopped for the spending stop: the notification says why.
+    #[test]
+    fn a_spending_stop_says_why() {
+        let mut n = Notifier::default();
+        let t0 = Instant::now();
+        let (working, ..) = tree(AiActivity::Working, None, false);
+        n.changed(&working, t0);
+        let (mut stopped, ai, _) = tree(AiActivity::Idle, None, false);
+        if let Some(shed_model::TabKind::Ai(a)) = stopped.tab_mut(ai).map(|t| &mut t.kind) {
+            a.held = Some("5-hour usage reached 82 % (your limit: 80 %)".into());
+        }
+        let said = n.changed(&stopped, t0);
+        assert_eq!(said.len(), 1);
+        assert_eq!((said[0].kind, said[0].title.as_str()), (NotificationKind::AiDone, "Claude stopped: 5-hour usage reached 82 % (your limit: 80 %)"));
     }
 
     #[test]

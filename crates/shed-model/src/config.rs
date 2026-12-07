@@ -204,17 +204,54 @@ pub struct AiConfig {
     /// An AI tab connected to the browser (Claude in Chrome) is let go
     /// after this many minutes; 0: only when disconnected or Shed restarts.
     pub browser_minutes: u64,
+    /// AI tabs' spending stop, unless a tab has its own: stop at this
+    /// percentage of the 5-hour window (none: no stop).
+    pub stop_5h: Option<u8>,
+    /// … of the week's window.
+    pub stop_week: Option<u8>,
+    /// … when usage gets ahead of a steady pace: `"off"`, `"5h"`, `"week"`,
+    /// `"both"` (`true`: both, `false`: off).
+    #[serde(deserialize_with = "pace_setting")]
+    pub stop_pace: crate::PaceStop,
 }
 
 impl Default for AiConfig {
     fn default() -> Self {
-        Self { command: "claude -p --no-session-persistence".into(), history: true, screen: true, browser_minutes: 60 }
+        Self {
+            command: "claude -p --no-session-persistence".into(),
+            history: true,
+            screen: true,
+            browser_minutes: 60,
+            stop_5h: None,
+            stop_week: None,
+            stop_pace: crate::PaceStop::Off,
+        }
     }
 }
 
 impl AiConfig {
     pub fn enabled(&self) -> bool {
         !self.command.trim().is_empty()
+    }
+
+    /// The spending stop of AI tabs without their own.
+    pub fn spend(&self) -> crate::SpendStop {
+        crate::SpendStop { five_hour: self.stop_5h.filter(|p| *p > 0), week: self.stop_week.filter(|p| *p > 0), pace: self.stop_pace }
+    }
+}
+
+/// `stop_pace` as a name or a yes/no.
+fn pace_setting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::PaceStop, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        On(bool),
+        Name(String),
+    }
+    match Raw::deserialize(d)? {
+        Raw::On(true) => Ok(crate::PaceStop::Both),
+        Raw::On(false) => Ok(crate::PaceStop::Off),
+        Raw::Name(n) => crate::PaceStop::from_name(&n).ok_or_else(|| serde::de::Error::custom(format!("stop_pace: {n:?} is not one of off, 5h, week, both"))),
     }
 }
 
@@ -775,6 +812,17 @@ impl FileWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_spending_stop_defaults() {
+        let read = |t: &str| toml::from_str::<Config>(t).map(|c| c.ai.spend());
+        assert!(read("").unwrap().is_off(), "off unless set");
+        let s = read("[ai]\nstop_5h = 80\nstop_week = 90\nstop_pace = \"week\"\n").unwrap();
+        assert_eq!(s, crate::SpendStop { five_hour: Some(80), week: Some(90), pace: crate::PaceStop::Week });
+        assert_eq!(read("[ai]\nstop_pace = true\n").unwrap().pace, crate::PaceStop::Both);
+        assert_eq!(read("[ai]\nstop_pace = false\nstop_5h = 0\n").unwrap(), crate::SpendStop::default(), "0: no stop");
+        assert!(read("[ai]\nstop_pace = \"daily\"\n").is_err());
+    }
 
     #[test]
     fn shell_aliases_file_edits() {

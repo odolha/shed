@@ -78,6 +78,15 @@ pub(super) struct AiRt {
     /// A fork not started yet had an earlier message edited: its copy is
     /// still the fork of this session.
     fork_kept: Option<String>,
+    /// The user said to go on over the spending stop (`AiAllowOver`): the
+    /// turn they start next is not stopped for it (nor refused).
+    allow_over: bool,
+    /// The turn under way was stopped for the spending stop (the interrupt
+    /// is on its way).
+    spend_stopping: bool,
+    /// The turn under way started by itself (a wake-up, a background task
+    /// telling Claude something), not from a message.
+    self_started: bool,
 }
 
 /// Where a copy Claude Code makes comes from (`shed_ai::sessions::Origin`).
@@ -118,6 +127,9 @@ impl AiRt {
             editing: None,
             copy_of: None,
             fork_kept: None,
+            allow_over: false,
+            spend_stopping: false,
+            self_started: false,
         }
     }
 
@@ -179,6 +191,28 @@ fn glimpse(entry: &mut shed_ai::Entry) -> shed_ai::Entry {
         }
         other => other.clone(),
     }
+}
+
+/// Stops a conversation's turn for the spending stop (`why`), as Stop does,
+/// unless the user said to go on, or it is not at one; whether it did.
+fn stop_for_limit(rt: &mut AiRt, why: &str) -> bool {
+    if rt.allow_over || rt.spend_stopping || rt.input.is_none() || rt.transcript.status.state == AiState::Idle {
+        return false;
+    }
+    rt.spend_stopping = true;
+    rt.control(json!({"subtype": "interrupt"}));
+    let text = if rt.self_started {
+        format!("Held: {why}. Claude went on by itself (a wake-up, or background work that finished) and was stopped; send a message to go on")
+    } else {
+        format!("Stopped: {why}")
+    };
+    rt.transcript.notice(text, false);
+    true
+}
+
+/// The tab's spending stop holds, and the user has not said to go on.
+fn held(st: &State, tab: TabId) -> bool {
+    ai_tab(st, tab).is_some_and(|a| a.held.is_some()) && !st.ai.get(&tab).is_some_and(|rt| rt.allow_over)
 }
 
 pub(super) fn now() -> u64 {
@@ -326,6 +360,8 @@ impl Keeper {
     /// Claude Code offers (once read, when it is not yet).
     pub(super) fn ai_watch(self: &Arc<Self>, client: ClientId, tab: TabId) {
         let mut st = self.lock();
+        // (A new tab learns shed.toml's spending stop, and whether it holds.)
+        self.ai_check_spend(&mut st);
         if !st.ai.contains_key(&tab) {
             let Some(ai) = ai_tab(&st, tab) else { return };
             drop(st);
@@ -380,10 +416,17 @@ impl Keeper {
         // Claude is busy: the message waits its turn, kept with the tab (and
         // its pictures as files), and goes when a turn ends.
         let busy = self.ai_rt(&mut st, tab).is_some_and(|rt| rt.transcript.status.state != AiState::Idle);
-        if busy {
+        // Over the spending stop: it waits too (windows and apps ask first,
+        // and say to go on with `AiAllowOver`).
+        let over = !busy && held(&st, tab);
+        if busy || over {
             let dir = self.picture_dir();
             let pictures = images.iter().filter_map(|i| shed_ai::keep_picture_in(&dir, &i.media_type, &i.data)).collect();
             self.change_queue(&mut st, tab, |q| q.push(shed_model::Queued { text, pictures }));
+            if over {
+                let why = ai_tab(&st, tab).and_then(|a| a.held).unwrap_or_default();
+                st.send(client, KeeperMsg::Error(format!("Over your spending limit ({why}): the message waits in the queue until usage is back under it; Send Now there sends it anyway")));
+            }
             return;
         }
         self.ai_send_locked(&mut st, client, tab, text, images);
@@ -433,10 +476,13 @@ impl Keeper {
     }
 
     /// A queued message sent now, or taken out of the queue.
-    pub(super) fn ai_queued(self: &Arc<Self>, tab: TabId, index: usize, text: String, send: bool) {
+    pub(super) fn ai_queued(self: &Arc<Self>, client: ClientId, tab: TabId, index: usize, text: String, send: bool) {
         let mut st = self.lock();
         let Some(item) = ai_tab(&st, tab).and_then(|a| a.queued.get(index).cloned()).filter(|q| q.text == text) else { return };
         let busy = st.ai.get(&tab).is_some_and(|rt| rt.transcript.status.state != AiState::Idle);
+        if send && !busy && held(&st, tab) {
+            return st.send(client, KeeperMsg::Error("Over your spending limit: say to send it anyway first".into()));
+        }
         self.change_queue(&mut st, tab, |q| {
             let item = q.remove(index);
             // Asked to go now while Claude is busy: it goes next.
@@ -486,6 +532,12 @@ impl Keeper {
     /// goes back to before it (as a new session, the old one is kept), and
     /// the new text goes out.
     pub(super) fn ai_edit(self: &Arc<Self>, client: ClientId, tab: TabId, entry: usize, text: String, images: Vec<AiImage>) {
+        {
+            let st = self.lock();
+            if held(&st, tab) {
+                return st.send(client, KeeperMsg::Error("Over your spending limit: say to send it anyway first".into()));
+            }
+        }
         self.ai_go_back(client, tab, Edit { request: String::new(), entry, text, images, send: true }, true);
     }
 
@@ -756,10 +808,24 @@ impl Keeper {
         rt.transcript.clock = now();
         let was_busy = rt.transcript.status.state != AiState::Idle;
         let limits = rt.transcript.apply(&v);
-        let turn_ended = was_busy && rt.transcript.status.state == AiState::Idle && kind == "result";
-        // (The queue is the shown session's.)
+        let busy = rt.transcript.status.state != AiState::Idle;
+        // A turn no message started: a wake-up, background work telling Claude.
+        let by_itself = !was_busy && busy;
+        if by_itself {
+            rt.self_started = true;
+        }
+        if !busy {
+            rt.self_started = false;
+            rt.spend_stopping = false;
+        }
+        let turn_ended = was_busy && !busy && kind == "result";
+        // (The queue is the shown session's.) Over the spending stop it
+        // waits: the user's go-ahead was for the turn that ended.
         if turn_ended && shown {
-            self.send_next_queued(&mut st, tab);
+            rt.allow_over = false;
+            if !held(&st, tab) {
+                self.send_next_queued(&mut st, tab);
+            }
         }
         if let Some(mut limits) = limits {
             limits.seen = now();
@@ -771,8 +837,96 @@ impl Keeper {
                 let _ = shed_model::paths::write_whole(&file, text);
             }
         }
+        // New usage, or a turn that started by itself: the spending stops.
+        if limits.is_some() || by_itself {
+            self.ai_check_spend(&mut st);
+        }
         drop(st);
         self.ai_dirty.notify_one();
+    }
+
+    /// The user said to go on over the tab's spending stop.
+    pub(super) fn ai_allow_over(&self, tab: TabId) {
+        let mut st = self.lock();
+        if let Some(rt) = self.ai_rt(&mut st, tab) {
+            rt.allow_over = true;
+        }
+    }
+
+    /// Every AI tab's spending stop against the usage limits as Claude Code
+    /// last reported them: holds (`AiTab::held`) and stops the turns under
+    /// way (shown or going on in the background) where usage is past it,
+    /// lets go where it is not any more (a window reset, the stop raised or
+    /// taken off), sending what waited in the queue.
+    pub(super) fn ai_check_spend(self: &Arc<Self>, st: &mut State) {
+        let now = unix_now();
+        let limits = st.ai_limits;
+        let default = st.config.ai.spend();
+        let mut tree_changed = false;
+        let mut holds = Vec::new();
+        let mut freed = Vec::new();
+        for t in st.tree.benches.iter_mut().flat_map(|b| &mut b.tabs) {
+            let TabKind::Ai(ai) = &mut t.kind else { continue };
+            if ai.spend_default != default {
+                ai.spend_default = default;
+                tree_changed = true;
+            }
+            let why = shed_ai::spend::over(limits.as_ref(), &ai.spend_stop(), now);
+            if ai.held != why {
+                match &why {
+                    Some(why) => info!(tab = %t.id, "spending stop holds: {why}"),
+                    None => {
+                        info!(tab = %t.id, "spending stop lets go");
+                        freed.push(t.id);
+                    }
+                }
+                ai.held = why.clone();
+                tree_changed = true;
+            }
+            if let Some(why) = why {
+                holds.push((t.id, why));
+            }
+        }
+        let mut stopped = false;
+        for (tab, why) in &holds {
+            if let Some(rt) = st.ai.get_mut(tab) {
+                stopped |= stop_for_limit(rt, why);
+            }
+            for rt in st.ai_away.get_mut(tab).into_iter().flatten() {
+                stopped |= stop_for_limit(rt, why);
+            }
+        }
+        if tree_changed {
+            st.broadcast_tree();
+        }
+        // Back under: what waited goes, as at the end of a turn.
+        for tab in freed {
+            let idle = match st.ai.get_mut(&tab) {
+                Some(rt) => {
+                    rt.allow_over = false;
+                    rt.transcript.status.state == AiState::Idle
+                }
+                None => true,
+            };
+            if idle {
+                self.send_next_queued(st, tab);
+            }
+        }
+        if stopped || tree_changed {
+            self.ai_dirty.notify_one();
+        }
+    }
+
+    /// Checks the spending stops now and then (`ai_check_spend`): a window
+    /// resets, a pace catches up, shed.toml changes, between Claude Code's
+    /// reports.
+    pub(crate) async fn spend_loop(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(Duration::from_secs(20));
+        loop {
+            tick.tick().await;
+            let mut st = self.lock();
+            self.ai_check_spend(&mut st);
+        }
     }
 
     fn ai_exited(&self, tab: TabId, generation: u64, status: Option<std::process::ExitStatus>) {
@@ -1147,6 +1301,7 @@ impl Keeper {
                 }
             }
             AiChange::ForgetAsked { about } => ai.asked.retain(|(a, _, _)| *a != about),
+            AiChange::Spend(spend) => ai.spend = spend,
         });
     }
 

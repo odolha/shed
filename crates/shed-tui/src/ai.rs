@@ -803,10 +803,16 @@ impl App {
             return;
         }
         let queued = ai.queued.clone();
+        let held = ai.held.is_some();
         let items = queued.iter().map(|q| Item::new(fit(&q.text.replace('\n', " "), 60))).collect();
         self.menu("Queued Messages", items, move |app, i| {
             let text = queued[i].text.clone();
-            app.menu("Queued", vec![Item::new("Send Now"), Item::new("Take Out of the Queue").danger()], move |app, j| {
+            // Over the spending stop, sending it is going on anyway.
+            let send = if held { "Send Anyway (over your spending limit)" } else { "Send Now" };
+            app.menu("Queued", vec![Item::new(send), Item::new("Take Out of the Queue").danger()], move |app, j| {
+                if j == 0 && held {
+                    app.send(ClientMsg::AiAllowOver { tab });
+                }
                 app.send(ClientMsg::AiQueued { tab, index: i as u32, text, send: j == 0 });
             });
         });
@@ -879,6 +885,10 @@ impl App {
         let (rows, (crow, ccol)) = view.input.rows(w.saturating_sub(3));
         let prompt_h = (rows.len().clamp(1, 8)) as u16;
         let mut extra: Vec<Line> = Vec::new();
+        // Over the spending stop: why; queued messages wait (Alt+Q sends one anyway).
+        if let Some(why) = &ai.held {
+            extra.push(Line::from(vec![Span::styled("⛔ over your spending limit: ", c.danger()), Span::raw(fit(why, w.saturating_sub(30)))]));
+        }
         for q in &ai.queued {
             extra.push(Line::from(vec![Span::styled("⏳ queued ", c.dim()), Span::raw(fit(&q.text.replace('\n', " "), w.saturating_sub(10)))]));
         }

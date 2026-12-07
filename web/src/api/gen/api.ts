@@ -80,6 +80,8 @@ export interface AiEdit {
 	entry: number;
 	text: string;
 	pictures?: Picture[];
+	/** As `AiSend::force`. */
+	force?: boolean;
 }
 
 export type AiEntry =
@@ -277,6 +279,8 @@ export interface AiQueued {
 	text: string;
 	/** Send it now (stopping the turn under way). */
 	send?: boolean;
+	/** As `AiSend::force`. */
+	force?: boolean;
 }
 
 export interface AiRemoveDraft {
@@ -340,6 +344,11 @@ export interface AiSend {
 	tab: string;
 	text: string;
 	pictures?: Picture[];
+	/**
+	 * Send it although the tab's spending stop holds (`AiTab::held`; else
+	 * the call fails with `OverLimit`).
+	 */
+	force?: boolean;
 }
 
 export interface AiSession {
@@ -375,6 +384,19 @@ export interface AiSetViewed {
 	viewed: boolean;
 }
 
+/** An AI tab's spending stop. */
+export interface AiSpend {
+	/** Stop at this percentage of the 5-hour window (none: no stop). */
+	fiveHour?: number | null;
+	/** … of the week's window. */
+	week?: number | null;
+	/**
+	 * Stop when usage gets ahead of a steady pace: `off`, `5h`, `week`,
+	 * `both` (empty: off).
+	 */
+	pace?: string;
+}
+
 export interface AiSettings {
 	tab: string;
 	/** `Some("")`: back to the default model. */
@@ -385,6 +407,10 @@ export interface AiSettings {
 	follow?: boolean | null;
 	browser?: boolean | null;
 	addDirs?: string[] | null;
+	/** The tab's own spending stop, all of it. */
+	spend?: AiSpend | null;
+	/** `Some(true)`: back to shed.toml's spending stop. */
+	spendDefault?: boolean | null;
 }
 
 export interface AiTab {
@@ -408,6 +434,17 @@ export interface AiTab {
 	/** It may use the browser (Claude in Chrome). */
 	browser?: boolean;
 	follow?: boolean;
+	/**
+	 * When Claude stops by itself, to keep usage within bounds: the tab's
+	 * own (`spend_own`), else shed.toml's.
+	 */
+	spend?: AiSpend;
+	spendOwn?: boolean;
+	/**
+	 * While usage is past the stop: why ("5-hour usage reached 82 % (your
+	 * limit: 80 %)"). Claude starts nothing by itself; sending needs `force`.
+	 */
+	held?: string | null;
 }
 
 export interface AiText {
@@ -487,7 +524,9 @@ export type ErrorCode =
 	/** It took too long. */
 	| "timeout"
 	/** Something failed on the way; `message` says what. */
-	| "failed";
+	| "failed"
+	/** The AI tab's spending stop holds: send with `force` to go on anyway. */
+	| "overLimit";
 
 export interface ApiError {
 	code: ErrorCode;

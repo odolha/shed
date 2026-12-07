@@ -1,3 +1,5 @@
+import { Dialogs } from '../../ui/dialog';
+import { askOverLimit } from './settings-sheet';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -384,6 +386,7 @@ export class AiPrompt implements OnDestroy {
   readonly ai = input.required<AiTab>();
   readonly info = input<AiInfo | null>(null);
   readonly working = input(false);
+  private readonly dialogs = inject(Dialogs);
   readonly canChange = input(false);
   /** The entry index of a message being edited, or null. */
   readonly editing = model<number | null>(null);
@@ -657,6 +660,9 @@ export class AiPrompt implements OnDestroy {
       return;
     }
     if (!this.canSend()) return;
+    // Over the tab's spending stop: asks first.
+    const force = await askOverLimit(this.ai(), this.working(), this.dialogs);
+    if (force === null) return;
     const typed = this.text().trim();
     const attached = this.attached();
     const files = this.files();
@@ -666,8 +672,8 @@ export class AiPrompt implements OnDestroy {
     const editing = this.editing();
     const work =
       editing !== null
-        ? this.store.request(this.workspace(), { type: 'AiEdit', content: { tab: this.tab(), entry: editing, text, pictures } })
-        : this.store.request(this.workspace(), { type: 'AiSend', content: { tab: this.tab(), text, pictures } }, 60_000);
+        ? this.store.request(this.workspace(), { type: 'AiEdit', content: { tab: this.tab(), entry: editing, text, pictures, force } })
+        : this.store.request(this.workspace(), { type: 'AiSend', content: { tab: this.tab(), text, pictures, force } }, 60_000);
     // Cleared at once; put back if it did not go.
     this.setText('');
     this.attached.set([]);

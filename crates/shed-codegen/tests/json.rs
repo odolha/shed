@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use shed_api::calls::*;
 use shed_api::http::{PairApproved, PairState, PushPrefs, SignedIn};
 use shed_api::state::{
-    AiActivity, AiDraft, AiTab, Bench, ClosedBench, Divider, Layout, LimitWindow, Limits, Link,
+    AiActivity, AiDraft, AiSpend, AiTab, Bench, ClosedBench, Divider, Layout, LimitWindow, Limits, Link,
     Pane, ProjectTab, RemoteTab, Split, SplitDir, Tab, TabKind, Tag, WorkspaceState,
 };
 use shed_api::topics::{
@@ -88,6 +88,8 @@ fn state() -> WorkspaceState {
             mode: "default".into(),
             activity: AiActivity::Waiting,
             drafts: vec![AiDraft { session: "s1".into(), text: "later".into() }],
+            spend: AiSpend { five_hour: Some(80), week: Some(90), pace: "both".into() },
+            held: Some("5-hour usage reached 82 % (your limit: 80 %)".into()),
             ..Default::default()
         }),
         ..Default::default()
@@ -426,6 +428,8 @@ fn samples() -> Vec<(&'static str, Value)> {
                     follow: Some(true),
                     browser: None,
                     add_dirs: Some(vec!["/tmp".into()]),
+                    spend: Some(AiSpend { five_hour: Some(80), week: None, pace: "week".into() }),
+                    spend_default: None,
                 }),
             )),
         ),
@@ -438,6 +442,7 @@ fn samples() -> Vec<(&'static str, Value)> {
                     entry: 2,
                     text: "again".into(),
                     pictures: vec![],
+                    force: true,
                 }),
             )),
         ),

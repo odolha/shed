@@ -1,5 +1,16 @@
 import type { AiInfo, AiTab } from '../../api/gen/api';
-import { FULL_AUTO, pickMode, settingsChoices, withFolder, withoutFolder } from './settings-sheet';
+import type { Dialogs } from '../../ui/dialog';
+import {
+  FULL_AUTO,
+  askOverLimit,
+  pickMode,
+  settingsChoices,
+  spendChoices,
+  spendLabel,
+  withFolder,
+  withSpend,
+  withoutFolder,
+} from './settings-sheet';
 
 const tab = (over: Partial<AiTab> = {}): AiTab => ({ folder: '/home/you/shed', mode: 'default', activity: 'idle', ...over });
 const info = {
@@ -68,5 +79,42 @@ describe('folders', () => {
     expect(withFolder(same, '/a/')).toBe(same);
     expect(withFolder(same, '  ')).toBe(same);
     expect(withoutFolder(['/a', '/b'], '/a')).toEqual(['/b']);
+  });
+});
+
+describe('spendChoices', () => {
+  it('shows the stop as set, from shed.toml or the tab', () => {
+    const c = spendChoices(tab({ spend: { fiveHour: 80, week: null, pace: 'week' }, spendOwn: true }));
+    expect(c.fiveHour.find((o) => o.selected)?.name).toBe('80 %');
+    expect(c.week.find((o) => o.selected)?.value).toBe('0');
+    expect(c.pace.find((o) => o.selected)?.value).toBe('week');
+    expect(c.own).toBe(true);
+    // A percentage set in shed.toml that the sheet does not offer is shown too.
+    expect(spendChoices(tab({ spend: { fiveHour: 85, pace: 'off' } })).fiveHour.map((o) => o.value)).toContain('85');
+    expect(spendChoices(tab()).pace.find((o) => o.selected)?.value).toBe('off');
+  });
+
+  it('changes one row and keeps the others', () => {
+    const ai = tab({ spend: { fiveHour: 80, week: 90, pace: 'off' } });
+    expect(withSpend(ai, 'week', '0')).toEqual({ fiveHour: 80, week: null, pace: 'off' });
+    expect(withSpend(ai, 'pace', 'both')).toEqual({ fiveHour: 80, week: 90, pace: 'both' });
+    expect(withSpend(tab(), 'fiveHour', '70')).toEqual({ fiveHour: 70, week: null, pace: 'off' });
+  });
+});
+
+describe('askOverLimit', () => {
+  const dialogs = (answer: boolean) => ({ confirm: async () => answer }) as unknown as Dialogs;
+  it('asks only while the stop holds and Claude is not at a turn', async () => {
+    expect(await askOverLimit(tab(), false, dialogs(false))).toBe(false);
+    expect(await askOverLimit(tab({ held: '5-hour usage reached 82 %' }), true, dialogs(false))).toBe(false);
+    expect(await askOverLimit(tab({ held: '5-hour usage reached 82 %' }), false, dialogs(true))).toBe(true);
+    expect(await askOverLimit(tab({ held: '5-hour usage reached 82 %' }), false, dialogs(false))).toBe(null);
+  });
+});
+
+describe('spendLabel', () => {
+  it('says the stop shortly', () => {
+    expect(spendLabel(tab())).toBe('No stop');
+    expect(spendLabel(tab({ spend: { fiveHour: 80, week: null, pace: 'week' } }))).toBe("Stops at 5h 80 % · week's pace");
   });
 });

@@ -117,7 +117,9 @@ data class AiEdit (
 	/// The prompt's entry index.
 	val entry: UInt,
 	val text: String,
-	val pictures: List<Picture>? = null
+	val pictures: List<Picture>? = null,
+	/// As `AiSend::force`.
+	val force: Boolean? = null
 )
 
 @Serializable
@@ -357,7 +359,9 @@ data class AiQueued (
 	/// The new text; empty removes it.
 	val text: String,
 	/// Send it now (stopping the turn under way).
-	val send: Boolean? = null
+	val send: Boolean? = null,
+	/// As `AiSend::force`.
+	val force: Boolean? = null
 )
 
 @Serializable
@@ -425,7 +429,10 @@ data class AiRun (
 data class AiSend (
 	val tab: String,
 	val text: String,
-	val pictures: List<Picture>? = null
+	val pictures: List<Picture>? = null,
+	/// Send it although the tab's spending stop holds (`AiTab::held`; else
+	/// the call fails with `OverLimit`).
+	val force: Boolean? = null
 )
 
 @Serializable
@@ -462,6 +469,18 @@ data class AiSetViewed (
 	val viewed: Boolean
 )
 
+/// An AI tab's spending stop.
+@Serializable
+data class AiSpend (
+	/// Stop at this percentage of the 5-hour window (none: no stop).
+	val fiveHour: UInt? = null,
+	/// … of the week's window.
+	val week: UInt? = null,
+	/// Stop when usage gets ahead of a steady pace: `off`, `5h`, `week`,
+	/// `both` (empty: off).
+	val pace: String? = null
+)
+
 @Serializable
 data class AiSettings (
 	val tab: String,
@@ -472,7 +491,11 @@ data class AiSettings (
 	val effort: String? = null,
 	val follow: Boolean? = null,
 	val browser: Boolean? = null,
-	val addDirs: List<String>? = null
+	val addDirs: List<String>? = null,
+	/// The tab's own spending stop, all of it.
+	val spend: AiSpend? = null,
+	/// `Some(true)`: back to shed.toml's spending stop.
+	val spendDefault: Boolean? = null
 )
 
 @Serializable
@@ -496,7 +519,14 @@ data class AiTab (
 	val unsent: String? = null,
 	/// It may use the browser (Claude in Chrome).
 	val browser: Boolean? = null,
-	val follow: Boolean? = null
+	val follow: Boolean? = null,
+	/// When Claude stops by itself, to keep usage within bounds: the tab's
+	/// own (`spend_own`), else shed.toml's.
+	val spend: AiSpend? = null,
+	val spendOwn: Boolean? = null,
+	/// While usage is past the stop: why ("5-hour usage reached 82 % (your
+	/// limit: 80 %)"). Claude starts nothing by itself; sending needs `force`.
+	val held: String? = null
 )
 
 @Serializable
@@ -592,6 +622,9 @@ enum class ErrorCode(val string: String) {
 	/// Something failed on the way; `message` says what.
 	@SerialName("failed")
 	Failed("failed"),
+	/// The AI tab's spending stop holds: send with `force` to go on anyway.
+	@SerialName("overLimit")
+	OverLimit("overLimit"),
 }
 
 @Serializable

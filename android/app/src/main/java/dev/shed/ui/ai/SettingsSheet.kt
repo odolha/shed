@@ -44,7 +44,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.shed.R
+import dev.shed.api.AiActivity
 import dev.shed.api.AiInfo
+import dev.shed.api.AiSpend
+import dev.shed.api.Call
 import dev.shed.api.AiSettings
 import dev.shed.api.AiTab
 import dev.shed.ui.bench.FolderPicker
@@ -102,6 +105,52 @@ fun pickMode(tab: String, current: String, value: String): ModePick = when (valu
     current -> ModePick.Same
     FULL_AUTO -> ModePick.AskFirst
     else -> ModePick.Change(AiSettings(tab, mode = value))
+}
+
+/** The percentages a spending stop offers (0: off). */
+val STOP_AT = listOf(0, 50, 70, 80, 90, 95)
+/** The windows a steady-pace stop keeps to, as shed.toml names them, with their labels. */
+val PACES = listOf("off" to R.string.ai_spend_pace_off, "5h" to R.string.ai_spend_pace_5h, "week" to R.string.ai_spend_pace_week, "both" to R.string.ai_spend_pace_both)
+
+/** One row of the spending stop: the percentages (or paces) and which is the tab's. */
+data class SpendChoices(val fiveHour: List<SettingChoice>, val week: List<SettingChoice>, val pace: List<SettingChoice>, val own: Boolean)
+
+/** The tab's spending stop as the sheet shows it (names `null`: Off). */
+fun spendChoices(ai: AiTab): SpendChoices {
+    val spend = ai.spend ?: AiSpend()
+    fun percents(current: UInt?): List<SettingChoice> {
+        val at = current?.toInt() ?: 0
+        val list = if (at in STOP_AT) STOP_AT else (STOP_AT + at).sorted()
+        return list.map { SettingChoice(it.toString(), if (it == 0) null else "$it %", null, it == at) }
+    }
+    val pace = spend.pace?.takeIf { it.isNotEmpty() } ?: "off"
+    return SpendChoices(percents(spend.fiveHour), percents(spend.week), PACES.map { SettingChoice(it.first, null, null, it.first == pace) }, ai.spendOwn == true)
+}
+
+/** The change picking [value] in a row of the spending stop makes: the whole stop, that row changed. */
+fun pickSpend(tab: String, ai: AiTab, row: String, value: String): AiSettings {
+    val now = ai.spend ?: AiSpend()
+    val spend = AiSpend(now.fiveHour, now.week, now.pace?.takeIf { it.isNotEmpty() } ?: "off")
+    val percent = value.toUIntOrNull()?.takeIf { it > 0u }
+    return AiSettings(
+        tab,
+        spend = when (row) {
+            "fiveHour" -> spend.copy(fiveHour = percent)
+            "week" -> spend.copy(week = percent)
+            else -> spend.copy(pace = value)
+        },
+    )
+}
+
+/** While the tab's spending stop holds and Claude is free, sending asks first. */
+fun asksOverLimit(ai: AiTab): Boolean = ai.held != null && ai.activity == AiActivity.Idle
+
+/** The same call, sent although the spending stop holds. */
+fun forced(c: Call): Call = when (c) {
+    is Call.AiSend -> Call.AiSend(c.content.copy(force = true))
+    is Call.AiEdit -> Call.AiEdit(c.content.copy(force = true))
+    is Call.AiQueued -> Call.AiQueued(c.content.copy(force = true))
+    else -> c
 }
 
 /** The folders with [path] added (once). */
@@ -176,6 +225,37 @@ fun AiSettingsSheet(
             }
             SwitchRow(stringResource(R.string.ai_browser), stringResource(R.string.ai_browser_detail), choices.browser) {
                 set(AiSettings(tab, browser = it))
+            }
+            SectionTitle(stringResource(R.string.ai_spend_title))
+            val spend = spendChoices(ai)
+            for ((row, label, options) in listOf(
+                Triple("fiveHour", R.string.ai_spend_five_hour, spend.fiveHour),
+                Triple("week", R.string.ai_spend_week, spend.week),
+                Triple("pace", R.string.ai_spend_pace, spend.pace),
+            )) {
+                Text(stringResource(label), modifier = Modifier.padding(start = 16.dp, top = 4.dp))
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (o in options) {
+                        val name = if (row == "pace") PACES.first { it.first == o.value }.second.let { stringResource(it) } else o.name ?: stringResource(R.string.ai_spend_off)
+                        FilterChip(
+                            selected = o.selected,
+                            onClick = { if (!o.selected) set(pickSpend(tab, ai, row, o.value)) },
+                            label = { Text(name) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = shed.accent.copy(alpha = 0.22f), selectedLabelColor = shed.text),
+                        )
+                    }
+                }
+            }
+            Text(
+                stringResource(if (spend.own) R.string.ai_spend_note_own else R.string.ai_spend_note_default),
+                color = shed.textDim,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            if (spend.own) {
+                TextButton(onClick = { set(AiSettings(tab, spendDefault = true)) }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    Text(stringResource(R.string.ai_spend_use_defaults))
+                }
             }
             SectionTitle(stringResource(R.string.ai_folders))
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {

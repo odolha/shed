@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, type Signal, computed, inject } from '@angular/core';
-import type { AiInfo, AiSettings, AiTab } from '../../api/gen/api';
+import type { AiInfo, AiSettings, AiSpend, AiTab } from '../../api/gen/api';
 import { TPipe, t } from '../../i18n/i18n';
-import { DialogRef } from '../../ui/dialog';
+import { DialogRef, type Dialogs } from '../../ui/dialog';
 import { Icon } from '../../ui/icon';
 import { tildify } from '../shared/tabs';
 
@@ -68,6 +68,71 @@ export function settingsChoices(ai: AiTab, info: AiInfo | null): SettingsChoices
     browser: !!ai.browser,
     folders: ai.addDirs ?? [],
   };
+}
+
+/** The percentages a spending stop offers (0: off). */
+export const STOP_AT = [0, 50, 70, 80, 90, 95];
+/** The windows a steady-pace stop keeps to: shed.toml's names, their label keys. */
+export const PACES: { value: string; key: string }[] = [
+  { value: 'off', key: 'ai.spend.paceOff' },
+  { value: '5h', key: 'ai.spend.pace5h' },
+  { value: 'week', key: 'ai.spend.paceWeek' },
+  { value: 'both', key: 'ai.spend.paceBoth' },
+];
+
+/** The tab's spending stop as the sheet shows it: each row's choices, and whether it is shed.toml's. */
+export interface SpendChoices {
+  fiveHour: SettingChoice[];
+  week: SettingChoice[];
+  pace: SettingChoice[];
+  /** The tab has its own (else shed.toml's defaults). */
+  own: boolean;
+}
+
+export function spendChoices(ai: AiTab): SpendChoices {
+  const spend = ai.spend ?? {};
+  const percents = (current: number | undefined) => {
+    const at = current ?? 0;
+    const list = STOP_AT.includes(at) ? STOP_AT : [...STOP_AT, at].sort((a, b) => a - b);
+    return list.map((p) => ({ value: String(p), name: p ? `${p} %` : t('ai.spend.off'), selected: p === at }));
+  };
+  const pace = spend.pace || 'off';
+  return {
+    fiveHour: percents(spend.fiveHour ?? undefined),
+    week: percents(spend.week ?? undefined),
+    pace: PACES.map((p) => ({ value: p.value, name: t(p.key), selected: p.value === pace })),
+    own: !!ai.spendOwn,
+  };
+}
+
+/** The whole spending stop with one row changed, as `AiSettings.spend` takes it. */
+export function withSpend(ai: AiTab, row: 'fiveHour' | 'week' | 'pace', value: string): AiSpend {
+  const spend: AiSpend = { fiveHour: ai.spend?.fiveHour ?? null, week: ai.spend?.week ?? null, pace: ai.spend?.pace || 'off' };
+  if (row === 'pace') return { ...spend, pace: value };
+  const n = Number(value);
+  return { ...spend, [row]: n > 0 ? n : null };
+}
+
+/** The spending stop in a few words, for its chip: `Stops at 5h 80 % · week's pace`, or `No stop`. */
+export function spendLabel(ai: AiTab): string {
+  const s = ai.spend ?? {};
+  const parts: string[] = [];
+  if (s.fiveHour) parts.push(t('ai.spend.chip5h', { n: s.fiveHour }));
+  if (s.week) parts.push(t('ai.spend.chipWeek', { n: s.week }));
+  const pace = s.pace || 'off';
+  if (pace !== 'off') parts.push(t(`ai.spend.chipPace.${pace}`));
+  return parts.length ? t('ai.spend.chip', { what: parts.join(' · ') }) : t('ai.spend.chipNone');
+}
+
+/**
+ * Before sending while the tab's spending stop holds (and Claude is not at
+ * a turn): asks. `true`: send anyway (`force`); `false`: nothing holds;
+ * `null`: not now.
+ */
+export async function askOverLimit(ai: AiTab, busy: boolean, dialogs: Dialogs): Promise<boolean | null> {
+  if (!ai.held || busy) return false;
+  const ok = await dialogs.confirm({ title: t('ai.spend.askTitle'), body: t('ai.spend.askBody', { why: ai.held }), ok: t('ai.spend.sendAnyway') });
+  return ok ? true : null;
 }
 
 /** What picking a mode does: nothing (it is the tab's), asks first (Full Auto), or the change. */
@@ -189,6 +254,27 @@ export interface SettingsSheetData {
           </span>
           <input type="checkbox" role="switch" [checked]="c.browser" [disabled]="!can" (change)="d.change({ browser: !c.browser })" />
         </label>
+      </section>
+
+      <section>
+        <h3 class="label">{{ 'ai.spend.title' | t }}</h3>
+        @let s = spend();
+        @for (row of spendRows; track row.key) {
+          <div class="stop-row">
+            <span class="stop-name">{{ row.label | t }}</span>
+            <div class="pills" role="radiogroup" [attr.aria-label]="row.label | t">
+              @for (o of s[row.key]; track o.value) {
+                <button class="pill" role="radio" [attr.aria-checked]="o.selected" [class.on]="o.selected" [disabled]="!can" (click)="stop(row.key, o.value)">
+                  {{ o.name }}
+                </button>
+              }
+            </div>
+          </div>
+        }
+        <p class="dim small note">{{ (s.own ? 'ai.spend.noteOwn' : 'ai.spend.noteDefault') | t }}</p>
+        @if (s.own && can) {
+          <button class="btn ghost add" (click)="d.change({ spendDefault: true })">{{ 'ai.spend.useDefaults' | t }}</button>
+        }
       </section>
 
       <section>
@@ -332,6 +418,15 @@ export interface SettingsSheetData {
       opacity: 0.5;
       cursor: default;
     }
+    .stop-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 4px 10px;
+    }
+    .stop-name {
+      font-size: 13px;
+    }
     .add {
       align-self: flex-start;
       min-height: 40px;
@@ -346,6 +441,16 @@ export class AiSettingsSheet {
   protected readonly d = this.ref.data;
   protected readonly FULL_AUTO = FULL_AUTO;
   protected readonly choices = computed(() => settingsChoices(this.d.ai(), this.d.info()));
+  protected readonly spend = computed(() => spendChoices(this.d.ai()));
+  protected readonly spendRows: { key: 'fiveHour' | 'week' | 'pace'; label: string }[] = [
+    { key: 'fiveHour', label: 'ai.spend.fiveHour' },
+    { key: 'week', label: 'ai.spend.week' },
+    { key: 'pace', label: 'ai.spend.pace' },
+  ];
+
+  protected stop(row: 'fiveHour' | 'week' | 'pace', value: string): void {
+    this.d.change({ spend: withSpend(this.d.ai(), row, value) });
+  }
 
   protected tilde(path: string): string {
     return tildify(path, this.d.home());

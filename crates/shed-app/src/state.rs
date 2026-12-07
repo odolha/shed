@@ -1066,8 +1066,17 @@ impl AppState {
             return;
         }
         let bench_name = self.tree.bench(bench).map(|b| b.name.clone()).unwrap_or_default();
-        let title = view.read(cx).title();
-        let what = if state == shed_ai::State::Waiting { "Claude needs your answer" } else { "Claude finished" };
+        let mut title = view.read(cx).title();
+        let held = self.tree.tab(tab).and_then(|t| t.ai_info()).and_then(|a| a.held.clone());
+        let what = match (state, held) {
+            (shed_ai::State::Waiting, _) => "Claude needs your answer",
+            // Stopped for the spending stop: why, under the title.
+            (_, Some(why)) => {
+                title = format!("{title}\n{why}");
+                "Claude stopped at your spending limit"
+            }
+            _ => "Claude finished",
+        };
         // A click brings the bench's window and this tab forward.
         let clicked = crate::notify::send_clickable(&format!("{what} · {bench_name}"), &title);
         cx.spawn(async move |this, cx| {

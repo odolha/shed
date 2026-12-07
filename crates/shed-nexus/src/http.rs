@@ -97,6 +97,7 @@ pub fn status_of(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
         ErrorCode::Forbidden | ErrorCode::WrongCode => StatusCode::FORBIDDEN,
+        ErrorCode::OverLimit => StatusCode::CONFLICT,
         ErrorCode::NotFound => StatusCode::NOT_FOUND,
         ErrorCode::Offline => StatusCode::SERVICE_UNAVAILABLE,
         ErrorCode::Invalid | ErrorCode::Unsupported => StatusCode::BAD_REQUEST,

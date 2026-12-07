@@ -101,6 +101,7 @@ fun errorText(context: Context, e: Throwable): String = when (e) {
                 ErrorCode.WrongCode -> R.string.error_wrong_code
                 ErrorCode.Timeout -> R.string.error_timeout
                 ErrorCode.Failed -> R.string.error_failed
+                ErrorCode.OverLimit -> R.string.error_over_limit
             },
         )
         val detail = e.error.message.orEmpty()

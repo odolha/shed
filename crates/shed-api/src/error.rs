@@ -27,6 +27,8 @@ pub enum ErrorCode {
     Timeout,
     /// Something failed on the way; `message` says what.
     Failed,
+    /// The AI tab's spending stop holds: send with `force` to go on anyway.
+    OverLimit,
 }
 
 #[typeshare]

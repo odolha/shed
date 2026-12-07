@@ -235,6 +235,9 @@ pub struct SavedAi {
     /// A fork not started yet: the session it copies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_of: Option<String>,
+    /// Its own spending stop (none: shed.toml's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<shed_model::SpendStop>,
 }
 
 impl SavedAi {
@@ -257,6 +260,7 @@ impl SavedAi {
             asked: a.asked.clone(),
             browser: false,
             fork_of: a.fork_of.clone(),
+            spend: a.spend,
         }
     }
 
@@ -293,6 +297,9 @@ impl SavedAi {
             browser: false,
             fork_of: self.fork_of.clone().filter(|_| self.session.is_none()),
             browser_until: None,
+            spend: self.spend,
+            held: None,
+            spend_default: Default::default(),
         }
     }
 }
@@ -654,7 +661,7 @@ impl SavedBench {
         let id = self.add_project_tab(folder);
         let tab = self.tab_mut(id).unwrap();
         tab.project = None;
-        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false });
+        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false, spend: None });
         id
     }
 
@@ -1211,6 +1218,27 @@ mod tests {
         let key = a.draft_session.clone().expect("a draft session for them");
         assert!(a.drafts.contains(&draft(&key, "from before")) && shed_model::AiTab::is_draft_key(&key));
         assert_eq!(a.draft_sessions()[0].title, "from before");
+    }
+
+    #[test]
+    fn an_ai_tabs_spending_stop_is_kept_and_the_hold_is_not() {
+        let mut bench = sample();
+        let mut ai = Tab::ai("/tmp".into());
+        let stop = shed_model::SpendStop { five_hour: Some(80), week: None, pace: shed_model::PaceStop::Week };
+        if let TabKind::Ai(a) = &mut ai.kind {
+            a.spend = Some(stop);
+            a.held = Some("5-hour usage reached 82 % (your limit: 80 %)".into());
+        }
+        bench.tabs.push(ai);
+        let text = SavedBench::from_bench(&bench, |_| PaneExtras::default()).to_toml();
+        assert!(text.contains("five_hour = 80") && text.contains("pace = \"week\"") && !text.contains("82 %"), "{text}");
+        let (back, _) = SavedBench::from_toml(&text).unwrap().to_bench().unwrap();
+        let a = back.tabs.last().and_then(|t| t.ai_info()).unwrap();
+        assert_eq!((a.spend, a.held.as_deref()), (Some(stop), None));
+        // Files from before, and tabs following shed.toml: none of their own.
+        assert!(!SavedBench::from_bench(&sample(), |_| PaneExtras::default()).to_toml().contains("spend"));
+        let (back, _) = SavedBench::from_toml(&text.replace("[tabs.ai.spend]", "[tabs.ai.ignored]")).unwrap().to_bench().unwrap();
+        assert_eq!(back.tabs.last().and_then(|t| t.ai_info()).unwrap().spend, None);
     }
 
     #[test]

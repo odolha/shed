@@ -21,6 +21,31 @@ fn ai_tab(tree: &Shed, tab: &str) -> Result<(TabId, shed_model::AiTab), ApiError
     }
 }
 
+/// Sending while the tab's spending stop holds: refused unless `force`,
+/// which tells the keeper the user said to go on (`AiAllowOver`) first.
+fn go_over(ctx: &Ctx, tab: TabId, ai: &shed_model::AiTab, force: bool) -> Result<(), ApiError> {
+    let Some(why) = &ai.held else { return Ok(()) };
+    let busy = ai.activity != shed_model::AiActivity::Idle && !matches!(ai.activity, shed_model::AiActivity::Background(_));
+    if busy {
+        return Ok(());
+    }
+    if !force {
+        return Err(ApiError::new(ErrorCode::OverLimit, why.clone()));
+    }
+    ctx.quiet(ClientMsg::AiAllowOver { tab }).map(|_| ())
+}
+
+/// A spending stop from a connector.
+fn spend_of(s: &shed_api::state::AiSpend) -> Result<shed_model::SpendStop, ApiError> {
+    let percent = |p: Option<u32>| match p {
+        Some(0) | None => Ok(None),
+        Some(p @ 1..=100) => Ok(Some(p as u8)),
+        Some(_) => Err(invalid("a spending stop is a percentage, 1 to 100")),
+    };
+    let pace = if s.pace.is_empty() { shed_model::PaceStop::Off } else { shed_model::PaceStop::from_name(&s.pace).ok_or_else(|| invalid("pace: off, 5h, week or both"))? };
+    Ok(shed_model::SpendStop { five_hour: percent(s.five_hour)?, week: percent(s.week)?, pace })
+}
+
 /// Pictures from a connector, as the keeper takes them.
 fn images(pictures: Vec<api::Picture>) -> Result<Vec<AiImage>, ApiError> {
     pictures
@@ -142,11 +167,12 @@ pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, Ap
             ctx.answered(ClientMsg::AiDeleteSession { tab, session: a.session }).await
         }
         Call::AiSend(a) => {
-            let (tab, _) = ai_tab(tree, &a.tab)?;
+            let (tab, ai) = ai_tab(tree, &a.tab)?;
             let images = images(a.pictures)?;
             if a.text.trim().is_empty() && images.is_empty() {
                 return Err(invalid("nothing to send"));
             }
+            go_over(ctx, tab, &ai, a.force)?;
             quiet(ClientMsg::AiSend { tab, text: a.text, images })
         }
         Call::AiStop(a) => quiet(ClientMsg::AiStop { tab: ai_tab(tree, &a.tab)?.0 }),
@@ -154,11 +180,18 @@ pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, Ap
         Call::AiAnswer(a) => quiet(ClientMsg::AiAnswer { tab: ai_tab(tree, &a.tab)?.0, request: a.request, allow: a.allow, always: a.always }),
         Call::AiAnswerQuestions(a) => quiet(ClientMsg::AiAnswerQuestions { tab: ai_tab(tree, &a.tab)?.0, request: a.request, answers: a.answers }),
         Call::AiEdit(a) => {
-            let (tab, _) = ai_tab(tree, &a.tab)?;
+            let (tab, ai) = ai_tab(tree, &a.tab)?;
+            go_over(ctx, tab, &ai, a.force)?;
             quiet(ClientMsg::AiEdit { tab, entry: a.entry, text: a.text, images: images(a.pictures)? })
         }
         Call::AiRevert(a) => quiet(ClientMsg::AiRevert { tab: ai_tab(tree, &a.tab)?.0, entry: a.entry, files: a.files }),
-        Call::AiQueued(a) => quiet(ClientMsg::AiQueued { tab: ai_tab(tree, &a.tab)?.0, index: a.index, text: a.text, send: a.send }),
+        Call::AiQueued(a) => {
+            let (tab, ai) = ai_tab(tree, &a.tab)?;
+            if a.send {
+                go_over(ctx, tab, &ai, a.force)?;
+            }
+            quiet(ClientMsg::AiQueued { tab, index: a.index, text: a.text, send: a.send })
+        }
         Call::AiSettings(a) => {
             let (tab, _) = ai_tab(tree, &a.tab)?;
             let clearable = |v: Option<String>| v.map(|s| Some(s).filter(|s| !s.is_empty()));
@@ -174,6 +207,11 @@ pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, Ap
                 browser: a.browser,
                 add_dirs,
             };
+            if a.spend_default == Some(true) {
+                ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::Spend(None) })?;
+            } else if let Some(s) = a.spend {
+                ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::Spend(Some(spend_of(&s)?)) })?;
+            }
             quiet(ClientMsg::AiChange { tab, change })
         }
         Call::AiSetUnsent(a) => quiet(ClientMsg::AiChange { tab: ai_tab(tree, &a.tab)?.0, change: AiChange::Unsent(a.text) }),
@@ -403,6 +441,21 @@ fn sessions(ai: &shed_model::AiTab, hidden: &HashSet<String>) -> Vec<api::AiSess
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spending_stops_from_the_apps() {
+        let stop = |five, week, pace: &str| spend_of(&shed_api::state::AiSpend { five_hour: five, week, pace: pace.into() });
+        assert_eq!(
+            stop(Some(80), Some(0), "week").unwrap(),
+            shed_model::SpendStop { five_hour: Some(80), week: None, pace: shed_model::PaceStop::Week }
+        );
+        assert_eq!(stop(None, None, "").unwrap(), shed_model::SpendStop::default());
+        assert!(stop(Some(120), None, "off").is_err());
+        assert!(stop(None, None, "daily").is_err());
+        // And back as the apps see them.
+        let api = crate::state::spend(shed_model::SpendStop { five_hour: Some(70), week: None, pace: shed_model::PaceStop::Both });
+        assert_eq!((api.five_hour, api.week, api.pace.as_str()), (Some(70), None, "both"));
+    }
 
     #[test]
     fn private_tabs_sessions_are_hidden() {

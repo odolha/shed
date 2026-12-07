@@ -720,6 +720,10 @@ pub struct AiSend {
     pub text: String,
     #[serde(default)]
     pub pictures: Vec<Picture>,
+    /// Send it although the tab's spending stop holds (`AiTab::held`; else
+    /// the call fails with `OverLimit`).
+    #[serde(default)]
+    pub force: bool,
 }
 
 /// A file for a prompt (`Call::AiUpload`).
@@ -782,6 +786,9 @@ pub struct AiEdit {
     pub text: String,
     #[serde(default)]
     pub pictures: Vec<Picture>,
+    /// As `AiSend::force`.
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[typeshare]
@@ -804,6 +811,9 @@ pub struct AiQueued {
     /// Send it now (stopping the turn under way).
     #[serde(default)]
     pub send: bool,
+    /// As `AiSend::force`.
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[typeshare]
@@ -825,6 +835,12 @@ pub struct AiSettings {
     pub browser: Option<bool>,
     #[serde(default)]
     pub add_dirs: Option<Vec<String>>,
+    /// The tab's own spending stop, all of it.
+    #[serde(default)]
+    pub spend: Option<crate::state::AiSpend>,
+    /// `Some(true)`: back to shed.toml's spending stop.
+    #[serde(default)]
+    pub spend_default: Option<bool>,
 }
 
 #[typeshare]

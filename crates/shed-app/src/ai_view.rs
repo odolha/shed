@@ -132,6 +132,38 @@ impl Render for EntryView {
     }
 }
 
+/// What waits for Send Anyway while the spending stop holds.
+#[derive(Clone)]
+enum OverAsk {
+    /// The prompt's message.
+    Prompt,
+    /// The draft at this index.
+    Draft(usize),
+    /// A message for the keeper as it is (a queued one sent now, one sent again).
+    Msg(ClientMsg),
+}
+
+/// The percentages a spending stop offers.
+const STOP_AT: [u8; 5] = [50, 70, 80, 90, 95];
+
+/// A spending stop in a few words, for the footer: `Stops at 5h 80 % · pace`.
+fn spend_label(s: &shed_model::SpendStop) -> String {
+    let mut parts = Vec::new();
+    if let Some(p) = s.five_hour {
+        parts.push(format!("5h {p} %"));
+    }
+    if let Some(p) = s.week {
+        parts.push(format!("week {p} %"));
+    }
+    match s.pace {
+        shed_model::PaceStop::Off => {}
+        shed_model::PaceStop::FiveHour => parts.push("5h pace".into()),
+        shed_model::PaceStop::Week => parts.push("week's pace".into()),
+        shed_model::PaceStop::Both => parts.push("pace".into()),
+    }
+    if parts.is_empty() { "No stop".into() } else { format!("Stops at {}", parts.join(" · ")) }
+}
+
 /// A session to delete, from its row: the session (with those going on
 /// from it), and what the row shows of it.
 #[derive(Clone)]
@@ -164,7 +196,10 @@ fn tokens(n: u64) -> String {
 #[cfg(test)]
 pub static BARS_DRAWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
-static RENDERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    // (Per test thread: tests drawing at the same time do not count.)
+    static RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// How many entries a conversation shows at first, and brings in at a time
 /// scrolling up: a long one opens as fast as a short one.
@@ -310,6 +345,9 @@ pub struct AiView {
     first: usize,
     /// The list of drafts is open above the prompt.
     drafts_open: bool,
+    /// Something to send while the spending stop holds, waiting for the
+    /// user to say Send Anyway (or Cancel), in the strip above the prompt.
+    over_ask: Option<OverAsk>,
     /// The browsers with Claude in Chrome, looked for when the tab connects.
     browsers: Vec<&'static str>,
     /// The left side shows the folder's sessions, or this one's prompts.
@@ -513,6 +551,7 @@ impl AiView {
             unsent_save: None,
             first: 0,
             drafts_open: false,
+            over_ask: None,
             browsers,
             file_exists: HashMap::new(),
             project_files: Vec::new(),
@@ -596,6 +635,10 @@ impl AiView {
             self.browsers = crate::browser::claude_browsers();
         }
         if ai != self.ai {
+            // The stop let go: nothing to ask about any more.
+            if ai.held.is_none() {
+                self.over_ask = None;
+            }
             self.ai = ai;
             self.follow_beat(cx);
             cx.notify();
@@ -1045,7 +1088,43 @@ impl AiView {
         }
     }
 
+    /// Sends the prompt's message; while the spending stop holds, asks first.
     fn send(&mut self, cx: &mut Context<Self>) {
+        let empty = self.prompt.read(cx).buffer.text().trim().is_empty() && self.images.is_empty() && self.files.is_empty();
+        if self.completion.is_some() || empty || !self.ask_over(OverAsk::Prompt, cx) {
+            self.send_now(cx);
+        }
+    }
+
+    /// While the tab's spending stop holds and Claude is free, sending asks
+    /// first (`over_ask`, in the strip above the prompt); whether it does.
+    fn ask_over(&mut self, ask: OverAsk, cx: &mut Context<Self>) -> bool {
+        if self.ai.held.is_none() || self.status.state != AiState::Idle {
+            return false;
+        }
+        self.over_ask = Some(ask);
+        cx.notify();
+        true
+    }
+
+    /// Send Anyway: the keeper hears the user goes on over the stop, then
+    /// what waited goes.
+    fn send_over(&mut self, cx: &mut Context<Self>) {
+        let Some(ask) = self.over_ask.take() else { return };
+        self.conn.send_msg(ClientMsg::AiAllowOver { tab: self.tab });
+        match ask {
+            OverAsk::Prompt => self.send_now(cx),
+            OverAsk::Draft(n) => self.send_draft_now(n, cx),
+            OverAsk::Msg(msg) => {
+                self.conn.send_msg(msg);
+                self.list.scroll_to_end();
+            }
+        }
+        cx.notify();
+    }
+
+    fn send_now(&mut self, cx: &mut Context<Self>) {
+        self.over_ask = None;
         if let Some(c) = &self.completion
             && let Some(&i) = c.items.get(c.selected)
         {
@@ -1195,6 +1274,12 @@ impl AiView {
 
     /// Sends a draft now (after the current turn, when Claude is busy).
     fn send_draft(&mut self, n: usize, cx: &mut Context<Self>) {
+        if !self.ask_over(OverAsk::Draft(n), cx) {
+            self.send_draft_now(n, cx);
+        }
+    }
+
+    fn send_draft_now(&mut self, n: usize, cx: &mut Context<Self>) {
         let Some(text) = self.ai.drafts.get(n).map(|d| d.text.clone()) else { return };
         self.remove_drafts(vec![n]);
         if let Some(e) = self.editing_draft.as_mut().filter(|e| e.index > n) {
@@ -2316,6 +2401,10 @@ impl AiView {
         let Some(Entry::User { text, .. }) = self.entries.get(entry) else { return };
         let msg = ClientMsg::AiEdit { tab: self.tab, entry: entry as u32, text: text.clone(), images: Vec::new() };
         let last = !self.entries[entry + 1..].iter().any(|e| matches!(e, Entry::User { .. }));
+        // Over the spending stop (the last message only: an earlier one asks anyway).
+        if last && self.ask_over(OverAsk::Msg(msg.clone()), cx) {
+            return;
+        }
         if last {
             self.conn.send_msg(msg);
             return;
@@ -2697,7 +2786,7 @@ impl AiView {
 
     fn render_entry(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         #[cfg(test)]
-        RENDERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        RENDERED.with(|r| r.set(r.get() + 1));
         let ui = current_ui(cx);
         let accent = self.accent;
         let mono = self.settings.font.family.clone();
@@ -3829,6 +3918,15 @@ impl AiView {
                 let entries = this.model_menu();
                 this.open_menu(e.position, entries, cx);
             })))
+            .child(
+                chip("ai-spend", spend_label(&self.ai.spend_stop()))
+                    .when(self.ai.held.is_some(), |d| d.text_color(hsla(ui.danger)))
+                    .tooltip(menu::tooltip("When Claude stops by itself to keep within your usage limits: at a share of the 5-hour window or the week, or ahead of a steady pace. Checked when Claude Code reports usage, so a stop may land a little past. Click to choose"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        let entries = this.spend_menu();
+                        this.open_menu(e.position, entries, cx);
+                    })),
+            )
             .child(chip("ai-mode", mode.into()).tooltip(menu::tooltip("What Claude may do without asking first (edits, commands): click to choose")).when(self.ai.mode == "bypassPermissions", |d| d.text_color(hsla(ui.danger))).on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 let entries = this.mode_menu();
                 this.open_menu(e.position, entries, cx);
@@ -4051,6 +4149,135 @@ impl AiView {
         )
     }
 
+    /// While the tab's spending stop holds: why, and what it means; with
+    /// Send Anyway when something waits to go.
+    fn render_held(&self, ui: &UiColors, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let why = self.ai.held.as_ref()?;
+        let warn = ui.danger;
+        let button = |id: &'static str, label: &'static str, color: Rgb| {
+            div()
+                .id(id)
+                .flex_none()
+                .px_1p5()
+                .rounded_sm()
+                .border_1()
+                .border_color(hsla_alpha(color, 0.6))
+                .cursor_pointer()
+                .text_color(hsla(ui.ink(color)))
+                .hover(|s| s.bg(hsla_alpha(color, 0.15)))
+                .child(label)
+        };
+        let mut strip = div()
+            .id("ai-held")
+            .debug_selector(|| "ai-held".into())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .mx_3()
+            .mt_1()
+            .px_2()
+            .py_0p5()
+            .rounded_md()
+            .bg(hsla_alpha(warn, 0.08))
+            .border_1()
+            .border_color(hsla_alpha(warn, 0.4))
+            .text_size(px(12.0 * self.z()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(svg().path(icon("alert")).size(px(13.0)).flex_none().text_color(hsla(ui.ink(warn))))
+                    .child(div().flex_1().min_w_0().text_color(hsla(ui.text)).child(format!(
+                        "Over your spending limit: {why}. Claude starts nothing by itself and queued messages wait; sending asks first. It lets go once usage is back under (a window resets) or the stop is raised."
+                    )))
+                    .child(button("ai-held-settings", "Stop Settings…", ui.text_dim).on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        let entries = this.spend_menu();
+                        this.open_menu(e.position, entries, cx);
+                    }))),
+            );
+        if self.over_ask.is_some() {
+            strip = strip.child(
+                div()
+                    .debug_selector(|| "ai-over-ask".into())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().text_color(hsla(ui.text)).child("Send anyway? Claude works on it until its turn ends (and on messages queued after it), not stopped for the limit meanwhile."))
+                    .child(button("ai-over-send", "Send Anyway", self.accent).on_click(cx.listener(|this, _, _, cx| this.send_over(cx))))
+                    .child(button("ai-over-cancel", "Cancel", ui.text_dim).on_click(cx.listener(|this, _, _, cx| {
+                        this.over_ask = None;
+                        cx.notify();
+                    }))),
+            );
+        }
+        Some(strip.into_any_element())
+    }
+
+    /// The spending stop's menu: each window's percentage, the steady pace,
+    /// back to shed.toml's.
+    fn spend_menu(&self) -> Vec<MenuEntry<Self>> {
+        use shed_model::PaceStop;
+        let now = self.ai.spend_stop();
+        let percent = |p: Option<u8>| p.map_or("off".to_string(), |p| format!("{p} %"));
+        let check = |on: bool| if on { "  ✓" } else { "" };
+        let windows = |five: bool| {
+            move |this: &mut Self, _: &mut Context<Self>| {
+                let s = this.ai.spend_stop();
+                let current = if five { s.five_hour } else { s.week };
+                let mut entries = vec![menu::item(format!("Off{}", check(current.is_none())), move |this: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                    let mut s = this.ai.spend_stop();
+                    if five { s.five_hour = None } else { s.week = None }
+                    this.conn.send_msg(ClientMsg::AiChange { tab: this.tab, change: AiChange::Spend(Some(s)) });
+                })];
+                for p in STOP_AT {
+                    entries.push(menu::item(format!("{p} %{}", check(current == Some(p))), move |this: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                        let mut s = this.ai.spend_stop();
+                        if five { s.five_hour = Some(p) } else { s.week = Some(p) }
+                        this.conn.send_msg(ClientMsg::AiChange { tab: this.tab, change: AiChange::Spend(Some(s)) });
+                    }));
+                }
+                entries
+            }
+        };
+        let pace_name = |p: PaceStop| match p {
+            PaceStop::Off => "off",
+            PaceStop::FiveHour => "5 hours",
+            PaceStop::Week => "week",
+            PaceStop::Both => "both windows",
+        };
+        let mut entries = vec![
+            menu::more(format!("5 hours: stop at {}", percent(now.five_hour)), windows(true)),
+            menu::more(format!("Week: stop at {}", percent(now.week)), windows(false)),
+            menu::more(format!("Ahead of a steady pace: {}", pace_name(now.pace)), move |this: &mut Self, _| {
+                let current = this.ai.spend_stop().pace;
+                [
+                    ("Off", PaceStop::Off),
+                    ("The 5-hour window", PaceStop::FiveHour),
+                    ("The week", PaceStop::Week),
+                    ("Either window", PaceStop::Both),
+                ]
+                .into_iter()
+                .map(|(label, p)| {
+                    menu::item(format!("{label}{}", check(current == p)), move |this: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                        let mut s = this.ai.spend_stop();
+                        s.pace = p;
+                        this.conn.send_msg(ClientMsg::AiChange { tab: this.tab, change: AiChange::Spend(Some(s)) });
+                    })
+                })
+                .collect()
+            }),
+        ];
+        entries.push(MenuEntry::Separator);
+        if self.ai.spend.is_some() {
+            entries.push(menu::item("Use shed.toml's ([ai] stop_5h, stop_week, stop_pace)", |this: &mut Self, _, _| {
+                this.conn.send_msg(ClientMsg::AiChange { tab: this.tab, change: AiChange::Spend(None) });
+            }));
+        }
+        entries.push(menu::disabled("Checked when Claude Code reports usage", "with each answer: a stop may land a little past"));
+        entries
+    }
+
     fn render_extras(&self, ui: &UiColors, cx: &mut Context<Self>) -> Option<AnyElement> {
         let accent = self.accent;
         let mut out = div().flex().flex_col().gap_1().mx_3().text_size(px(12.0 * self.z()));
@@ -4152,7 +4379,11 @@ impl AiView {
                     // Claude free (after a restart, say): it can go now.
                     .when(idle, |d| {
                         d.child(action(("queued-send", n), "Send Now").on_click(cx.listener(move |this, _, _, cx| {
-                            this.conn.send_msg(ClientMsg::AiQueued { tab: this.tab, index: n as u32, text: t1.clone(), send: true });
+                            let msg = ClientMsg::AiQueued { tab: this.tab, index: n as u32, text: t1.clone(), send: true };
+                            if this.ask_over(OverAsk::Msg(msg.clone()), cx) {
+                                return;
+                            }
+                            this.conn.send_msg(msg);
                             this.list.scroll_to_end();
                             cx.notify();
                         })))
@@ -4493,7 +4724,7 @@ impl Render for AiView {
                         transcript.into_any_element()
                     }))
                     .when(self.review.is_none(), |d| {
-                        d.children(self.render_browser(&ui, cx))
+                        d.children(self.render_held(&ui, cx)).children(self.render_browser(&ui, cx))
                             .children(self.render_extras(&ui, cx))
                             .children(self.render_completion(&ui, cx))
                             .children(self.render_attachments(&ui, cx))
@@ -4637,9 +4868,10 @@ impl Pace {
     fn of(used: f32, resets: u64, now: u64, length: u64) -> Pace {
         let left = resets.saturating_sub(now).min(length);
         let gone = length - left;
-        let elapsed = gone as f32 / length.max(1) as f32;
+        // (The steady pace a tab's spending stop keeps to, too.)
+        let elapsed = shed_ai::spend::elapsed(resets, now, length);
         // Too early in the window to tell a pace.
-        if gone < length / 50 || used <= 0.0 {
+        if shed_ai::spend::too_early(resets, now, length) || used <= 0.0 {
             return Pace { elapsed, limit_in: None, by_reset: None };
         }
         let rate = used / gone as f32;
@@ -5042,7 +5274,7 @@ mod tests {
         assert_eq!(prompt(&view, cx), "half written");
         // Sending a draft being edited sends it and takes it out of the list.
         view.update_in(cx, |v, window, cx| v.edit_draft(0, window, cx));
-        view.update(cx, |v, cx| v.send(cx));
+        view.update(cx, |v, cx| v.send_now(cx));
         assert_eq!(drafts(&view, cx), ["second, changed"]);
         assert_eq!(prompt(&view, cx), "half written");
         // What the prompt holds now is what the tab keeps (not the message sent).
@@ -5191,13 +5423,13 @@ mod tests {
         view.update(cx, |v, cx| v.update(0, entries, Status::default(), cx));
         cx.run_until_parked();
         let frame = |cx: &mut gpui::VisualTestContext, label: &str, n: u32| {
-            RENDERED.store(0, std::sync::atomic::Ordering::Relaxed);
+            RENDERED.with(|r| r.set(0));
             let started = std::time::Instant::now();
             for _ in 0..n {
                 cx.update(|window, _| window.refresh());
                 cx.run_until_parked();
             }
-            let rendered = RENDERED.load(std::sync::atomic::Ordering::Relaxed) as u32 / n;
+            let rendered = RENDERED.with(|r| r.get()) as u32 / n;
             println!("{label}: {:?} per frame, {rendered} entries drawn per frame", started.elapsed() / n);
         };
         frame(cx, "first frames", 3);
@@ -5211,13 +5443,13 @@ mod tests {
         // What a hover does: one entry's view notified; and a change to the
         // conversation: the AI view notified.
         let timed = |cx: &mut gpui::VisualTestContext, label: &str, poke: &dyn Fn(&mut gpui::VisualTestContext)| {
-            RENDERED.store(0, std::sync::atomic::Ordering::Relaxed);
+            RENDERED.with(|r| r.set(0));
             let started = std::time::Instant::now();
             for _ in 0..30 {
                 poke(cx);
                 cx.run_until_parked();
             }
-            println!("{label}: {:?} per frame, {} entries drawn per frame", started.elapsed() / 30, RENDERED.load(std::sync::atomic::Ordering::Relaxed) / 30);
+            println!("{label}: {:?} per frame, {} entries drawn per frame", started.elapsed() / 30, RENDERED.with(|r| r.get()) / 30);
         };
         let one = view.update(cx, |v, _| v.entry_views.iter().max_by_key(|(k, _)| **k).map(|(_, e)| e.clone())).unwrap();
         timed(cx, "hover in one entry", &|cx| one.update(cx, |_, cx| cx.notify()));
@@ -5437,15 +5669,62 @@ mod tests {
             assert!(cx.debug_bounds(selector("time", i)).is_some(), "entry {i} shows its time on hover");
             // Moving on over the same entry draws nothing again (a hover
             // change draws what any frame does; the time costs no frames).
-            RENDERED.store(0, std::sync::atomic::Ordering::Relaxed);
+            RENDERED.with(|r| r.set(0));
             cx.simulate_mouse_move(entry.origin + gpui::point(px(36.0), px(9.0)), None, gpui::Modifiers::none());
             cx.run_until_parked();
-            let drawn = RENDERED.load(std::sync::atomic::Ordering::Relaxed);
+            let drawn = RENDERED.with(|r| r.get());
             assert_eq!(drawn, 0, "entries drawn moving over entry {i}");
         }
         assert_eq!(when_short(now - 180).map(|t| t.ends_with("3 min ago")), Some(true));
         assert!(!when_short(now - 7200).unwrap().contains("ago"), "past the hour: the time alone");
         assert_eq!(when_short(0), None);
+    }
+
+    /// While the spending stop holds, sending asks first: nothing goes
+    /// until Send Anyway, which tells the keeper to let it through; the
+    /// strip and the chip say so.
+    #[gpui::test]
+    fn over_the_spending_stop_sending_asks_first(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let conn = KeeperConn::with_closer(tx, None, Arc::new(|| {}));
+        let tab = TabId::new();
+        let stop = shed_model::SpendStop { five_hour: Some(80), week: None, pace: shed_model::PaceStop::Week };
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let ai = shed_model::AiTab { session: Some("s".into()), spend_default: stop, held: Some("5-hour usage reached 82 % (your limit: 80 %)".into()), ..Default::default() };
+            AiView::new(BenchId::new(), tab, ai, Rgb::hex(0xFF8A57), conn, crate::settings::Settings::default(), cx)
+        });
+        cx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
+        assert_eq!(spend_label(&stop), "Stops at 5h 80 % · week's pace");
+        assert_eq!(spend_label(&shed_model::SpendStop::default()), "No stop");
+        let sent = |rx: &std::sync::mpsc::Receiver<shed_proto::Frame>| -> Vec<ClientMsg> {
+            rx.try_iter().filter_map(|f| match f {
+                shed_proto::Frame::Client(m) => Some(m),
+                _ => None,
+            }).collect()
+        };
+        view.update(cx, |v, cx| {
+            v.prompt.update(cx, |p, cx| {
+                p.buffer.insert("go on");
+                cx.notify();
+            });
+            v.send(cx);
+        });
+        cx.run_until_parked();
+        assert!(!sent(&rx).iter().any(|m| matches!(m, ClientMsg::AiSend { .. })), "nothing sent before the answer");
+        assert!(view.update(cx, |v, _| v.over_ask.is_some()));
+        assert!(cx.debug_bounds("ai-over-ask").is_some(), "the strip asks");
+        view.update(cx, |v, cx| v.send_over(cx));
+        let msgs = sent(&rx);
+        let allow = msgs.iter().position(|m| matches!(m, ClientMsg::AiAllowOver { tab: t } if *t == tab));
+        let send = msgs.iter().position(|m| matches!(m, ClientMsg::AiSend { text, .. } if text == "go on"));
+        assert!(allow.is_some() && send.is_some() && allow < send, "{msgs:?}");
+        // The stop's menu sets the tab's own: a row changed, the rest kept.
+        let menu = view.update(cx, |v, _| v.spend_menu());
+        assert_eq!(menu.len(), 5, "three rows, a separator, the note (no shed.toml's: it is the tab's already)");
     }
 
     #[test]

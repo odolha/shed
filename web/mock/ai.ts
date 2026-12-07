@@ -611,6 +611,14 @@ export class AiRuntime {
         if (s.follow != null) this.ai.follow = s.follow;
         if (s.browser != null) this.ai.browser = s.browser;
         if (s.addDirs != null) this.ai.addDirs = s.addDirs;
+        // The spending stop: the tab's own, or back to the (pretend) shed.toml's: none.
+        if (s.spendDefault) {
+          this.ai.spend = {};
+          this.ai.spendOwn = false;
+        } else if (s.spend) {
+          this.ai.spend = s.spend;
+          this.ai.spendOwn = true;
+        }
         if (s.model != null) this.status.model = s.model === '' ? 'claude-opus-5-5' : `claude-${s.model}`;
         this.changed();
         this.emitFrom(this.entries.length);

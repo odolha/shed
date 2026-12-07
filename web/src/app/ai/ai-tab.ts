@@ -40,7 +40,7 @@ import {
 import { AiPrompt } from './prompt';
 import { AiReviewView } from './review';
 import { AiSessionsPanel } from './sessions';
-import { AiSettingsSheet, FULL_AUTO, MODES, type SettingsSheetData } from './settings-sheet';
+import { AiSettingsSheet, FULL_AUTO, MODES, type SettingsSheetData, askOverLimit, spendLabel } from './settings-sheet';
 import { AiLive, type LiveRun, liveRuns, runningStarts, tickEvery, timerLabel, timerTip, waitingSummary } from './runs';
 import { applyAiEvent, responseStarts, workingOn } from './transcript';
 
@@ -211,6 +211,12 @@ const PAGE = 150;
         }
 
         <div class="bottom">
+          @if (a.held) {
+            <div class="strip small held">
+              <shed-icon name="alert" [size]="14" />
+              <span class="grow">{{ 'ai.spend.held' | t: { why: a.held } }}</span>
+            </div>
+          }
           @if (a.browser) {
             <div class="strip small">
               <shed-icon name="globe" [size]="14" />
@@ -321,6 +327,9 @@ const PAGE = 150;
             }
             <button class="chipbtn" [class.danger-text]="a.mode === FULL_AUTO" [shedMenu]="modeMenu" [disabled]="!canChange()">
               {{ modeLabel() }}
+            </button>
+            <button class="chipbtn" [class.danger-text]="!!a.held" (click)="openSettings()" [shedTip]="'ai.spend.chipTip' | t">
+              {{ spendChip() }}
             </button>
             <button
               class="icon-btn small"
@@ -626,6 +635,10 @@ const PAGE = 150;
       border-radius: var(--radius-sm);
       background: color-mix(in srgb, var(--info) 12%, transparent);
     }
+    .strip.held {
+      padding: 4px 10px;
+      background: color-mix(in srgb, var(--warn) 18%, transparent);
+    }
     .timer {
       display: flex;
       align-items: center;
@@ -849,6 +862,7 @@ export class AiTab {
   /** Entries that start a response of Claude's (its first part since the prompt). */
   protected readonly firstParts = computed(() => responseStarts(this.entries()));
   protected readonly hidden = computed(() => this.offset());
+  protected readonly spendChip = computed(() => spendLabel(this.ai()));
   protected readonly busy = computed(() => this.status().state === 'working' || this.ai().activity === 'working');
   protected readonly started = computed(() => !!this.status().session || this.entries().length > 0);
   protected readonly waitingHere = computed(() => this.status().state === 'waiting');
@@ -1170,7 +1184,9 @@ export class AiTab {
           });
           if (!ok) return;
         }
-        void this.call({ type: 'AiEdit', content: { tab: this.tabId(), entry: a.index, text: a.text, pictures: [] } });
+        const force = await askOverLimit(this.ai(), this.busy(), this.dialogs);
+        if (force === null) return;
+        void this.call({ type: 'AiEdit', content: { tab: this.tabId(), entry: a.index, text: a.text, pictures: [], force } });
         break;
       }
       case 'revert': {
@@ -1200,12 +1216,16 @@ export class AiTab {
     if (next !== null && next.trim() && next !== text) void this.queued(index, next.trim(), false);
   }
 
-  protected queued(index: number, text: string, send: boolean): Promise<boolean> {
-    return this.call({ type: 'AiQueued', content: { tab: this.tabId(), index, text, send } });
+  protected async queued(index: number, text: string, send: boolean): Promise<boolean> {
+    const force = send ? await askOverLimit(this.ai(), this.busy(), this.dialogs) : false;
+    if (force === null) return false;
+    return this.call({ type: 'AiQueued', content: { tab: this.tabId(), index, text, send, force } });
   }
 
   protected async sendDraft(index: number, text: string): Promise<void> {
-    if (await this.call({ type: 'AiSend', content: { tab: this.tabId(), text, pictures: [] } })) {
+    const force = await askOverLimit(this.ai(), this.busy(), this.dialogs);
+    if (force === null) return;
+    if (await this.call({ type: 'AiSend', content: { tab: this.tabId(), text, pictures: [], force } })) {
       void this.call({ type: 'AiRemoveDraft', content: { tab: this.tabId(), index, text } });
     }
   }

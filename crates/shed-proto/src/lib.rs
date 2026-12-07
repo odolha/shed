@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use shed_model::{AiTab, Aliases, Bench, BenchColor, BenchId, PaneId, PaneNode, PaneSetup, Project, Shed, SplitDir, TabId, Tag, WindowPlace};
 
 /// Bumped on any incompatible change; a window refuses a keeper with another version.
-pub const PROTOCOL_VERSION: u32 = 65;
+pub const PROTOCOL_VERSION: u32 = 66;
 
 /// Frames larger than this are a protocol error, not a reason to allocate.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -255,6 +255,11 @@ pub enum ClientMsg {
     MoveBookmarks { bench: BenchId, from: PathBuf, to: PathBuf },
     /// Parks a running bench (puts it aside) or makes it active again.
     SetParked { bench: BenchId, parked: bool },
+    /// The user said to go on although the AI tab's spending stop holds
+    /// (`AiTab::held`): what they send next goes, and its turn is not
+    /// stopped for the limit (messages queued still wait). Sent just before
+    /// the message.
+    AiAllowOver { tab: TabId },
 }
 
 /// A kind of tab to open, and where it works.
@@ -301,6 +306,8 @@ pub enum AiChange {
     Asked { about: String, question: String, answer: String },
     /// Clears the thread `about`.
     ForgetAsked { about: String },
+    /// The tab's own spending stop; `None`: shed.toml's (`[ai] stop_…`).
+    Spend(Option<shed_model::SpendStop>),
 }
 
 /// A picture sent with a prompt.

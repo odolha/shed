@@ -817,6 +817,32 @@ the last ones (`state_dir/ai-limits.json`, with when they were reported), sends
 them to each window as it says hello, and drops a window once it has reset.
 Bench windows with an AI tab draw them (`ai_view::limit_bars`).
 
+**Spending stop.** An AI tab's `AiTab::spend` (`SpendStop`: a percentage of
+the 5-hour window, of the week's, and `PaceStop` for a steady pace; saved as
+`SavedAi::spend`) or, when `None`, shed.toml's `[ai] stop_5h`, `stop_week`,
+`stop_pace` (`AiConfig::spend`, which the keeper copies into every AI tab's
+`spend_default` for clients to show; `AiTab::spend_stop` is the one in force).
+`shed_ai::spend::over(limits, stop, now)` says why it holds, if it does:
+windows that reset since they were reported count for nothing, and the pace
+is `spend::elapsed` (the fraction of the window gone, the bars' marker),
+not judged in a window's first 2 % (`too_early`). `Keeper::ai_check_spend`
+runs on every `rate_limit_event` (Claude Code sends one with each request to
+the model), when a turn starts by itself, when a tab's stop changes
+(`AiChange::Spend`), when a window watches a tab, and every 20 s
+(`spend_loop`). It sets `AiTab::held` (the reason, keeper-only, never saved)
+and, for the tab's runtimes at a turn (shown or away), does what Stop does
+(`control_request` `interrupt`) once per turn (`AiRt::spend_stopping`) with a
+notice ("Stopped: …", or "Held: …" for a turn that started by itself,
+`AiRt::self_started`: Idle to busy on an event the user's message did not
+start). While held, a turn's end sends no queued message, `AiSend` queues
+(with an error to the client), `AiEdit` and `AiQueued` send are refused,
+unless the client sent `AiAllowOver` first (`AiRt::allow_over`, for that one
+turn: cleared when it ends). When it lets go, an idle tab sends its next
+queued message. Windows ask before sending while held (an inline Send Anyway
+in the strip above the prompt); the link answers `ErrorCode::OverLimit`
+unless the call has `force`, which it turns into `AiAllowOver`. Notifications
+of a turn ending while held say why (`notify.rs`, `AppState::tell_about_ai`).
+
 `list_sessions` links each session to the one it came from: the one Shed
 noted it was started from (`shed-lineage.json`), else the session holding
 the message its first message follows (the earliest such), else an older one
