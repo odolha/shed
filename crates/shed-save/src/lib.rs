@@ -245,6 +245,9 @@ pub struct SavedAi {
     /// Whether they start again by themselves (none: shed.toml's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_agents: Option<bool>,
+    /// Repositories and folders closed in the review's list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_closed: Vec<String>,
 }
 
 impl SavedAi {
@@ -270,6 +273,7 @@ impl SavedAi {
             spend: a.spend,
             stopped_agents: a.stopped_agents.clone(),
             resume_agents: a.resume_agents,
+            review_closed: a.review_closed.clone(),
         }
     }
 
@@ -313,6 +317,7 @@ impl SavedAi {
             resume_agents: self.resume_agents,
             // (Set by the keeper, from shed.toml.)
             resume_agents_default: false,
+            review_closed: self.review_closed.clone(),
         }
     }
 }
@@ -674,7 +679,7 @@ impl SavedBench {
         let id = self.add_project_tab(folder);
         let tab = self.tab_mut(id).unwrap();
         tab.project = None;
-        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false, spend: None, stopped_agents: Vec::new(), resume_agents: None });
+        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false, spend: None, stopped_agents: Vec::new(), resume_agents: None, review_closed: Vec::new() });
         id
     }
 
@@ -1252,6 +1257,22 @@ mod tests {
         assert!(!SavedBench::from_bench(&sample(), |_| PaneExtras::default()).to_toml().contains("spend"));
         let (back, _) = SavedBench::from_toml(&text.replace("[tabs.ai.spend]", "[tabs.ai.ignored]")).unwrap().to_bench().unwrap();
         assert_eq!(back.tabs.last().and_then(|t| t.ai_info()).unwrap().spend, None);
+    }
+
+    #[test]
+    fn what_is_closed_in_the_review_is_kept() {
+        let mut bench = sample();
+        let mut ai = Tab::ai("/tmp".into());
+        if let TabKind::Ai(a) = &mut ai.kind {
+            a.review_closed = vec!["/w/app".into(), "/w/lib|worktree|src/".into()];
+        }
+        bench.tabs.push(ai);
+        let text = SavedBench::from_bench(&bench, |_| PaneExtras::default()).to_toml();
+        assert!(text.contains("review_closed = ["), "{text}");
+        let (back, _) = SavedBench::from_toml(&text).unwrap().to_bench().unwrap();
+        assert_eq!(back.tabs.last().and_then(|t| t.ai_info()).unwrap().review_closed, ["/w/app", "/w/lib|worktree|src/"]);
+        // Files from before: nothing closed.
+        assert!(!SavedBench::from_bench(&sample(), |_| PaneExtras::default()).to_toml().contains("review_closed"));
     }
 
     #[test]

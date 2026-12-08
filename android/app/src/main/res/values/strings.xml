@@ -424,6 +424,12 @@
     <string name="review_as_it_is">Not in Git: as it is now</string>
     <string name="review_outside">outside this tab\'s folders</string>
     <string name="review_not_git">not in a Git repository</string>
+    <string name="review_more">More for the review</string>
+    <string name="review_collapse_all">Collapse All</string>
+    <string name="review_expand_all">Expand All</string>
+    <string name="review_viewed_short">%1$d/%2$d viewed</string>
+    <string name="review_closed">Closed</string>
+    <string name="review_open">Open</string>
     <string name="ask">Ask</string>
     <string name="ask_n">Ask (%1$d)</string>
     <string name="ask_all">Ask About All</string>

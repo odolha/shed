@@ -1520,6 +1520,7 @@ impl Keeper {
             ai.viewed = new.viewed;
             ai.explained = new.explained;
             ai.asked = new.asked;
+            ai.review_closed = new.review_closed;
             ai.browser = new.browser;
         });
     }
@@ -1608,6 +1609,13 @@ impl Keeper {
             AiChange::ForgetAsked { about } => ai.asked.retain(|(a, _, _)| *a != about),
             AiChange::Spend(spend) => ai.spend = spend,
             AiChange::ResumeAgents(on) => ai.resume_agents = on,
+            AiChange::ReviewClosed(mut keys) => {
+                // Repositories and folders long gone do not pile up.
+                if keys.len() > AiTab::REVIEW_CLOSED_KEPT {
+                    keys.drain(..keys.len() - AiTab::REVIEW_CLOSED_KEPT);
+                }
+                ai.review_closed = keys;
+            }
         });
     }
 

@@ -857,6 +857,20 @@ terminal of the bench.
   where nothing is left to review is left out. Files it changed outside any
   Git repository are listed by folder, marked **not in a Git repository**,
   and shown as they are now (there is no earlier version to compare with).
+  Each repository (and each folder of files outside Git) is a row of its
+  own at the top of its part of the list, even when there is only one: its
+  name, where it is, an **outside** or **not in Git** mark (hover for more),
+  the lines added and removed, and how many of its changes are viewed
+  ("☑ 1/3"). Click it to close it, hiding its changes, and again to open
+  it: a repository that has nothing to do with what you are reviewing gets
+  out of the way. **Collapse All** above the list closes every repository,
+  **Expand All** opens them and every folder. Right-click a repository's row
+  for **Collapse Others**, **Mark All Viewed** (or **Mark All Not Viewed**),
+  **Copy Path** and **Open in Project Tab** (its folder in the bench's
+  project tab that holds it; one opens when none does). What is closed is
+  kept with the tab and saved with the bench, as the review is read again
+  and reopened. With the cursor on a repository's row, the diff's place
+  shows its numbers and those actions.
   Each change is marked by how far it went, with what fits it:
 
   | Marked | What you can do |
@@ -893,7 +907,12 @@ terminal of the bench.
   one (it asks first), the close button only hides it.
   Each change has a **Viewed** box (Space); the header counts them ("2 of 5
   viewed"), and a change that differs since it was viewed is not viewed any
-  more. ↑ and ↓ go through the changes, N to the next one not viewed, E / Shift+E explain, A / Shift+A ask, S side by side, Escape
+  more. ↑ and ↓ (or K and J) go through the list's repositories, folders and
+  changes, past what is closed; on a repository's or folder's row, Enter or
+  Space closes or opens it, ← closes it and → opens it (or goes into it);
+  ← on a change goes up to its folder or repository. A change hidden by
+  closing what holds it is never left selected: the cursor goes to that
+  row. N goes to the next change shown not viewed, E / Shift+E explain, A / Shift+A ask, S side by side, Escape
   back to the conversation. Viewed marks are kept with the tab. Where the branch
   was when the turn or session began comes from Git's own record (the reflog);
   further back than it goes, only what is not committed is shown.
@@ -1848,6 +1867,10 @@ What the web app shows:
   Claude changed (counted once read), with **Viewed**, **Explain** and
   **Ask** (a thread under a change about its file, or **Ask About All**;
   answered on the workspace as in the window, the whole answer at once).
+  Each repository's heading (its name, where it is, lines added and removed,
+  how many viewed) closes and opens with a click, hiding its changes;
+  **Collapse All** and **Expand All** are in the review's **⋯** menu, and
+  what is closed is remembered while the browser tab stays open.
 - **Terminals** show the text of the screen, re-flowed to the width of the
   browser, so a shell's output reads well on a phone; full-screen programs
   (vim, htop) show as they are, scaled to fit or panned. Scroll up for older
@@ -2019,7 +2042,10 @@ still work.
   sheet, a timer for what it will tell Claude. While Claude works, messages
   queue. Drafts, sessions, and **Review** with Viewed, **Explain** and **Ask**
   (a thread about a file, or **Ask About All**) are there too:
-  **Conversation | Review** under the top bar switches between them. Your messages have **Copy** beside their time; a long press offers
+  **Conversation | Review** under the top bar switches between them. In the
+  review a tap on a repository's row (its name, lines added and removed, how
+  many viewed) closes or opens it; **Collapse All** and **Expand All** are in
+  its **⋮** menu (with Refresh), and what is closed stays so while the app runs. Your messages have **Copy** beside their time; a long press offers
   Copy, **Select Text…** (to copy a part), Edit and Resend…, Send Again and
   Revert…; on a session in the sessions list, Rename… and Delete Session…
   (asks first).

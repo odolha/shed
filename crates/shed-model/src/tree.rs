@@ -407,9 +407,16 @@ pub struct AiTab {
     /// shed.toml's `stop_resume_agents`, which `resume_agents: None`
     /// follows. Set by the keeper only, never saved.
     pub resume_agents_default: bool,
+    /// What is closed in the review's list: repositories (by root) and
+    /// folders (`shed_review::Found::repo_key`, `folder_key`), oldest first.
+    pub review_closed: Vec<String>,
 }
 
 impl AiTab {
+    /// At most this many closed repositories and folders of the review
+    /// are kept (`review_closed`): those long gone do not pile up.
+    pub const REVIEW_CLOSED_KEPT: usize = 500;
+
     /// The spending stop in force: the tab's own, else shed.toml's.
     pub fn spend_stop(&self) -> SpendStop {
         self.spend.unwrap_or(self.spend_default)

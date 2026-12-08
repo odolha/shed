@@ -505,6 +505,8 @@
   "ai.review.asItIs": "Not in Git: as it is now",
   "ai.review.outside": "outside this tab's folders",
   "ai.review.notGit": "not in a Git repository",
+  "ai.review.collapseAll": "Collapse All",
+  "ai.review.expandAll": "Expand All",
   "ai.ask.ask": "Ask",
   "ai.ask.all": "Ask About All",
   "ai.ask.allChanges": "all the changes",

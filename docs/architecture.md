@@ -781,6 +781,20 @@ committed, pushed), each with its diff. Its actions are Git commands
 (`apply` for hunks, `undo_commits` = `reset --soft`, `revert_staged` =
 `revert --no-commit`). Viewed marks are `AiTab.viewed`: a key per change and an
 FNV hash of its texts, so a change that differs since is not viewed. The
+list is `shed_review::list`: `Found::rows` lays it out as rows (each
+repository's node, then its layers' headings, commits and files, flat or by
+folder), leaving out what is closed; `ai_review.rs` draws them in a
+`uniform_list` (every row one height, only those on screen built), the
+cursor on a change (`selected`) or a repository's or folder's row
+(`heading`, its key), and `fix_review_cursor` moves it off a change a
+closed row hides (`list::hidden_under`). What is closed is
+`AiTab.review_closed`: repositories by root (`Found::repo_key`), folders by
+root, layer and folder (`folder_key`), so it holds as the review is read
+again; the window sends all of it (`AiChange::ReviewClosed`, at most
+`AiTab::REVIEW_CLOSED_KEPT`) and the bench saves it. Another workspace's
+review keeps it in the window only (`AiView::set_ai` leaves it be); the
+web and Android apps keep theirs for the browser tab's session or while
+the app runs. The
 header's Conversation | Review switch (`AiView::render_switch`) shows how many
 changes there are: `count_review` reads the review in the background in the
 last scope shown when a conversation is shown and when a turn ends, and

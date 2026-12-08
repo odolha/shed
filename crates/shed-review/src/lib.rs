@@ -17,6 +17,8 @@ use shed_git::{Hunk, LineKind, Repo};
 use shed_model::AiTab;
 use shed_project::picture::{PictureData, is_picture};
 
+pub mod list;
+
 /// More than this many changed files are not all read.
 pub const MOST: usize = 300;
 
@@ -69,13 +71,7 @@ impl Change {
     /// What its Viewed mark and explanation are kept under: the repository,
     /// the layer and the path.
     pub fn key(&self, root: &Path) -> String {
-        let layer = match &self.layer {
-            Layer::Unstaged { .. } => "worktree".to_string(),
-            Layer::Staged => "index".to_string(),
-            Layer::Committed { hash, .. } => format!("commit {hash}"),
-            Layer::File => "file".to_string(),
-        };
-        format!("{}|{layer}|{}", root.display(), self.path)
+        format!("{}|{}|{}", root.display(), list::layer_key(&self.layer), self.path)
     }
 }
 

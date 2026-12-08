@@ -77,6 +77,13 @@ fn changes_from_two_clients_do_not_undo_each_other() {
     a.msg(ClientMsg::AiChange { tab, change: AiChange::Explained(vec![("k".into(), "h".into(), "why".into())]) });
     let t = tree_until(&mut a, "explained", |t| ai(t, tab).is_some_and(|a| a.explained.len() == 1));
     assert!(ai(&t, tab).unwrap().drafts.is_empty());
+    // What is closed in the review: all of it at once, the oldest let go past the most kept.
+    let many: Vec<String> = (0..AiTab::REVIEW_CLOSED_KEPT + 2).map(|i| format!("/w/r{i}")).collect();
+    a.msg(ClientMsg::AiChange { tab, change: AiChange::ReviewClosed(many) });
+    let t = tree_until(&mut a, "review closed", |t| ai(t, tab).is_some_and(|a| !a.review_closed.is_empty()));
+    let closed = &ai(&t, tab).unwrap().review_closed;
+    assert_eq!((closed.len(), closed[0].as_str()), (AiTab::REVIEW_CLOSED_KEPT, "/w/r2"));
+    assert_eq!(ai(&t, tab).unwrap().viewed.len(), 1, "the rest stays");
 
     // The link is not a window.
     link.msg(ClientMsg::Status);

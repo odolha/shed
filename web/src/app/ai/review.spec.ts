@@ -12,7 +12,24 @@ class FakeStore {
       {
         root: '/home/you/app',
         changes: [
-          { key: '/home/you/app|worktree|src/a.rs', path: 'src/a.rs', layer: 'uncommitted', status: 'M', viewed: false, diff: { hunks: [] } },
+          {
+            key: '/home/you/app|worktree|src/a.rs',
+            path: 'src/a.rs',
+            layer: 'uncommitted',
+            status: 'M',
+            viewed: false,
+            diff: {
+              hunks: [
+                {
+                  header: '@@ -1 +1 @@',
+                  lines: [
+                    { kind: 'removed', text: 'old', old: 1 },
+                    { kind: 'added', text: 'new', new: 1 },
+                  ],
+                },
+              ],
+            },
+          },
           { key: '/home/you/app|index|src/a.rs', path: 'src/a.rs', layer: 'staged', status: 'M', viewed: false, diff: { hunks: [] } },
         ],
       },
@@ -75,14 +92,48 @@ async function open(store: FakeStore) {
 }
 
 describe('AiReviewView', () => {
+  beforeEach(() => sessionStorage.clear());
   afterEach(() => TestBed.resetTestingModule());
 
   it('marks a repository outside the tab, and counts the changes', async () => {
     const { f, counts } = await open(new FakeStore());
     const el = f.nativeElement as HTMLElement;
-    const headings = [...el.querySelectorAll('h3.repo')].map((h) => [...h.querySelectorAll('span')].map((s) => s.textContent?.trim()));
-    expect(headings).toEqual([['~/app'], ['~/site', "outside this tab's folders"]]);
+    const headings = [...el.querySelectorAll('h3.repo')].map((h) => [...h.querySelectorAll('.repo-toggle span, .chip')].map((s) => s.textContent?.trim()));
+    expect(headings).toEqual([
+      ['app', '~/app'],
+      ['site', '~/site', "outside this tab's folders"],
+    ]);
     expect(counts).toEqual([3]);
+    // Each repository's numbers on its row.
+    const numbers = [...el.querySelectorAll('h3.repo .counts')].map((c) => [...c.querySelectorAll('span')].map((x) => x.textContent?.trim()).join(' '));
+    expect(numbers).toEqual(['+1 −1 0 of 2 viewed', '0 of 1 viewed']);
+  });
+
+  it('closes a repository, and all of them; remembered as it opens again', async () => {
+    const { f } = await open(new FakeStore());
+    const el = f.nativeElement as HTMLElement;
+    const shown = () => [...el.querySelectorAll('section.repo')].map((s) => s.querySelectorAll('article.change').length);
+    expect(shown()).toEqual([2, 1]);
+    el.querySelector<HTMLButtonElement>('h3.repo .repo-toggle')!.click();
+    await settle(f);
+    expect(shown()).toEqual([0, 1]);
+    expect(el.querySelector('h3.repo .repo-toggle')?.getAttribute('aria-expanded')).toBe('false');
+
+    // Collapse All and Expand All, in the More menu.
+    button(el, 'Collapse All').click();
+    await settle(f);
+    expect(shown()).toEqual([0, 0]);
+    button(el, 'Expand All').click();
+    await settle(f);
+    expect(shown()).toEqual([2, 1]);
+
+    // Closed again when the review opens again in this browser tab's session.
+    el.querySelectorAll<HTMLButtonElement>('h3.repo .repo-toggle')[1].click();
+    await settle(f);
+    TestBed.resetTestingModule();
+    const again = await open(new FakeStore());
+    const el2 = again.f.nativeElement as HTMLElement;
+    expect([...el2.querySelectorAll('section.repo')].map((s) => s.querySelectorAll('article.change').length)).toEqual([2, 0]);
   });
 
   it('asks about a file in a thread of its own, and about all', async () => {

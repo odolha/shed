@@ -13,19 +13,20 @@ use std::path::Path;
 
 use std::collections::HashSet;
 
-use gpui::{AnyElement, Context, Entity, Focusable, PromptLevel, SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, svg, uniform_list};
+use gpui::{AnyElement, Context, Entity, Focusable, MouseButton, MouseDownEvent, PromptLevel, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, svg, uniform_list};
 use shed_git::Repo;
 use shed_model::Rgb;
 
 use super::AiView;
 use crate::assets::icon;
-use crate::changes_ui::{DIFF_ROW, DiffRow, FolderRow, diff_layout, folder_rows, render_diff_row, status_color};
+use crate::changes_ui::{DIFF_ROW, DiffRow, diff_layout, render_diff_row, status_color};
 use crate::line_editor::{EditorEvent, LineEditor};
-use crate::menu;
+use crate::menu::{self, MenuHost};
 use crate::theme::{UiColors, hsla, hsla_alpha};
 
 pub(super) use shed_review::Scope;
 use shed_api::calls::{self as api, Call, Reply};
+use shed_review::list::{Row, Section, hidden_under};
 use shed_review::{Change, Found, Layer, MOST};
 
 /// A change's two pictures, ready to draw.
@@ -48,8 +49,11 @@ pub(super) struct Review {
     side: bool,
     diff_scroll: UniformListScrollHandle,
     diff_bar: crate::scrollbar::State,
-    /// Folders closed in the tree: (section, folder).
-    collapsed: HashSet<(String, String)>,
+    /// The list's cursor on a repository's or folder's row (its key, as
+    /// `AiTab::review_closed` keeps it), in place of a change (`selected`).
+    heading: Option<String>,
+    list_scroll: UniformListScrollHandle,
+    list_bar: crate::scrollbar::State,
     explain_task: Option<Task<()>>,
     message: Entity<LineEditor>,
     _message_sub: gpui::Subscription,
@@ -59,6 +63,22 @@ pub(super) struct Review {
     pub(super) marks: Option<super::remote::Marks>,
     /// A side conversation open beside the diff (Ask).
     pub(super) ask: Option<super::ask::AskPanel>,
+}
+
+/// A small outlined button, in the review's header, footer and commits.
+fn outline_button(id: SharedString, label: &'static str, color: Rgb, ui: &UiColors, z: f32) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px_1p5()
+        .rounded_sm()
+        .border_1()
+        .border_color(hsla_alpha(color, 0.5))
+        .cursor_pointer()
+        .text_size(px(11.0 * z))
+        .text_color(hsla(ui.ink(color)))
+        .hover(move |s| s.bg(hsla_alpha(color, 0.15)))
+        .child(label)
 }
 
 /// What the review says in place of the Git actions another workspace's
@@ -90,7 +110,9 @@ impl AiView {
                 side: false,
                 diff_scroll: UniformListScrollHandle::new(),
                 diff_bar: Default::default(),
-                collapsed: HashSet::new(),
+                heading: None,
+                list_scroll: UniformListScrollHandle::new(),
+                list_bar: Default::default(),
                 message,
                 _message_sub: sub,
                 focus: cx.focus_handle(),
@@ -146,11 +168,9 @@ impl AiView {
                     r.found = found;
                     r.pictures = pictures;
                     r.loading = None;
-                    // The same change stays selected, else the first.
-                    r.selected = keep
-                        .and_then(|(repo, layer, path)| r.found.changes.iter().position(|c| c.repo == repo && c.layer == layer && c.path == path))
-                        .or((!r.found.changes.is_empty()).then_some(0));
+                    r.selected = keep.and_then(|(repo, layer, path)| r.found.changes.iter().position(|c| c.repo == repo && c.layer == layer && c.path == path));
                 }
+                this.after_review_read();
                 cx.notify();
             })
             .ok();
@@ -193,13 +213,12 @@ impl AiView {
                             r.found = found;
                             r.pictures = pictures;
                             r.marks = Some(marks);
-                            r.selected = keep
-                                .and_then(|(repo, layer, path)| r.found.changes.iter().position(|c| c.repo == repo && c.layer == layer && c.path == path))
-                                .or((!r.found.changes.is_empty()).then_some(0));
+                            r.selected = keep.and_then(|(repo, layer, path)| r.found.changes.iter().position(|c| c.repo == repo && c.layer == layer && c.path == path));
                         }
                         Err(e) => r.error = Some(format!("Cannot read the changes: {}", crate::workspace_api::says(&e))),
                     }
                 }
+                this.after_review_read();
                 cx.notify();
             })
             .ok();
@@ -307,19 +326,208 @@ impl AiView {
     }
 
     fn review_select(&mut self, i: usize, cx: &mut Context<Self>) {
+        let at = self.review_rows().iter().position(|row| matches!(row, Row::File { change, .. } if *change == i));
         if let Some(r) = &mut self.review
             && i < r.found.changes.len()
         {
             if r.selected != Some(i) {
-                r.diff_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+                r.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
             }
             r.selected = Some(i);
+            r.heading = None;
+            if let Some(at) = at {
+                r.list_scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+            }
         }
+        // A file a closed repository or folder hides: its row instead.
+        self.fix_review_cursor();
         cx.notify();
     }
 
-    /// Keys in the review: ↑/↓ move, Space marks viewed, N goes to the next
-    /// one not viewed, E explains (Shift+E all), S side by side, Escape closes.
+    /// The list's rows as they are drawn now: closed repositories and
+    /// folders (`AiTab::review_closed`) without what is in them.
+    fn review_rows(&self) -> Vec<Row> {
+        let Some(r) = &self.review else { return Vec::new() };
+        let closed: HashSet<&str> = self.ai.review_closed.iter().map(String::as_str).collect();
+        r.found.rows(self.settings.config.git.tree, &|k| closed.contains(k), self.remote.is_none(), self.review_since(r.scope).is_some())
+    }
+
+    /// A repository's or folder's row's key (what it is kept closed under).
+    fn row_key(&self, row: &Row) -> Option<String> {
+        match row {
+            Row::Repo { repo, .. } => self.review.as_ref().map(|r| r.found.repo_key(*repo)),
+            Row::Folder { key, .. } => Some(key.clone()),
+            _ => None,
+        }
+    }
+
+    /// Where the list's cursor is, in `rows`.
+    fn review_cursor(&self, rows: &[Row]) -> Option<usize> {
+        let r = self.review.as_ref()?;
+        match &r.heading {
+            Some(key) => rows.iter().position(|row| self.row_key(row).as_ref() == Some(key)),
+            None => {
+                let i = r.selected?;
+                rows.iter().position(|row| matches!(row, Row::File { change, .. } if *change == i))
+            }
+        }
+    }
+
+    /// Puts the list's cursor on a row: a change's shows its diff; a
+    /// repository's or folder's, what is in it.
+    fn review_go(&mut self, rows: &[Row], n: usize, cx: &mut Context<Self>) {
+        match rows.get(n) {
+            Some(Row::File { change, .. }) => self.review_select(*change, cx),
+            Some(row) => {
+                let key = self.row_key(row);
+                if let Some(r) = &mut self.review
+                    && key.is_some()
+                {
+                    r.heading = key;
+                    r.selected = None;
+                    r.list_scroll.scroll_to_item(n, ScrollStrategy::Nearest);
+                }
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    /// After reading the review: the cursor stays where it was when that is
+    /// still there, else on the first change shown, else the first row.
+    fn after_review_read(&mut self) {
+        let rows = self.review_rows();
+        let Some(r) = &self.review else { return };
+        let there = match &r.heading {
+            Some(key) => rows.iter().any(|row| self.row_key(row).as_ref() == Some(key)),
+            None => r.selected.is_some(),
+        };
+        if !there {
+            let first = rows.iter().find_map(|row| if let Row::File { change, .. } = row { Some(*change) } else { None });
+            let heading = if first.is_none() { rows.first().and_then(|row| self.row_key(row)) } else { None };
+            if let Some(r) = &mut self.review {
+                (r.selected, r.heading) = (first, heading);
+            }
+        }
+        self.fix_review_cursor();
+    }
+
+    /// Keeps the cursor on a row that is shown: a change (or folder) a
+    /// closed repository or folder hides gives way to the row hiding it;
+    /// no diff of a hidden file.
+    pub(super) fn fix_review_cursor(&mut self) {
+        let rows = self.review_rows();
+        let Some(r) = &self.review else { return };
+        let to = match (&r.heading, r.selected) {
+            (Some(key), _) => {
+                if rows.iter().any(|row| self.row_key(row).as_ref() == Some(key)) {
+                    return;
+                }
+                // The deepest row shown whose key it is under: a folder's
+                // (`…/`), or its repository's (`root|…`).
+                let under = |k: &str| key.starts_with(k) && (k.ends_with('/') || key[k.len()..].starts_with('|'));
+                rows.iter().rev().filter_map(|row| self.row_key(row)).find(|k| under(k))
+            }
+            (None, Some(i)) => match hidden_under(&r.found, &rows, i) {
+                Some(n) => self.row_key(&rows[n]),
+                None => return,
+            },
+            (None, None) => return,
+        };
+        let at = to.as_ref().and_then(|k| rows.iter().position(|row| self.row_key(row).as_ref() == Some(k)));
+        if let Some(r) = &mut self.review {
+            r.selected = None;
+            r.heading = to;
+            if let Some(at) = at {
+                r.list_scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+            }
+        }
+    }
+
+    /// Closes or opens repositories and folders (by key); kept with the tab
+    /// (another workspace's: in this window, while the tab is open).
+    fn set_review_closed(&mut self, keys: Vec<(String, bool)>, cx: &mut Context<Self>) {
+        for (key, close) in keys {
+            shed_review::list::set_closed(&mut self.ai.review_closed, &key, close, shed_model::AiTab::REVIEW_CLOSED_KEPT);
+        }
+        if self.remote.is_none() {
+            self.conn.send_msg(shed_proto::ClientMsg::AiChange { tab: self.tab, change: shed_proto::AiChange::ReviewClosed(self.ai.review_closed.clone()) });
+        }
+        self.fix_review_cursor();
+        cx.notify();
+    }
+
+    /// Opens a closed repository or folder, or closes an open one.
+    fn toggle_review_row(&mut self, key: String, cx: &mut Context<Self>) {
+        let close = !self.ai.review_closed.contains(&key);
+        self.set_review_closed(vec![(key, close)], cx);
+    }
+
+    /// Collapse All (every repository closed) or Expand All (every
+    /// repository and folder open).
+    pub(super) fn review_collapse_all(&mut self, close: bool, cx: &mut Context<Self>) {
+        let Some(r) = &self.review else { return };
+        if close {
+            let keys = (0..r.found.repos.len()).map(|ri| (r.found.repo_key(ri), true)).collect();
+            self.set_review_closed(keys, cx);
+        } else {
+            self.ai.review_closed.clear();
+            self.set_review_closed(Vec::new(), cx);
+        }
+    }
+
+    /// Every repository closed but this one, which opens.
+    fn review_collapse_others(&mut self, repo: usize, cx: &mut Context<Self>) {
+        let Some(r) = &self.review else { return };
+        let keys = (0..r.found.repos.len()).map(|ri| (r.found.repo_key(ri), ri != repo)).collect();
+        self.set_review_closed(keys, cx);
+    }
+
+    /// Marks every change of a repository viewed, or none.
+    fn review_mark_repo(&mut self, repo: usize, viewed: bool, cx: &mut Context<Self>) {
+        let Some(r) = &self.review else { return };
+        let which: Vec<usize> = r.found.changes.iter().enumerate().filter(|(_, c)| c.repo == repo && self.is_viewed(c) != viewed).map(|(i, _)| i).collect();
+        for i in which {
+            self.toggle_viewed(i, cx);
+        }
+    }
+
+    /// A repository's (or folder's) folder, in the bench's project tab
+    /// that holds it (one opens when none does).
+    fn review_open_folder(&mut self, root: std::path::PathBuf, cx: &mut Context<Self>) {
+        let bench = self.bench;
+        if let Some(state) = cx.try_global::<crate::state::AppHandle>().and_then(|h| h.0.upgrade()) {
+            state.update(cx, |state, cx| state.reveal_folder(bench, root, cx));
+        }
+    }
+
+    /// A repository row's menu.
+    fn review_repo_menu(&self, repo: usize) -> Vec<menu::MenuEntry<Self>> {
+        let Some(r) = &self.review else { return Vec::new() };
+        let key = r.found.repo_key(repo);
+        let closed = self.ai.review_closed.contains(&key);
+        let counts = r.found.counts(repo, |i| self.is_viewed(&r.found.changes[i]));
+        let all_viewed = counts.changes > 0 && counts.viewed == counts.changes;
+        let root = r.found.repos[repo].repo.root.clone();
+        let path = root.display().to_string();
+        let several = r.found.repos.len() > 1;
+        let mut entries = vec![menu::item(if closed { "Expand" } else { "Collapse" }, move |this: &mut Self, _, cx| this.toggle_review_row(key.clone(), cx)).icon(if closed { "expand-all" } else { "collapse-all" })];
+        if several {
+            entries.push(menu::item("Collapse Others", move |this: &mut Self, _, cx| this.review_collapse_others(repo, cx)).icon("collapse-all").tip("Close every other repository, and open this one"));
+        }
+        entries.push(menu::MenuEntry::Separator);
+        entries.push(menu::item(if all_viewed { "Mark All Not Viewed" } else { "Mark All Viewed" }, move |this: &mut Self, _, cx| this.review_mark_repo(repo, !all_viewed, cx)).icon("check"));
+        entries.push(menu::MenuEntry::Separator);
+        entries.push(menu::item("Copy Path", move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()))).icon("copy"));
+        entries.push(menu::item("Open in Project Tab", move |this: &mut Self, _, cx| this.review_open_folder(root.clone(), cx)).icon("project").tip("Show this folder in the bench's project tab that holds it (one opens when none does)"));
+        entries
+    }
+
+    /// Keys in the review: ↑/↓ (J/K) move over the list's repositories,
+    /// folders and changes; ←/→ close and open a repository or folder (or go
+    /// up to it), Enter opens or closes it, Space too (on a change: marks it
+    /// viewed); N goes to the next one not viewed, E explains (Shift+E all),
+    /// A asks (Shift+A about all), S side by side, Escape closes.
     pub(super) fn review_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = &self.review else { return };
         if let Some(ask) = &r.ask
@@ -341,15 +549,71 @@ impl AiView {
             return;
         }
         let n = r.found.changes.len();
-        let at = r.selected.unwrap_or(0);
+        let selected = r.selected;
+        let rows = self.review_rows();
+        let at = self.review_cursor(&rows);
+        let stops: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| row.is_stop()).map(|(k, _)| k).collect();
+        // The row at the cursor, when it is a repository's or folder's: its key and whether it is open.
+        let heading = at.and_then(|k| match &rows[k] {
+            Row::Repo { open, .. } | Row::Folder { open, .. } => Some((self.row_key(&rows[k])?, *open)),
+            _ => None,
+        });
         let sec = e.keystroke.modifiers.secondary();
         match e.keystroke.key.as_str() {
             "escape" => self.close_review(window, cx),
             // Ctrl+Shift+R again: back to the conversation.
             "r" if sec && e.keystroke.modifiers.shift => self.close_review(window, cx),
-            "down" | "j" if n > 0 => self.review_select((at + 1).min(n - 1), cx),
-            "up" | "k" if n > 0 => self.review_select(at.saturating_sub(1), cx),
-            "space" if n > 0 => self.toggle_viewed(at, cx),
+            "down" | "j" if !stops.is_empty() => {
+                let next = match at {
+                    Some(at) => stops.iter().copied().find(|&k| k > at).unwrap_or(at),
+                    None => stops[0],
+                };
+                self.review_go(&rows, next, cx);
+            }
+            "up" | "k" if !stops.is_empty() => {
+                let next = match at {
+                    Some(at) => stops.iter().copied().rev().find(|&k| k < at).unwrap_or(at),
+                    None => stops[0],
+                };
+                self.review_go(&rows, next, cx);
+            }
+            // ←: an open repository or folder closes; else up to what holds it.
+            "left" => match (heading, at) {
+                (Some((key, true)), _) => self.toggle_review_row(key, cx),
+                (_, Some(at)) => {
+                    // A folder holds what is deeper than it, after it.
+                    let limit = match &rows[at] {
+                        Row::File { depth, .. } => *depth,
+                        Row::Folder { depth, .. } => Some(*depth),
+                        _ => None,
+                    };
+                    let up = rows[..at].iter().rposition(|row| match row {
+                        Row::Repo { .. } => true,
+                        Row::Folder { depth, .. } => limit.is_some_and(|l| *depth < l),
+                        _ => false,
+                    });
+                    if let Some(up) = up {
+                        self.review_go(&rows, up, cx);
+                    }
+                }
+                _ => return,
+            },
+            // →: a closed repository or folder opens; an open one, into it.
+            "right" => match (heading, at) {
+                (Some((key, false)), _) => self.toggle_review_row(key, cx),
+                (Some((_, true)), Some(at)) => {
+                    if let Some(next) = stops.iter().copied().find(|&k| k > at) {
+                        self.review_go(&rows, next, cx);
+                    }
+                }
+                _ => return,
+            },
+            "enter" | "space" if heading.is_some() => {
+                if let Some((key, _)) = heading {
+                    self.toggle_review_row(key, cx);
+                }
+            }
+            "space" if selected.is_some() => self.toggle_viewed(selected.unwrap_or(0), cx),
             // S: side by side, or unified.
             "s" => {
                 if let Some(r) = &mut self.review {
@@ -359,12 +623,16 @@ impl AiView {
             }
             // A: ask about this change's file; Shift+A: about all of them.
             "a" if n > 0 && e.keystroke.modifiers.shift => self.open_ask_all(window, cx),
-            "a" if n > 0 => self.open_ask_file(at, window, cx),
+            "a" if selected.is_some() => self.open_ask_file(selected.unwrap_or(0), window, cx),
             // E: explain this change; Shift+E: every one.
             "e" if n > 0 && e.keystroke.modifiers.shift => self.explain((0..n).collect(), cx),
-            "e" if n > 0 => self.explain(vec![at], cx),
+            "e" if selected.is_some() => self.explain(vec![selected.unwrap_or(0)], cx),
+            // N: the next change shown not viewed yet.
             "n" => {
-                let next = (1..=n).map(|d| (at + d) % n).find(|&i| !self.is_viewed(&self.review.as_ref().unwrap().found.changes[i]));
+                let shown: Vec<(usize, usize)> = rows.iter().enumerate().filter_map(|(k, row)| if let Row::File { change, .. } = row { Some((k, *change)) } else { None }).collect();
+                let from = at.unwrap_or(0);
+                let r = self.review.as_ref().unwrap();
+                let next = shown.iter().filter(|(k, _)| *k > from).chain(shown.iter().filter(|(k, _)| *k <= from)).find(|(_, i)| !self.is_viewed(&r.found.changes[*i])).map(|(_, i)| *i);
                 if let Some(i) = next {
                     self.review_select(i, cx);
                 }
@@ -629,20 +897,7 @@ impl AiView {
                 .when(!off, |d| d.on_click(cx.listener(move |this, _, window, cx| this.open_review(scope, window, cx))))
                 .child(label)
         };
-        let button = |id: SharedString, label: &'static str, color: Rgb| {
-            div()
-                .id(id)
-                .flex_none()
-                .px_1p5()
-                .rounded_sm()
-                .border_1()
-                .border_color(hsla_alpha(color, 0.5))
-                .cursor_pointer()
-                .text_size(px(11.0 * z))
-                .text_color(hsla(ui.ink(color)))
-                .hover(move |s| s.bg(hsla_alpha(color, 0.15)))
-                .child(label)
-        };
+        let button = |id: SharedString, label: &'static str, color: Rgb| outline_button(id, label, color, ui, z);
         let header = div()
             .flex()
             .flex_none()
@@ -693,214 +948,64 @@ impl AiView {
                     .child(svg().path(icon(if tree { "view-list" } else { "folder" })).size(px(13.0)).text_color(hsla(ui.text_dim)))
             });
 
-        // The list: per repository, what is not staged, staged, then each commit.
-        let mut list = div().id("review-list").flex_none().w(px(300.0)).h_full().overflow_y_scroll().border_r_1().border_color(hsla(ui.divider)).py_1().flex().flex_col();
-        let section = |title: String, color: Rgb| div().mt_2().px_2().text_size(px(11.0 * z)).text_color(hsla(ui.ink(color))).child(title);
-        let (grey, blue, amber, red) = (ui.text_dim, Rgb::hex(0x539BF5), Rgb::hex(0xC69026), ui.danger);
-        for (ri, repo) in r.found.repos.iter().enumerate() {
-            // Each repository by name when there are several, or one is not
-            // the tab's: changed elsewhere by the session, or not in Git.
-            if r.found.repos.len() > 1 || repo.outside || !repo.git {
-                let tag = |text: &'static str, color: Rgb| div().flex_none().px_1().rounded_sm().bg(hsla_alpha(color, 0.15)).text_size(px(10.0 * z)).text_color(hsla(ui.ink(color))).child(text);
-                list = list.child(
-                    div()
-                        .id(("review-repo", ri))
-                        .debug_selector(move || format!("review-repo-{ri}"))
-                        .mt_2()
-                        .px_2()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .tooltip(menu::tooltip_text(shed_save::home_relative(&repo.repo.root)))
-                        .child(svg().path(icon(if repo.git { "branch" } else { "folder" })).size(px(12.0)).flex_none().text_color(hsla(ui.text_dim)))
-                        .child(div().flex_none().text_color(hsla(ui.text)).child(repo.name.clone()))
-                        .when(repo.outside, |d| d.child(tag("outside this tab's folders", amber)))
-                        .when(!repo.git, |d| d.child(tag("not in a Git repository", grey))),
-                );
-            }
-            let row = |i: usize, c: &Change, depth: Option<usize>| {
-                let selected = r.selected == Some(i);
-                let seen = self.is_viewed(c);
-                let name = Path::new(&c.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let dir = Path::new(&c.path).parent().map(|p| p.display().to_string()).unwrap_or_default();
-                div()
-                    .id(("review-row", i))
-                    .h(px(24.0 * z))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .px_1()
-                    .mx_1()
-                    // In the tree, under its folder (past the folder's arrow).
-                    .when_some(depth, |d, depth| d.pl(px(4.0 + depth as f32 * 14.0 + 12.0)))
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(hsla_alpha(accent, 0.2)))
-                    .when(!selected, |d| d.hover(|s| s.bg(hsla(ui.tab_hover))))
-                    .on_click(cx.listener(move |this, _, _, cx| this.review_select(i, cx)))
-                    .child(
-                        div()
-                            .id(("review-viewed", i))
-                            .flex_none()
-                            .cursor_pointer()
-                            .text_color(hsla(if seen { ui.ink(accent) } else { ui.text_dim }))
-                            .tooltip(menu::tooltip("Viewed (Space)"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_viewed(i, cx);
-                            }))
-                            .child(if seen { "☑" } else { "☐" }),
-                    )
-                    .child(div().flex_none().w(px(12.0)).text_color(hsla(status_color(c.code, ui))).child(c.code.to_string()))
-                    .child(div().flex_none().text_color(hsla(if seen { ui.text_dim } else { ui.text })).child(name))
-                    .child(div().flex_1().min_w_0().truncate().text_color(hsla(ui.text_dim)).when(depth.is_none(), |d| d.child(dir)))
-            };
-            // A section's files: a flat list, or by folder (`[git] tree`, as in Changes).
-            let tree = self.settings.config.git.tree;
-            let files = |key: String, items: Vec<(usize, &Change)>| -> Vec<AnyElement> {
-                if !tree {
-                    return items.into_iter().map(|(i, c)| row(i, c, None).into_any_element()).collect();
-                }
-                let paths: Vec<&str> = items.iter().map(|(_, c)| c.path.as_str()).collect();
-                let rows = folder_rows(&paths, |dir| r.collapsed.contains(&(key.clone(), dir.to_string())));
-                rows.into_iter()
-                    .map(|fr| match fr {
-                        FolderRow::File { index, depth } => {
-                            let (i, c) = items[index];
-                            row(i, c, Some(depth)).into_any_element()
-                        }
-                        FolderRow::Folder { path, name, depth, files, open } => {
-                            let k = (key.clone(), path.clone());
-                            div()
-                                .id(SharedString::from(format!("review-folder-{key}-{path}")))
-                                .h(px(24.0 * z))
-                                .mx_1()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .pl(px(4.0 + depth as f32 * 14.0))
-                                .pr_1()
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(hsla(ui.tab_hover)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(r) = &mut this.review
-                                        && !r.collapsed.remove(&k)
-                                    {
-                                        r.collapsed.insert(k.clone());
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(div().flex_none().w(px(10.0)).text_color(hsla(ui.text_dim)).child(if open { "▾" } else { "▸" }))
-                                .child(svg().path(icon("folder")).size(px(12.0)).flex_none().text_color(hsla(ui.text_dim)))
-                                .child(div().flex_1().min_w_0().truncate().text_color(hsla(ui.text)).child(name))
-                                .child(div().flex_none().text_color(hsla(ui.text_dim)).child(files.len().to_string()))
-                                .into_any_element()
-                        }
-                    })
-                    .collect()
-            };
-            let mine = |pick: &dyn Fn(&Layer) -> bool| r.found.changes.iter().enumerate().filter(|(_, c)| c.repo == ri && pick(&c.layer)).collect::<Vec<_>>();
-            let unstaged = mine(&|l| matches!(l, Layer::Unstaged { .. }));
-            if !unstaged.is_empty() {
-                list = list.child(section(format!("NOT STAGED ({})", unstaged.len()), grey));
-                list = list.children(files(format!("{ri}|worktree"), unstaged));
-            }
-            let files_now = mine(&|l| *l == Layer::File);
-            if !files_now.is_empty() {
-                list = list.child(section(format!("AS THEY ARE NOW ({})", files_now.len()), grey));
-                list = list.children(files(format!("{ri}|file"), files_now));
-            }
-            let staged = mine(&|l| *l == Layer::Staged);
-            if !staged.is_empty() {
-                list = list.child(section(format!("STAGED ({})", staged.len()), blue));
-                list = list.children(files(format!("{ri}|index"), staged));
-            }
-            for (ci, commit) in repo.commits.iter().enumerate() {
-                let color = if commit.pushed { red } else { amber };
-                list = list.child(
-                    div()
-                        .mt_2()
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .text_size(px(11.0 * z))
-                        .child(div().flex_none().px_1().rounded_sm().bg(hsla_alpha(color, 0.2)).text_color(hsla(ui.ink(color))).child(if commit.pushed { "PUSHED" } else { "COMMITTED" }))
-                        .child(div().flex_none().font_family(mono.clone()).text_color(hsla(ui.text_dim)).child(commit.short.clone()))
-                        .child(div().flex_1().min_w_0().truncate().text_color(hsla(ui.text)).child(commit.subject.clone())),
-                );
-                // What fits it: back to staged or amended (not pushed, and
-                // nothing pushed after it), or reverted as a new change.
-                let undoable = !commit.pushed && repo.commits[..ci].iter().all(|c| !c.pushed);
-                let hash = commit.hash.clone();
-                let mut actions = div().flex().flex_wrap().gap_1().px_2().pt_0p5();
-                if remote {
-                } else if undoable {
-                    let (repo_c, h) = (repo.repo.clone(), hash.clone());
-                    actions = actions.child(
-                        button(format!("undo-{ri}-{ci}").into(), "Undo (back to staged)", amber)
-                            .tooltip(menu::tooltip("Take this commit (and any after it) back out; its changes stay, staged, to change and commit again"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let (repo, to) = (repo_c.clone(), format!("{h}^"));
-                                this.review_op("Undoing the commit…", repo, move |r| r.undo_commits(&to), cx);
-                            })),
-                    );
-                    if ci == 0 {
-                        let repo_c = repo.repo.clone();
-                        actions = actions.child(
-                            button(format!("amend-{ri}").into(), "Amend with Staged", amber)
-                                .tooltip(menu::tooltip("Put what is staged into this commit, same message"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let repo = repo_c.clone();
-                                    this.review_op("Amending…", repo, |r| {
-                                        let message = r.last_message();
-                                        r.commit(&message, true)
-                                    }, cx);
-                                })),
-                        );
-                    }
-                } else if commit.pushed {
-                    let (repo_c, h, subject) = (repo.repo.clone(), hash.clone(), commit.subject.clone());
-                    actions = actions.child(
-                        button(format!("revert-{ri}-{ci}").into(), "Revert…", red)
-                            .tooltip(menu::tooltip("Stage the opposite of this commit, to review and commit as a new one (pushed history is not rewritten)"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let (repo, h) = (repo_c.clone(), h.clone());
-                                this.ask_then(
-                                    "Revert this commit?",
-                                    &format!("“{subject}” is pushed, so it stays. Its opposite is staged instead, for you to change if need be and commit as a new commit."),
-                                    "Stage the Revert",
-                                    window,
-                                    cx,
-                                    move |this, cx| this.review_op("Reverting…", repo, move |r| r.revert_staged(&[h]), cx),
-                                );
-                            })),
-                    );
-                }
-                list = list.child(actions);
-                let in_commit = mine(&|l| matches!(l, Layer::Committed { hash: h, .. } if *h == hash));
-                list = list.children(files(format!("{ri}|{hash}"), in_commit));
-            }
-            if repo.git && repo.base.is_none() && self.review_since(r.scope).is_some() {
-                list = list.child(div().mt_2().px_2().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).child("Git's record does not go back to the start of this; commits are not shown."));
-            }
-        }
+        // The list: per repository (a node of its own, closed or open),
+        // what is not staged, staged, then each commit; drawn row by row.
+        let count = self.review_rows().len();
+        let tool = |id: &'static str, icon_name: &'static str, label: &'static str, tip: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_size(px(11.0 * z))
+                .text_color(hsla(ui.text_dim))
+                .hover(|s| s.bg(hsla(ui.tab_hover)).text_color(hsla(ui.text)))
+                .tooltip(menu::tooltip(tip))
+                .child(svg().path(icon(icon_name)).size(px(12.0)).flex_none().text_color(hsla(ui.text_dim)))
+                .child(label)
+        };
+        let tools = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .py_0p5()
+            .border_b_1()
+            .border_color(hsla(ui.divider))
+            .child(tool("review-collapse-all", "collapse-all", "Collapse All", "Close every repository: only their rows and counts show").on_click(cx.listener(|this, _, _, cx| this.review_collapse_all(true, cx))))
+            .child(tool("review-expand-all", "expand-all", "Expand All", "Open every repository and folder").on_click(cx.listener(|this, _, _, cx| this.review_collapse_all(false, cx))));
+        let rows = uniform_list("review-list", count, cx.processor(|this, range, _, cx| this.render_review_list(range, cx))).track_scroll(&r.list_scroll).flex_1().min_h_0();
+        let mut list = div()
+            .flex_none()
+            .w(px(300.0))
+            .h_full()
+            .border_r_1()
+            .border_color(hsla(ui.divider))
+            .flex()
+            .flex_col()
+            .when(count > 0, |d| d.child(tools))
+            .child(crate::scrollbar::with_bar(rows, crate::scrollbar::Source::uniform(&r.list_scroll), &r.list_bar, ui).flex_1());
         if r.found.changes.is_empty() && r.loading.is_none() {
-            list = list.child(div().p_3().text_color(hsla(ui.text_dim)).child(match r.scope {
+            list = list.child(div().flex_none().p_3().text_color(hsla(ui.text_dim)).child(match r.scope {
                 Scope::Turn => "Nothing changed in this turn.",
                 Scope::Session => "Nothing changed in this session.",
             }));
         }
         if r.found.cut {
-            list = list.child(div().p_2().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).child(format!("Only the first {MOST} changes are shown.")));
+            list = list.child(div().flex_none().p_2().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).child(format!("Only the first {MOST} changes are shown.")));
         }
 
         // The selected change: its file actions, then its diff.
-        let diff = match r.selected.and_then(|i| r.found.changes.get(i).map(|c| (i, c))) {
-            Some((i, c)) => self.render_review_diff(i, c, ui, &mono, cx),
-            None => div().flex_1().into_any_element(),
+        let diff = match (r.selected.and_then(|i| r.found.changes.get(i).map(|c| (i, c))), &r.heading) {
+            (Some((i, c)), _) => self.render_review_diff(i, c, ui, &mono, cx),
+            (None, Some(key)) => self.render_review_heading(key, ui, cx),
+            (None, None) => div().flex_1().into_any_element(),
         };
         let staged_any = !remote && r.found.changes.iter().any(|c| c.layer == Layer::Staged);
         let unpushed: Vec<usize> = if remote { Vec::new() } else { r.found.repos.iter().enumerate().filter(|(_, repo)| repo.commits.iter().any(|c| !c.pushed)).map(|(i, _)| i).collect() };
@@ -951,6 +1056,308 @@ impl AiView {
             .child(header)
             .child(div().flex_1().min_h_0().flex().child(list).child(diff).children(self.render_ask(ui, cx)))
             .child(footer)
+            .into_any_element()
+    }
+
+    /// The list's rows in `range`, as `review_rows` has them: one height,
+    /// drawn only where they show.
+    fn render_review_list(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let ui = crate::theme::current_ui(cx);
+        let rows = self.review_rows();
+        let cursor = self.review_cursor(&rows);
+        let (z, accent, mono) = (self.z(), self.accent, self.settings.font.family.clone());
+        let Some(r) = &self.review else { return Vec::new() };
+        let h = px(24.0 * z);
+        let (grey, blue, amber, red, green) = (ui.text_dim, Rgb::hex(0x539BF5), Rgb::hex(0xC69026), ui.danger, Rgb::hex(0x57AB5A));
+        // What is under a repository's row starts past its arrow.
+        let inset = 16.0;
+        let mut out = Vec::new();
+        for n in range {
+            let Some(row) = rows.get(n) else { break };
+            let on = cursor == Some(n);
+            let el = match row {
+                Row::Repo { repo: ri, open } => {
+                    let (ri, open) = (*ri, *open);
+                    let repo = &r.found.repos[ri];
+                    let key = r.found.repo_key(ri);
+                    let counts = r.found.counts(ri, |i| self.is_viewed(&r.found.changes[i]));
+                    let all = counts.changes > 0 && counts.viewed == counts.changes;
+                    let path = shed_save::home_relative(&repo.repo.root);
+                    let mut tip = path.clone();
+                    if repo.outside {
+                        tip.push_str("\nOutside this tab's folders: the session changed files there");
+                    }
+                    if !repo.git {
+                        tip.push_str("\nNot in a Git repository: its files as they are now");
+                    }
+                    tip.push_str(&format!("\n{} {}, {} viewed", counts.changes, if counts.changes == 1 { "change" } else { "changes" }, counts.viewed));
+                    if counts.added + counts.removed > 0 {
+                        tip.push_str(&format!("; +{} −{} lines", counts.added, counts.removed));
+                    }
+                    let tag = |text: &'static str, color: Rgb| div().flex_none().px_1().rounded_sm().bg(hsla_alpha(color, 0.15)).text_size(px(10.0 * z)).text_color(hsla(ui.ink(color))).child(text);
+                    let small = |text: String, color: Rgb| div().flex_none().text_size(px(11.0 * z)).text_color(hsla(color)).child(text);
+                    div()
+                        .id(("review-repo", ri))
+                        .debug_selector(move || format!("review-repo-{ri}"))
+                        .h(h)
+                        .w_full()
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(hsla_alpha(accent, 0.2)))
+                        .when(!on, |d| d.hover(|s| s.bg(hsla(ui.tab_hover))))
+                        .tooltip(menu::tooltip_text(tip))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_review_row(key.clone(), cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            let entries = this.review_repo_menu(ri);
+                            this.open_menu(e.position, entries, cx);
+                        }))
+                        .child(div().flex_none().w(px(10.0)).text_color(hsla(ui.text_dim)).child(if open { "▾" } else { "▸" }))
+                        .child(svg().path(icon(if repo.git { "branch" } else { "folder" })).size(px(12.0)).flex_none().text_color(hsla(ui.text_dim)))
+                        .child(div().flex_none().max_w(px(150.0)).truncate().font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(ui.text)).child(repo.name.clone()))
+                        .when(repo.outside, |d| d.child(tag("outside", amber)))
+                        .when(!repo.git, |d| d.child(tag("not in Git", grey)))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).child(path))
+                        .when(counts.added > 0, |d| d.child(small(format!("+{}", counts.added), ui.ink(green))))
+                        .when(counts.removed > 0, |d| d.child(small(format!("−{}", counts.removed), ui.ink(red))))
+                        .child(small(format!("☑ {}/{}", counts.viewed, counts.changes), if all { ui.ink(accent) } else { ui.text_dim }))
+                        .into_any_element()
+                }
+                Row::Section { section, count, .. } => {
+                    let (title, color) = match section {
+                        Section::Unstaged => ("NOT STAGED", grey),
+                        Section::File => ("AS THEY ARE NOW", grey),
+                        Section::Staged => ("STAGED", blue),
+                    };
+                    div().w_full().h(h).pl(px(inset + 4.0)).pr_2().pb_0p5().flex().items_end().text_size(px(11.0 * z)).text_color(hsla(ui.ink(color))).child(format!("{title} ({count})")).into_any_element()
+                }
+                Row::Commit { repo: ri, commit: ci } => {
+                    let commit = &r.found.repos[*ri].commits[*ci];
+                    let color = if commit.pushed { red } else { amber };
+                    div()
+                        .w_full()
+                        .h(h)
+                        .pl(px(inset + 4.0))
+                        .pr_2()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(px(11.0 * z))
+                        .child(div().flex_none().px_1().rounded_sm().bg(hsla_alpha(color, 0.2)).text_color(hsla(ui.ink(color))).child(if commit.pushed { "PUSHED" } else { "COMMITTED" }))
+                        .child(div().flex_none().font_family(mono.clone()).text_color(hsla(ui.text_dim)).child(commit.short.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_color(hsla(ui.text)).child(commit.subject.clone()))
+                        .into_any_element()
+                }
+                Row::CommitActions { repo: ri, commit: ci } => {
+                    let (ri, ci) = (*ri, *ci);
+                    let repo = &r.found.repos[ri];
+                    let commit = &repo.commits[ci];
+                    let hash = commit.hash.clone();
+                    let mut actions = div().w_full().h(h).pl(px(inset + 4.0)).pr_2().flex().items_center().gap_1().overflow_hidden();
+                    // What fits it: back to staged or amended (not pushed, and
+                    // nothing pushed after it), or reverted as a new change.
+                    if repo.undoable(ci) {
+                        let (repo_c, h) = (repo.repo.clone(), hash.clone());
+                        actions = actions.child(
+                            outline_button(format!("undo-{ri}-{ci}").into(), "Undo (back to staged)", amber, &ui, z)
+                                .tooltip(menu::tooltip("Take this commit (and any after it) back out; its changes stay, staged, to change and commit again"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let (repo, to) = (repo_c.clone(), format!("{h}^"));
+                                    this.review_op("Undoing the commit…", repo, move |r| r.undo_commits(&to), cx);
+                                })),
+                        );
+                        if ci == 0 {
+                            let repo_c = repo.repo.clone();
+                            actions = actions.child(
+                                outline_button(format!("amend-{ri}").into(), "Amend with Staged", amber, &ui, z)
+                                    .tooltip(menu::tooltip("Put what is staged into this commit, same message"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let repo = repo_c.clone();
+                                        this.review_op("Amending…", repo, |r| {
+                                            let message = r.last_message();
+                                            r.commit(&message, true)
+                                        }, cx);
+                                    })),
+                            );
+                        }
+                    } else if commit.pushed {
+                        let (repo_c, h, subject) = (repo.repo.clone(), hash.clone(), commit.subject.clone());
+                        actions = actions.child(
+                            outline_button(format!("revert-{ri}-{ci}").into(), "Revert…", red, &ui, z)
+                                .tooltip(menu::tooltip("Stage the opposite of this commit, to review and commit as a new one (pushed history is not rewritten)"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let (repo, h) = (repo_c.clone(), h.clone());
+                                    this.ask_then(
+                                        "Revert this commit?",
+                                        &format!("“{subject}” is pushed, so it stays. Its opposite is staged instead, for you to change if need be and commit as a new commit."),
+                                        "Stage the Revert",
+                                        window,
+                                        cx,
+                                        move |this, cx| this.review_op("Reverting…", repo, move |r| r.revert_staged(&[h]), cx),
+                                    );
+                                })),
+                        );
+                    }
+                    actions.into_any_element()
+                }
+                Row::Folder { key, name, depth, changes, open, .. } => {
+                    let key = key.clone();
+                    let id = SharedString::from(format!("review-folder-{key}"));
+                    div()
+                        .id(id)
+                        .h(h)
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .pl(px(inset + 4.0 + *depth as f32 * 14.0))
+                        .pr_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(hsla_alpha(accent, 0.2)))
+                        .when(!on, |d| d.hover(|s| s.bg(hsla(ui.tab_hover))))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_review_row(key.clone(), cx)))
+                        .child(div().flex_none().w(px(10.0)).text_color(hsla(ui.text_dim)).child(if *open { "▾" } else { "▸" }))
+                        .child(svg().path(icon("folder")).size(px(12.0)).flex_none().text_color(hsla(ui.text_dim)))
+                        .child(div().flex_1().min_w_0().truncate().text_color(hsla(ui.text)).child(name.clone()))
+                        .child(div().flex_none().text_color(hsla(ui.text_dim)).child(changes.len().to_string()))
+                        .into_any_element()
+                }
+                Row::File { change: i, depth } => {
+                    let (i, depth) = (*i, *depth);
+                    let c = &r.found.changes[i];
+                    let seen = self.is_viewed(c);
+                    let name = Path::new(&c.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let dir = Path::new(&c.path).parent().map(|p| p.display().to_string()).unwrap_or_default();
+                    div()
+                        .id(("review-row", i))
+                        .debug_selector(move || format!("review-row-{i}"))
+                        .h(h)
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .pr_1()
+                        .w_full()
+                        // In the tree, under its folder (past the folder's arrow).
+                        .pl(px(inset + depth.map_or(0.0, |d| 4.0 + d as f32 * 14.0 + 12.0)))
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(hsla_alpha(accent, 0.2)))
+                        .when(!on, |d| d.hover(|s| s.bg(hsla(ui.tab_hover))))
+                        .on_click(cx.listener(move |this, _, _, cx| this.review_select(i, cx)))
+                        .child(
+                            div()
+                                .id(("review-viewed", i))
+                                .flex_none()
+                                .cursor_pointer()
+                                .text_color(hsla(if seen { ui.ink(accent) } else { ui.text_dim }))
+                                .tooltip(menu::tooltip("Viewed (Space)"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_viewed(i, cx);
+                                }))
+                                .child(if seen { "☑" } else { "☐" }),
+                        )
+                        .child(div().flex_none().w(px(12.0)).text_color(hsla(status_color(c.code, &ui))).child(c.code.to_string()))
+                        .child(div().flex_none().text_color(hsla(if seen { ui.text_dim } else { ui.text })).child(name))
+                        .child(div().flex_1().min_w_0().truncate().text_color(hsla(ui.text_dim)).when(depth.is_none(), |d| d.child(dir)))
+                        .into_any_element()
+                }
+                Row::NoBase { .. } => {
+                    const NOTE: &str = "Git's record does not go back to the start of this; commits are not shown.";
+                    div().id(("review-nobase", n)).w_full().h(h).pl(px(inset + 4.0)).pr_2().flex().items_center().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).tooltip(menu::tooltip(NOTE)).child(div().flex_1().min_w_0().truncate().child(NOTE)).into_any_element()
+                }
+            };
+            // Each row as wide as the list (a uniform list does not stretch them).
+            out.push(div().w_full().h(h).px_1().child(el).into_any_element());
+        }
+        out
+    }
+
+    /// In the diff's place while the list's cursor is on a repository's or
+    /// folder's row: what is in it, and what can be done with it.
+    fn render_review_heading(&self, key: &str, ui: &UiColors, cx: &mut Context<Self>) -> AnyElement {
+        let Some(r) = &self.review else { return div().flex_1().into_any_element() };
+        let (z, accent) = (self.z(), self.accent);
+        let closed = self.ai.review_closed.iter().any(|k| k == key);
+        let small = |id: &'static str, icon_name: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .border_1()
+                .border_color(hsla(ui.divider))
+                .cursor_pointer()
+                .text_size(px(11.0 * z))
+                .text_color(hsla(ui.text))
+                .hover(|s| s.bg(hsla(ui.tab_hover)))
+                .child(svg().path(icon(icon_name)).size(px(12.0)).flex_none().text_color(hsla(ui.text_dim)))
+                .child(label)
+        };
+        let tag = |text: &'static str, color: Rgb| div().flex_none().px_1().rounded_sm().bg(hsla_alpha(color, 0.15)).text_size(px(11.0 * z)).text_color(hsla(ui.ink(color))).child(text);
+        let words = |changes: usize, viewed: usize| format!("{changes} {}, {viewed} viewed", if changes == 1 { "change" } else { "changes" });
+        let mut body = div().id("review-heading").debug_selector(|| "review-heading".into()).flex_1().min_w_0().h_full().flex().flex_col().gap_2().p_4();
+        let k = key.to_string();
+        let toggle = small("review-heading-toggle", if closed { "expand-all" } else { "collapse-all" }, if closed { "Expand" } else { "Collapse" })
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_review_row(k.clone(), cx)));
+        if let Some(ri) = (0..r.found.repos.len()).find(|&ri| r.found.repo_key(ri) == key) {
+            let repo = &r.found.repos[ri];
+            let counts = r.found.counts(ri, |i| self.is_viewed(&r.found.changes[i]));
+            let all = counts.changes > 0 && counts.viewed == counts.changes;
+            let mut line = words(counts.changes, counts.viewed);
+            if counts.added + counts.removed > 0 {
+                line.push_str(&format!(" · +{} −{} lines", counts.added, counts.removed));
+            }
+            let root = repo.repo.root.clone();
+            body = body
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(svg().path(icon(if repo.git { "branch" } else { "folder" })).size(px(14.0)).flex_none().text_color(hsla(ui.text_dim)))
+                        .child(div().text_size(px(15.0 * z)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(ui.text)).child(repo.name.clone()))
+                        .when(repo.outside, |d| d.child(tag("outside this tab's folders", Rgb::hex(0xC69026))))
+                        .when(!repo.git, |d| d.child(tag("not in a Git repository", ui.text_dim))),
+                )
+                .child(div().text_color(hsla(ui.text_dim)).child(shed_save::home_relative(&repo.repo.root)))
+                .child(div().text_color(hsla(if all { ui.ink(accent) } else { ui.text })).child(line))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .child(toggle)
+                        .child(small("review-heading-viewed", "check", if all { "Mark All Not Viewed" } else { "Mark All Viewed" }).on_click(cx.listener(move |this, _, _, cx| this.review_mark_repo(ri, !all, cx))))
+                        .child(small("review-heading-project", "project", "Open in Project Tab").on_click(cx.listener(move |this, _, _, cx| this.review_open_folder(root.clone(), cx)))),
+                );
+        } else {
+            let rows = self.review_rows();
+            let Some(Row::Folder { name, changes, .. }) = rows.iter().find(|row| matches!(row, Row::Folder { key: k, .. } if k == key)) else { return div().flex_1().into_any_element() };
+            let viewed = changes.iter().filter(|&&i| self.is_viewed(&r.found.changes[i])).count();
+            body = body
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(svg().path(icon("folder")).size(px(14.0)).flex_none().text_color(hsla(ui.text_dim)))
+                        .child(div().text_size(px(15.0 * z)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(ui.text)).child(name.clone())),
+                )
+                .child(div().text_color(hsla(ui.text)).child(words(changes.len(), viewed)))
+                .child(div().flex().child(toggle));
+        }
+        body.child(div().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).child(if closed { "Closed: Enter, Space or → opens it." } else { "Enter, Space or ← closes it; ↓ goes into it." }))
             .into_any_element()
     }
 
@@ -1246,5 +1653,195 @@ mod tests {
         assert!(view.read_with(cx, |v, _| v.review.is_some()));
         cx.simulate_keystrokes(key);
         assert!(view.read_with(cx, |v, _| v.review.is_none()));
+    }
+
+    /// The list as text: each row, a repository's with its arrow.
+    fn shown(v: &AiView) -> Vec<String> {
+        let r = v.review.as_ref().unwrap();
+        v.review_rows()
+            .iter()
+            .map(|row| match row {
+                Row::Repo { repo, open } => format!("{} {}", if *open { "v" } else { ">" }, r.found.repos[*repo].name),
+                Row::Section { section, .. } => format!("  {section:?}"),
+                Row::File { change, .. } => format!("    {}", r.found.changes[*change].path),
+                Row::Folder { name, open, .. } => format!("  {} {name}/", if *open { "v" } else { ">" }),
+                Row::Commit { .. } | Row::CommitActions { .. } | Row::NoBase { .. } => "  (commit)".into(),
+            })
+            .collect()
+    }
+
+    /// Where the cursor is: a change's path, or a heading's key's last part.
+    fn cursor(v: &AiView) -> String {
+        let r = v.review.as_ref().unwrap();
+        match (r.selected, &r.heading) {
+            (Some(i), _) => format!("{}/{}", r.found.repos[r.found.changes[i].repo].name, r.found.changes[i].path),
+            (None, Some(key)) => match key.rsplit_once('|') {
+                Some((_, folder)) => format!("[{}]", folder.trim_end_matches('/')),
+                None => format!("[{}]", Path::new(key).file_name().unwrap().to_string_lossy()),
+            },
+            (None, None) => String::new(),
+        }
+    }
+
+    /// Two repositories of the tab's, one outside its folders and a folder
+    /// outside Git, each a node of the list: closed and opened by a click,
+    /// the keys, Collapse All and Expand All, the cursor never on a hidden
+    /// file, Mark All Viewed, and what is closed kept as the review opens again.
+    #[gpui::test]
+    fn repositories_are_nodes_of_the_list_that_close(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (work, lib, other, notes) = (dir.path().join("work"), dir.path().join("lib"), dir.path().join("other"), dir.path().join("notes"));
+        for r in [&work, &lib, &other] {
+            repo(r);
+        }
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(work.join("a.txt"), "a, here\nand more\n").unwrap();
+        std::fs::write(work.join("c.txt"), "c\n").unwrap();
+        std::fs::write(lib.join("a.txt"), "a, in lib\n").unwrap();
+        std::fs::write(other.join("b.txt"), "b\n").unwrap();
+        std::fs::write(notes.join("todo.txt"), "todo\n").unwrap();
+        let (folder, add) = (work.clone(), lib.clone());
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let ai = shed_model::AiTab { folder, add_dirs: vec![add], session: Some("s".into()), ..Default::default() };
+            AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), crate::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default(), cx)
+        });
+        cx.update(|window, _| window.activate());
+        let write = |f: &Path| shed_ai::Entry::Tool(shed_ai::Tool { name: "Write".into(), file: Some(f.display().to_string()), result: Some("ok".into()), ..Default::default() });
+        view.update(cx, |v, _| {
+            v.settings.config.git.tree = false;
+            v.entries = vec![shed_ai::Entry::User { text: "go".into(), images: 0, at: 0, pictures: Vec::new(), uuid: String::new() }, write(&other.join("b.txt")), write(&notes.join("todo.txt"))];
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(Scope::Turn, window, cx)));
+        settle(&view, cx);
+        let all = ["v work", "  Unstaged", "    a.txt", "    c.txt", "v lib", "  Unstaged", "    a.txt", "v other", "  Unstaged", "    b.txt", "v notes", "  File", "    todo.txt"];
+        view.read_with(cx, |v, _| {
+            assert_eq!(shown(v), all);
+            assert_eq!(cursor(v), "work/a.txt");
+            // Its numbers: two changes, lines added and removed, none viewed.
+            let r = v.review.as_ref().unwrap();
+            let n = r.found.counts(0, |_| false);
+            assert_eq!((n.changes, n.added, n.removed, n.viewed), (2, 3, 1, 0));
+        });
+        for ri in 0..4 {
+            assert!(cx.debug_bounds(Box::leak(format!("review-repo-{ri}").into_boxed_str())).is_some(), "repository {ri}'s row is drawn");
+        }
+
+        // A click closes the tab's repository: the file selected in it gives way to its row.
+        click(cx, "review-repo-0");
+        view.read_with(cx, |v, _| {
+            assert_eq!(shown(v)[..2], ["> work", "v lib"]);
+            assert_eq!(cursor(v), "[work]");
+            assert_eq!(v.ai.review_closed, [work.display().to_string()]);
+        });
+        assert!(cx.debug_bounds("review-row-0").is_none(), "its files are not drawn");
+        assert!(cx.debug_bounds("review-heading").is_some(), "the repository in the diff's place");
+
+        // The keys: ↓ to the next repository's row, then into it; ↑ back,
+        // skipping what is hidden; Enter and Space open and close; ←/→ too.
+        cx.simulate_keystrokes("down");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "[lib]");
+        cx.simulate_keystrokes("j");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "lib/a.txt");
+        cx.simulate_keystrokes("left");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "[lib]", "← goes up to the repository");
+        cx.simulate_keystrokes("up");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "[work]");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.read_with(cx, |v, _| shown(v)), all);
+        cx.simulate_keystrokes("down");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "work/a.txt");
+        cx.simulate_keystrokes("up space");
+        assert_eq!(view.read_with(cx, |v, _| shown(v)[..2].to_vec()), ["> work", "v lib"]);
+        cx.simulate_keystrokes("right");
+        assert_eq!(view.read_with(cx, |v, _| shown(v)), all);
+        cx.simulate_keystrokes("right");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "work/a.txt", "→ on an open repository goes into it");
+        // A folder outside Git's row closes with ←, from a file in it.
+        view.update(cx, |v, cx| v.review_select(4, cx));
+        cx.simulate_keystrokes("left left");
+        assert_eq!(view.read_with(cx, |v, _| (cursor(v), shown(v).last().cloned().unwrap())), ("[notes]".to_string(), "> notes".to_string()));
+
+        // Collapse All: only the repositories' rows; Expand All: everything.
+        click(cx, "review-collapse-all");
+        view.read_with(cx, |v, _| {
+            assert_eq!(shown(v), ["> work", "> lib", "> other", "> notes"]);
+            assert_eq!(v.ai.review_closed.len(), 4);
+        });
+        view.update(cx, |v, cx| v.review_select(2, cx));
+        click(cx, "review-expand-all");
+        view.read_with(cx, |v, _| {
+            assert_eq!(shown(v), all);
+            assert!(v.ai.review_closed.is_empty());
+        });
+
+        // Collapse Others; Mark All Viewed, for one repository.
+        view.update(cx, |v, cx| v.review_collapse_others(1, cx));
+        assert_eq!(view.read_with(cx, |v, _| shown(v)), ["> work", "v lib", "  Unstaged", "    a.txt", "> other", "> notes"]);
+        let menu: Vec<String> = view.read_with(cx, |v, _| v.review_repo_menu(1).iter().filter_map(|e| if let menu::MenuEntry::Item { label, .. } = e { Some(label.to_string()) } else { None }).collect());
+        assert_eq!(menu, ["Collapse", "Collapse Others", "Mark All Viewed", "Copy Path", "Open in Project Tab"]);
+        view.update(cx, |v, cx| v.review_mark_repo(1, true, cx));
+        view.read_with(cx, |v, _| {
+            let r = v.review.as_ref().unwrap();
+            assert_eq!(r.found.counts(1, |i| v.is_viewed(&r.found.changes[i])).viewed, 1);
+            assert_eq!(r.found.counts(0, |i| v.is_viewed(&r.found.changes[i])).viewed, 0, "the others' are left as they were");
+        });
+        assert!(view.read_with(cx, |v, _| v.review_repo_menu(1).iter().any(|e| matches!(e, menu::MenuEntry::Item { label, .. } if label == "Mark All Not Viewed"))));
+
+        // Closed again as the review opens again: the first file shown is selected.
+        cx.update(|window, cx| view.update(cx, |v, cx| v.close_review(window, cx)));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(Scope::Turn, window, cx)));
+        settle(&view, cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(shown(v), ["> work", "v lib", "  Unstaged", "    a.txt", "> other", "> notes"]);
+            assert_eq!(cursor(v), "lib/a.txt");
+        });
+        // N goes over what is shown only: lib's one change is viewed, so it stays.
+        cx.simulate_keystrokes("n");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "lib/a.txt");
+    }
+
+    /// By folder (`[git] tree`), folders close too, and a folder closed
+    /// over the selected file takes the cursor.
+    #[gpui::test]
+    fn folders_close_under_their_repository(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        repo(&work);
+        std::fs::create_dir_all(work.join("src")).unwrap();
+        std::fs::write(work.join("src/x.rs"), "x\n").unwrap();
+        std::fs::write(work.join("a.txt"), "a, here\n").unwrap();
+        let folder = work.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let ai = shed_model::AiTab { folder, session: Some("s".into()), ..Default::default() };
+            AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), crate::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default(), cx)
+        });
+        cx.update(|window, _| window.activate());
+        view.update(cx, |v, _| v.settings.config.git.tree = true);
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(Scope::Session, window, cx)));
+        settle(&view, cx);
+        // A single repository still has its row: its numbers, Collapse All.
+        assert_eq!(view.read_with(cx, |v, _| shown(v)), ["v work", "  Unstaged", "  v src/", "    src/x.rs", "    a.txt"]);
+        let x = view.read_with(cx, |v, _| v.review.as_ref().unwrap().found.changes.iter().position(|c| c.path == "src/x.rs").unwrap());
+        view.update(cx, |v, cx| v.review_select(x, cx));
+        cx.simulate_keystrokes("left");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "[src]", "← goes up to the folder");
+        cx.simulate_keystrokes("space");
+        view.read_with(cx, |v, _| {
+            assert_eq!(shown(v), ["v work", "  Unstaged", "  > src/", "    a.txt"]);
+            assert_eq!(v.ai.review_closed, [format!("{}|worktree|src/", work.display())]);
+        });
+        // Closing the repository over it: the cursor to the repository's row.
+        view.update(cx, |v, cx| v.review_select(x, cx));
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "[src]", "a hidden file is not selected");
+        view.update(cx, |v, cx| v.review_collapse_all(true, cx));
+        assert_eq!(view.read_with(cx, |v, _| (shown(v), cursor(v))), (vec!["> work".to_string()], "[work]".to_string()));
     }
 }

@@ -4,6 +4,7 @@ import { errorText, isFailure } from '../../api/errors';
 import { WorkspacesStore } from '../../api/workspaces.store';
 import { TPipe } from '../../i18n/i18n';
 import { Icon } from '../../ui/icon';
+import { Menu, MenuTrigger } from '../../ui/menu';
 import { Notices } from '../../ui/notices';
 import { DiffView } from '../shared/diff-view';
 import { tildify } from '../shared/tabs';
@@ -16,7 +17,7 @@ import { AskThread } from './ask-thread';
 @Component({
   selector: 'shed-ai-review',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TPipe, Icon, DiffView, AskThread],
+  imports: [TPipe, Icon, Menu, MenuTrigger, DiffView, AskThread],
   template: `
     <header class="head">
       <h2 class="grow">{{ 'ai.review.title' | t }}</h2>
@@ -37,6 +38,13 @@ import { AskThread } from './ask-thread';
         }
       }
       <button class="icon-btn" (click)="load()" [attr.aria-label]="'common.refresh' | t"><shed-icon name="refresh" /></button>
+      @if (review()?.repos?.length) {
+        <button class="icon-btn" [shedMenu]="more" [attr.aria-label]="'common.more' | t"><shed-icon name="more" /></button>
+        <shed-menu #more>
+          <button class="menu-item" (click)="collapseAll(true)"><shed-icon name="collapse-all" />{{ 'ai.review.collapseAll' | t }}</button>
+          <button class="menu-item" (click)="collapseAll(false)"><shed-icon name="expand-all" />{{ 'ai.review.expandAll' | t }}</button>
+        </shed-menu>
+      }
     </header>
     <div class="body">
       @if (loading()) {
@@ -60,63 +68,79 @@ import { AskThread } from './ask-thread';
           />
         }
         @for (repo of review()?.repos ?? []; track repo.root) {
-          <section>
+          <section class="repo" [class.closed]="isClosed(repo)">
             <h3 class="repo">
-              <span class="mono small dim">{{ tilde(repo.root) }}</span>
+              <button class="repo-toggle" (click)="toggleRepo(repo)" [attr.aria-expanded]="!isClosed(repo)">
+                <shed-icon [name]="isClosed(repo) ? 'chevron-right' : 'chevron-down'" />
+                <span class="name">{{ name(repo) }}</span>
+                <span class="mono small dim ellipsis">{{ tilde(repo.root) }}</span>
+              </button>
               @if (repo.outside) {
                 <span class="chip warn">{{ 'ai.review.outside' | t }}</span>
               }
               @if (repo.plain) {
                 <span class="chip">{{ 'ai.review.notGit' | t }}</span>
               }
+              @let n = counts(repo);
+              <span class="counts small">
+                @if (n.added) {
+                  <span class="added">+{{ n.added }}</span>
+                }
+                @if (n.removed) {
+                  <span class="removed">−{{ n.removed }}</span>
+                }
+                <span class="dim" [class.all]="n.viewed === n.changes">{{ 'ai.review.viewed' | t: { n: n.viewed, of: n.changes } }}</span>
+              </span>
             </h3>
-            @for (c of repo.changes; track c.key) {
-              <article class="change card" [class.viewed]="c.viewed">
-                <header class="row">
-                  <button class="icon-btn small" (click)="toggle(c.key)" [attr.aria-expanded]="isOpen(c)">
-                    <shed-icon [name]="isOpen(c) ? 'chevron-down' : 'chevron-right'" />
-                  </button>
-                  <span class="status mono" [attr.data-s]="c.status">{{ c.status }}</span>
-                  <span class="mono ellipsis grow">{{ c.path }}</span>
-                  <span class="chip">{{ layerName(c.layer) | t }}</span>
-                  @if (canChange()) {
-                    <button class="btn ghost small" [disabled]="explaining()" (click)="explain([c.key])">
-                      {{ 'ai.review.explain' | t }}
+            @if (!isClosed(repo)) {
+              @for (c of repo.changes; track c.key) {
+                <article class="change card" [class.viewed]="c.viewed">
+                  <header class="row">
+                    <button class="icon-btn small" (click)="toggle(c.key)" [attr.aria-expanded]="isOpen(c)">
+                      <shed-icon [name]="isOpen(c) ? 'chevron-down' : 'chevron-right'" />
                     </button>
+                    <span class="status mono" [attr.data-s]="c.status">{{ c.status }}</span>
+                    <span class="mono ellipsis grow">{{ c.path }}</span>
+                    <span class="chip">{{ layerName(c.layer) | t }}</span>
+                    @if (canChange()) {
+                      <button class="btn ghost small" [disabled]="explaining()" (click)="explain([c.key])">
+                        {{ 'ai.review.explain' | t }}
+                      </button>
+                    }
+                    @if (canChange() || c.thread?.length) {
+                      <button class="btn ghost small" [class.on]="asking() === c.key" (click)="toggleAsk(c.key)">
+                        {{ 'ai.ask.ask' | t }}
+                        @if (c.thread?.length; as n) {
+                          <span class="chip accent">{{ n }}</span>
+                        }
+                      </button>
+                    }
+                    <label class="check small">
+                      <input type="checkbox" [checked]="c.viewed" [disabled]="!canChange()" (change)="setViewed(c, !c.viewed)" />
+                      {{ 'ai.review.viewedBox' | t }}
+                    </label>
+                  </header>
+                  @if (c.explanation) {
+                    <div class="why"><strong>{{ 'ai.review.why' | t }}</strong> {{ c.explanation }}</div>
                   }
-                  @if (canChange() || c.thread?.length) {
-                    <button class="btn ghost small" [class.on]="asking() === c.key" (click)="toggleAsk(c.key)">
-                      {{ 'ai.ask.ask' | t }}
-                      @if (c.thread?.length; as n) {
-                        <span class="chip accent">{{ n }}</span>
-                      }
-                    </button>
+                  @if (asking() === c.key) {
+                    <shed-ask-thread
+                      [workspace]="workspace()"
+                      [tab]="tab()"
+                      [about]="c.key"
+                      [label]="c.path"
+                      [turns]="c.thread ?? []"
+                      [canChange]="canChange()"
+                      (asked)="addTurn(c, $event)"
+                      (cleared)="clearThread(c)"
+                      (closed)="asking.set(null)"
+                    />
                   }
-                  <label class="check small">
-                    <input type="checkbox" [checked]="c.viewed" [disabled]="!canChange()" (change)="setViewed(c, !c.viewed)" />
-                    {{ 'ai.review.viewedBox' | t }}
-                  </label>
-                </header>
-                @if (c.explanation) {
-                  <div class="why"><strong>{{ 'ai.review.why' | t }}</strong> {{ c.explanation }}</div>
-                }
-                @if (asking() === c.key) {
-                  <shed-ask-thread
-                    [workspace]="workspace()"
-                    [tab]="tab()"
-                    [about]="c.key"
-                    [label]="c.path"
-                    [turns]="c.thread ?? []"
-                    [canChange]="canChange()"
-                    (asked)="addTurn(c, $event)"
-                    (cleared)="clearThread(c)"
-                    (closed)="asking.set(null)"
-                  />
-                }
-                @if (isOpen(c)) {
-                  <shed-diff [diff]="c.diff" />
-                }
-              </article>
+                  @if (isOpen(c)) {
+                    <shed-diff [diff]="c.diff" />
+                  }
+                </article>
+              }
             }
           </section>
         } @empty {
@@ -157,6 +181,43 @@ import { AskThread } from './ask-thread';
       flex-wrap: wrap;
       gap: 6px;
       font-weight: normal;
+    }
+    .repo-toggle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      max-width: 100%;
+      padding: 2px 4px;
+      border: 0;
+      border-radius: 4px;
+      background: none;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    .repo-toggle:hover {
+      background: var(--hover);
+    }
+    .repo-toggle .name {
+      font-weight: 600;
+    }
+    .counts {
+      display: flex;
+      gap: 6px;
+      margin-left: auto;
+    }
+    .counts .added {
+      color: var(--ok);
+    }
+    .counts .removed {
+      color: var(--danger);
+    }
+    .counts .all {
+      color: var(--accent);
+    }
+    section.closed {
+      margin-bottom: 4px;
     }
     .chip.warn {
       color: var(--warn);
@@ -216,6 +277,8 @@ export class AiReviewView {
   /** The side conversation open: a change's key, `ALL`, or none. */
   protected readonly asking = signal<string | null>(null);
   private readonly opened = signal<Map<string, boolean>>(new Map());
+  /** Repositories closed (by root): remembered for the browser tab's session. */
+  protected readonly closed = signal<Set<string>>(new Set());
 
   protected readonly all = computed<ReviewChange[]>(() => (this.review()?.repos ?? []).flatMap((r) => r.changes));
   protected readonly keys = computed(() => this.all().map((c) => c.key));
@@ -225,8 +288,57 @@ export class AiReviewView {
     effect(() => {
       this.workspace();
       this.tab();
+      this.closed.set(readClosed(this.closedKey()));
       void this.load();
     });
+  }
+
+  private closedKey(): string {
+    return `shed.review.closed:${this.workspace()}:${this.tab()}`;
+  }
+
+  /** A repository's (or folder's) name: the last part of its path. */
+  protected name(repo: ReviewRepo): string {
+    return repo.root.replace(/\/+$/, '').split('/').pop() || repo.root;
+  }
+
+  protected isClosed(repo: ReviewRepo): boolean {
+    return this.closed().has(repo.root);
+  }
+
+  protected toggleRepo(repo: ReviewRepo): void {
+    const next = new Set(this.closed());
+    if (!next.delete(repo.root)) next.add(repo.root);
+    this.setClosed(next);
+  }
+
+  /** Collapse All (every repository closed) or Expand All. */
+  protected collapseAll(close: boolean): void {
+    this.setClosed(close ? new Set((this.review()?.repos ?? []).map((r) => r.root)) : new Set());
+  }
+
+  private setClosed(closed: Set<string>): void {
+    this.closed.set(closed);
+    try {
+      sessionStorage.setItem(this.closedKey(), JSON.stringify([...closed]));
+    } catch {
+      // (Storage off: remembered while the view lives.)
+    }
+  }
+
+  /** A repository's changes, lines added and removed, and how many are viewed. */
+  protected counts(repo: ReviewRepo): { changes: number; added: number; removed: number; viewed: number } {
+    let added = 0;
+    let removed = 0;
+    for (const c of repo.plain ? [] : repo.changes) {
+      for (const h of c.diff.hunks) {
+        for (const l of h.lines) {
+          if (l.kind === 'added') added++;
+          else if (l.kind === 'removed') removed++;
+        }
+      }
+    }
+    return { changes: repo.changes.length, added, removed, viewed: repo.changes.filter((c) => c.viewed).length };
   }
 
   protected tilde(p: string): string {
@@ -334,5 +446,15 @@ export class AiReviewView {
         changes: repo.changes.map((c) => (c.key === key ? { ...c, ...change } : c)),
       })),
     });
+  }
+}
+
+/** The repositories closed in a tab's review, as this browser tab remembers them. */
+function readClosed(key: string): Set<string> {
+  try {
+    const kept: unknown = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+    return new Set(Array.isArray(kept) ? kept.filter((k): k is string => typeof k === 'string') : []);
+  } catch {
+    return new Set();
   }
 }

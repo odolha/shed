@@ -25,6 +25,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import dev.shed.api.DiffLineKind
+import dev.shed.ui.bench.MenuItem
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -66,7 +79,6 @@ import dev.shed.ui.common.EmptyNote
 import dev.shed.ui.common.HSpace
 import dev.shed.ui.common.Loading
 import dev.shed.ui.common.LocalSnackbar
-import dev.shed.ui.common.SectionTitle
 import dev.shed.ui.common.ShedScaffold
 import dev.shed.ui.common.errorText
 import dev.shed.ui.common.tildePath
@@ -107,6 +119,13 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
     val explaining = remember { mutableStateMapOf<String, Boolean>() }
     // The side conversation open: a change's key, ALL, or none.
     var asking by remember { mutableStateOf<String?>(null) }
+    // Repositories closed (by root), remembered while the app runs.
+    var closed by remember(ws, tab) { mutableStateOf(ReviewClosed.of(ws, tab)) }
+    fun setClosed(roots: Set<String>) {
+        closed = roots
+        ReviewClosed.set(ws, tab, roots)
+    }
+    var menu by remember { mutableStateOf(false) }
     val unsupported = stringResource(R.string.review_explain_unsupported)
 
     LaunchedEffect(refresh) {
@@ -171,7 +190,26 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
                     Text(stringResource(R.string.ask_all))
                 }
             }
-            IconButton(onClick = { refresh++ }) { Icon(Icons.Default.Refresh, stringResource(R.string.refresh)) }
+            // Refresh, Collapse All and Expand All, in the menu (the count keeps its line).
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.review_more)) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    MenuItem(Icons.Default.Refresh, stringResource(R.string.refresh)) {
+                        menu = false
+                        refresh++
+                    }
+                    if (review?.repos.orEmpty().isNotEmpty()) {
+                        MenuItem(Icons.Default.UnfoldLess, stringResource(R.string.review_collapse_all)) {
+                            menu = false
+                            setClosed(review?.repos.orEmpty().map { it.root }.toSet())
+                        }
+                        MenuItem(Icons.Default.UnfoldMore, stringResource(R.string.review_expand_all)) {
+                            menu = false
+                            setClosed(emptySet())
+                        }
+                    }
+                }
+            }
         }
         val r = review
         when {
@@ -186,7 +224,11 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
                 }
                 for (repo in r.repos) {
                     if (repo.changes.isEmpty()) continue
-                    item(key = "repo-" + repo.root) { SectionTitle(repoTitle(repo, home)) }
+                    val shut = repo.root in closed
+                    item(key = "repo-" + repo.root) {
+                        RepoRow(repo, home, shut) { setClosed(if (shut) closed - repo.root else closed + repo.root) }
+                    }
+                    if (shut) continue
                     items(repo.changes, key = { it.key }) { change ->
                         Column {
                             Row(
@@ -353,12 +395,67 @@ private fun layerName(layer: String): String = when (layer) {
     else -> stringResource(R.string.review_in_commit, layer.take(8))
 }
 
-/** A repository's heading: where it is, and whether it is outside the tab's folders or Git. */
+/** Repositories closed in each tab's review (by root), while the app runs. */
+internal object ReviewClosed {
+    private val kept = HashMap<String, Set<String>>()
+
+    fun of(ws: String, tab: String): Set<String> = synchronized(kept) { kept["$ws/$tab"].orEmpty() }
+
+    fun set(ws: String, tab: String, roots: Set<String>) = synchronized(kept) { kept["$ws/$tab"] = roots }
+
+    fun clear() = synchronized(kept) { kept.clear() }
+}
+
+/** A repository's changes, lines added and removed, and how many are viewed. */
+internal data class RepoCounts(val changes: Int, val added: Int, val removed: Int, val viewed: Int)
+
+internal fun repoCounts(repo: ReviewRepo): RepoCounts {
+    // Files outside Git have nothing they are compared with.
+    val lines = if (repo.plain == true) emptyList() else repo.changes.flatMap { c -> c.diff.hunks.flatMap { it.lines } }
+    return RepoCounts(repo.changes.size, lines.count { it.kind == DiffLineKind.Added }, lines.count { it.kind == DiffLineKind.Removed }, repo.changes.count { it.viewed })
+}
+
+/**
+ * A repository's row: tapped, it closes (its changes hidden, its numbers
+ * still shown) or opens. Its name, where it is, whether it is outside the
+ * tab's folders or Git, lines added and removed, and how many are viewed.
+ */
 @Composable
-private fun repoTitle(repo: ReviewRepo, home: String): String {
+private fun RepoRow(repo: ReviewRepo, home: String, closed: Boolean, onToggle: () -> Unit) {
+    val shed = LocalShed.current
+    val n = repoCounts(repo)
     val notes = listOfNotNull(
         stringResource(R.string.review_outside).takeIf { repo.outside == true },
         stringResource(R.string.review_not_git).takeIf { repo.plain == true },
     )
-    return (listOf(tildePath(repo.root, home)) + notes).joinToString(" · ")
+    val state = stringResource(if (closed) R.string.review_closed else R.string.review_open)
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(start = 8.dp, end = 16.dp, top = 12.dp, bottom = 4.dp).semantics { stateDescription = state },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (closed) Icons.Default.ChevronRight else Icons.Default.ExpandMore, null, tint = shed.textDim, modifier = Modifier.size(20.dp))
+        HSpace(4)
+        Column(Modifier.weight(1f)) {
+            Text(repo.root.trimEnd('/').substringAfterLast('/'), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                (listOf(tildePath(repo.root, home)) + notes).joinToString(" · "),
+                color = shed.textDim,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        HSpace(8)
+        if (n.added > 0) Text("+${n.added}", color = shed.added, style = MaterialTheme.typography.bodySmall)
+        if (n.removed > 0) {
+            HSpace(4)
+            Text("−${n.removed}", color = shed.removed, style = MaterialTheme.typography.bodySmall)
+        }
+        HSpace(8)
+        Text(
+            stringResource(R.string.review_viewed_short, n.viewed, n.changes),
+            color = if (n.changes > 0 && n.viewed == n.changes) shed.accent else shed.textDim,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
 }

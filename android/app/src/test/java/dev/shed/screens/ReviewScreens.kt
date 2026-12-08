@@ -2,10 +2,12 @@ package dev.shed.screens
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -38,10 +40,12 @@ import dev.shed.ui.LocalSession
 import dev.shed.ui.ai.AiTabActions
 import dev.shed.ui.ai.AiTabData
 import dev.shed.ui.ai.AiTabView
+import dev.shed.ui.ai.ReviewClosed
 import dev.shed.ui.ai.ReviewPanel
 import dev.shed.ui.common.nowSeconds
 import dev.shed.ui.theme.ShedTheme
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -115,6 +119,8 @@ class ReviewScreens {
         }
     })
 
+    @Before fun setUp() = ReviewClosed.clear()
+
     @After fun tearDown() = nexus.close()
 
     private val actions = AiTabActions(
@@ -139,6 +145,41 @@ class ReviewScreens {
 
     private fun waitFor(text: String) {
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(text, substring = true, ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun gone(text: String) {
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** Each repository a row of its own that closes and opens; Collapse All and Expand All in the menu; kept while the app runs. */
+    @Test fun repositoriesCloseAndOpen() {
+        show()
+        waitFor("Conversation")
+        compose.onNodeWithText("Review").performClick()
+        waitFor("news.md")
+        // Its numbers on its row: lines added, and how many are viewed.
+        compose.onNodeWithText("+3").assertExists()
+        compose.onAllNodesWithText("0/1 viewed").assertCountEquals(2)
+        // The outside repository closes: its change goes, its row stays.
+        compose.onNodeWithText("site").performClick()
+        gone("news.md")
+        compose.onNodeWithText("src/bench.rs").assertExists()
+        compose.waitForIdle()
+        captureScreenRoboImage(screenshot("review-closed-dark"))
+
+        compose.onNodeWithContentDescription("More for the review").performClick()
+        compose.onNodeWithText("Collapse All").performClick()
+        gone("src/bench.rs")
+        compose.onNodeWithText("shed").assertExists()
+        compose.onNodeWithContentDescription("More for the review").performClick()
+        compose.onNodeWithText("Expand All").performClick()
+        waitFor("news.md")
+        assertEquals(emptySet<String>(), ReviewClosed.of("w1", "t1"))
+
+        // Closed again when the review opens again.
+        compose.onNodeWithText("shed").performClick()
+        gone("src/bench.rs")
+        assertEquals(setOf("$home/shed"), ReviewClosed.of("w1", "t1"))
     }
 
     @Test fun theSwitchShowsTheReviewAndAskAnswersInAThread() {

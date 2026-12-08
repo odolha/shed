@@ -627,7 +627,11 @@ impl AiView {
     }
 
     /// Follows the tab as the keeper has it.
-    pub fn set_ai(&mut self, ai: AiTab, cx: &mut Context<Self>) {
+    pub fn set_ai(&mut self, mut ai: AiTab, cx: &mut Context<Self>) {
+        // Another workspace's review keeps what is closed here, in this window.
+        if self.remote.is_some() {
+            ai.review_closed = self.ai.review_closed.clone();
+        }
         if ai.session != self.ai.session && ai.session.is_some() && !self.sessions.iter().any(|s| Some(&s.id) == ai.session.as_ref()) {
             self.load_sessions(cx);
         }
@@ -639,7 +643,12 @@ impl AiView {
             if ai.held.is_none() {
                 self.over_ask = None;
             }
+            let closed = ai.review_closed != self.ai.review_closed;
             self.ai = ai;
+            // Closed in another window: no diff of a file it hides.
+            if closed {
+                self.fix_review_cursor();
+            }
             self.follow_beat(cx);
             cx.notify();
         }
@@ -4614,7 +4623,11 @@ impl MenuHost for AiView {
         if self.renaming.is_some() {
             return;
         }
-        let target = self.focus_target(cx);
+        // Back to the review when it is shown.
+        let target = match &self.review {
+            Some(r) => r.focus.clone(),
+            None => self.focus_target(cx),
+        };
         window.focus(&target, cx);
     }
 }
