@@ -5,6 +5,7 @@
 mod diff;
 pub mod layout;
 pub mod session;
+pub mod snapshot;
 mod status;
 
 use std::io::Write;
@@ -367,12 +368,13 @@ impl Repo {
         moves.iter().find(|(_, t)| *t <= time).map(|(h, _)| h.clone())
     }
 
-    /// The commits after `base` up to HEAD (newest first), each with whether
-    /// its upstream has it already (pushed).
+    /// The commits after `base` up to HEAD (newest first; `""`: all of
+    /// them), each with whether its upstream has it already (pushed).
     pub fn commits_since(&self, base: &str) -> Result<Vec<(Commit, bool)>> {
-        let commits = self.log_of(&[&format!("{base}..HEAD")], 500)?;
+        let (range, upstream) = if base.is_empty() { ("HEAD".to_string(), "@{upstream}".to_string()) } else { (format!("{base}..HEAD"), format!("{base}..@{{upstream}}")) };
+        let commits = self.log_of(&[&range], 500)?;
         let pushed: std::collections::HashSet<String> = self
-            .run(&["rev-list", &format!("{base}..@{{upstream}}")])
+            .run(&["rev-list", &upstream])
             .map(|o| o.lines().map(String::from).collect())
             .unwrap_or_default();
         Ok(commits.into_iter().map(|c| {

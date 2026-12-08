@@ -2317,7 +2317,11 @@ data class ReviewChange (
 	val explanation: String? = null,
 	val diff: Diff,
 	/// Questions asked aside about its file (whatever layer), oldest first.
-	val thread: List<AskTurn>? = null
+	val thread: List<AskTurn>? = null,
+	/// Changed since the session began, but not in a file the session
+	/// edited: listed apart, in a group closed at first, not counted with
+	/// the session's own changes.
+	val meanwhile: Boolean? = null
 )
 
 @Serializable
@@ -2332,7 +2336,10 @@ data class ReviewRepo (
 	val outside: Boolean? = null,
 	/// Files outside any Git repository: each change's `layer` is `file`,
 	/// its diff the file as it is now (unchanged lines; nothing to compare).
-	val plain: Boolean? = null
+	val plain: Boolean? = null,
+	/// No snapshot of it from the session's start: only the files the
+	/// session edited are listed.
+	val onlyEdited: Boolean? = null
 )
 
 /// What Claude changed, by repository.
@@ -2340,7 +2347,16 @@ data class ReviewRepo (
 data class Review (
 	val repos: List<ReviewRepo>,
 	/// Questions asked aside about all the changes, oldest first.
-	val thread: List<AskTurn>? = null
+	val thread: List<AskTurn>? = null,
+	/// The session ran shell commands: the changes made meanwhile
+	/// (`ReviewChange::meanwhile`) may be theirs ("Changed meanwhile, maybe
+	/// by a command"; else "Changed meanwhile, not by this session").
+	val commands: Boolean? = null,
+	/// Why only the files Claude edited itself are listed, when they are
+	/// (no snapshot of the repositories from the session's start): `older`
+	/// (a session from before snapshots), `missing` (not taken, or dropped
+	/// by `git gc`), `pending` (still being taken); empty otherwise.
+	val fallback: String? = null
 )
 
 @Serializable

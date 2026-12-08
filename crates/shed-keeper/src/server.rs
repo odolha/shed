@@ -32,6 +32,7 @@ use crate::procinfo;
 use crate::ask;
 
 mod ai;
+mod snapshots;
 use crate::pty::{self, SpawnOptions};
 
 /// How long a pane keeps draining output after its shell exits, for

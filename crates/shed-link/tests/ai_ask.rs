@@ -26,15 +26,20 @@ async fn questions_are_asked_aside_through_the_link() {
     git(&other, &["init", "-q", "-b", "main"]);
     std::fs::write(other.join("b.txt"), "b\n").unwrap();
 
-    // The session, as Claude Code keeps it: a prompt, then a Write elsewhere.
+    // The session, as Claude Code keeps it: a prompt, an Edit of the tab's
+    // file (from before snapshots: only edited files are in its review),
+    // then a Write elsewhere.
     // SAFETY: set before the keeper starts; nothing else in this process sets them.
     unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", dir.path().join("claude-config")) };
     let sessions = shed_ai::sessions::sessions_dir(&folder);
     std::fs::create_dir_all(&sessions).unwrap();
     let b = other.join("b.txt").display().to_string();
+    let a = folder.join("a.txt").display().to_string();
     let lines = [
         r#"{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-11-13T08:00:00Z","sessionId":"s1","message":{"role":"user","content":"write b"}}"#.to_string(),
-        format!(r#"{{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2026-11-13T08:00:05Z","sessionId":"s1","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t1","name":"Write","input":{{"file_path":"{b}","content":"b\n"}}}}]}}}}"#),
+        format!(r#"{{"type":"assistant","uuid":"a0","parentUuid":"u1","timestamp":"2026-11-13T08:00:02Z","sessionId":"s1","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t0","name":"Edit","input":{{"file_path":"{a}","old_string":"two","new_string":"TWO"}}}}]}}}}"#),
+        r#"{"type":"user","uuid":"u0","parentUuid":"a0","timestamp":"2026-11-13T08:00:03Z","sessionId":"s1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t0","content":"Edited"}]}}"#.to_string(),
+        format!(r#"{{"type":"assistant","uuid":"a1","parentUuid":"u0","timestamp":"2026-11-13T08:00:05Z","sessionId":"s1","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t1","name":"Write","input":{{"file_path":"{b}","content":"b\n"}}}}]}}}}"#),
         r#"{"type":"user","uuid":"u2","parentUuid":"a1","timestamp":"2026-11-13T08:00:06Z","sessionId":"s1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"File created"}]}}"#.to_string(),
     ];
     let session_file = sessions.join("s1.jsonl");
@@ -80,6 +85,10 @@ async fn questions_are_asked_aside_through_the_link() {
     }
     let r = read.expect("the other repository is in the review");
     assert_eq!(r.repos.iter().map(|r| r.outside).collect::<Vec<_>>(), [false, true]);
+    // A session from before snapshots: it says so, and lists the files it edited.
+    assert_eq!(r.fallback, "older");
+    assert!(!r.commands && r.repos.iter().all(|r| r.changes.iter().all(|c| !c.meanwhile)));
+    assert!(r.repos[1].only_edited);
     let key = r.repos[0].changes[0].key.clone();
 
     // About a change's file; then about all of them.

@@ -11,6 +11,7 @@ pub mod resume;
 pub mod sessions;
 pub mod spend;
 mod summary;
+pub mod touched;
 mod transcript;
 
 pub use background::{Work, WorkKind, background_count, background_work};

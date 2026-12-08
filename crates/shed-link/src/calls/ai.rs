@@ -79,6 +79,7 @@ fn review_reply(found: &shed_review::Found, ai: &shed_model::AiTab) -> api::Revi
             root: r.repo.root.to_string_lossy().into_owned(),
             outside: r.outside,
             plain: !r.git,
+            only_edited: r.only_edited && r.git,
             commits: r.commits.iter().map(|c| api::Commit { hash: c.hash.clone(), short: c.short.clone(), subject: c.subject.clone(), author: String::new(), time: 0 }).collect(),
             changes: found
                 .changes
@@ -100,6 +101,7 @@ fn review_reply(found: &shed_review::Found, ai: &shed_model::AiTab) -> api::Revi
                     viewed: found.is_viewed(c, &ai.viewed),
                     explanation: found.explanation(c, &ai.explained).map(|(text, _)| text),
                     thread: turns(&ai.asked, &found.file_key(c)),
+                    meanwhile: c.meanwhile,
                     diff: match &c.pictures {
                         Some((old, new)) => api::Diff {
                             old_picture: old.as_ref().map(picture_of),
@@ -112,7 +114,13 @@ fn review_reply(found: &shed_review::Found, ai: &shed_model::AiTab) -> api::Revi
                 .collect(),
         })
         .collect();
-    api::Review { repos, thread: turns(&ai.asked, shed_review::ALL) }
+    let fallback = match found.fallback {
+        None => "",
+        Some(shed_review::Fallback::Older) => "older",
+        Some(shed_review::Fallback::Missing) => "missing",
+        Some(shed_review::Fallback::Pending) => "pending",
+    };
+    api::Review { repos, thread: turns(&ai.asked, shed_review::ALL), commands: found.commands, fallback: fallback.into() }
 }
 
 /// A thread of questions asked aside, as connectors get it.

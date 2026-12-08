@@ -761,42 +761,96 @@ rows (laid out by `shed_git::layout`: unified, or side by side with removed
 lines facing the added ones) and their drawing, status letter colours, and
 changed files by folder (`folder_rows`, also in `shed_git::layout`). The review is
 `shed-review` (no UI: what changed, keys, Viewed marks, explaining) drawn by
-`ai_review.rs`, a child module of the AI view, which runs `shed_review::read_with` off the UI
-thread over each repository the tab works in, then those the session changed
-things in elsewhere: `shed_review::touched` collects, from the tool calls in
-the scope (a sub-agent's too; failed ones left out), the files of Edit,
-MultiEdit, Write and NotebookEdit and the folders Bash commands went into
-(`cd`, `pushd`, `git -C`, from the command's text), and `read_with` reads the
-repository of each (`git rev-parse --show-toplevel`, once a folder; the
-tab's own not twice) as `RepoReview::outside` when it is not in the tab's
-folders, dropping one with nothing in the scope. Files outside any
-repository are grouped by folder (`RepoReview::git` false) as `Layer::File`:
-their lines as they are now, all unchanged, since nothing tells what they
-were. (`read_tab` is all of that for an AI tab and its entries: the link's
-review and the TUI's use it too.) For every repository `Repo::head_at` finds in the reflog
-where HEAD was when the turn's (or session's) first prompt was sent,
-`commits_since` the commits after it and which the upstream has; with the
-status, every change goes into one of four layers (not staged, staged,
-committed, pushed), each with its diff. Its actions are Git commands
+`ai_review.rs`, a child module of the AI view.
+
+**Turn snapshots.** As a turn begins the keeper records the repositories as
+they are (`server/snapshots.rs`): every message it sends goes through
+`ai_send_as` (the user's, a queued one, Send Anyway, an edit or branch, Shed's
+own note), which calls `ai_snapshot` just before writing it to Claude Code;
+a turn Claude Code starts by itself (`ai_event` sees it go from idle to busy:
+a wake-up, background work finishing) does too. `ai_snapshot` pushes a
+`TurnSnapshot` (`at`, the message's `uuid` or none, the session, `prompt`:
+began with an `Entry::User`, `first`: the session's first message) marked
+`pending` onto `AiTab.snapshots` and broadcasts the tree, then on a blocking
+task finds the repositories of the tab's folders and of every file the
+session edited or folder it went into so far (`shed_ai::touched`), and for
+each `shed_git::Repo::snapshot`: a temporary index file (`GIT_INDEX_FILE` in
+a temp folder, a copy of `git rev-parse --git-path index`, else `read-tree
+HEAD`), `git add -u`, the untracked files not ignored (`ls-files --others
+--exclude-standard`) added by `--pathspec-from-file` (literal pathspecs),
+skipping files over 50 MB and giving up past 10 000 untracked files or
+500 MB of them, then `git write-tree`; every `git` is killed at the deadline
+(`SNAPSHOT_TIME`, 5 s for all repositories), and one not taken is left out
+of the record. The user's index, refs and config are never touched; the
+blobs and trees written are unreferenced objects, which `git gc` prunes
+after its grace period (two weeks by default). The record gets each
+repository's root, HEAD (empty before a commit) and tree, `pending` off, and
+the bench is saved (`SavedAi.snapshots`, pending ones never). The message
+does not wait for it (Claude takes seconds before it changes anything; a
+review read meanwhile says the snapshot is still being taken). A tab keeps
+the last `AiTab::SNAPSHOTS_KEPT` (50) and, besides, the
+`FIRST_SNAPSHOTS_KEPT` (20) latest sessions' first ones (`keep_snapshot`);
+a duplicated tab copies them.
+
+**Reading the review.** `shed_review::plan` (cheap, on the UI thread) finds
+where the scope starts: This session at its first `Entry::User`, This turn
+at the last one, or at a later turn Claude began by itself (a non-prompt
+snapshot of the shown session, its entries from the first one with a time
+since). The snapshot of a message is found by its uuid, else by its time
+(within 5 s: a copy of a session may give its messages new ids). The plan
+also holds the scope's tool calls' `touched` (from `shed_ai::touched`: the
+files of Edit, MultiEdit, Write and NotebookEdit, a sub-agent's too, failed
+ones left out; the folders Bash commands went into, `cd`, `pushd`, `git -C`;
+whether any command ran). `read_plan` (blocking, off the UI thread; `read_tab`
+is both, which the link and the TUI use) reads each repository of the tab's
+folders, then each repository the scope's tool calls edited files in (`git
+rev-parse --show-toplevel` once a folder; `RepoReview::outside` when not in
+the tab's folders); a repository only gone into is not read. One with a
+snapshot from the scope's start (its tree object still there) is read by
+`read_since`: a snapshot of now the same way, `git diff-tree -r -M
+--name-status` between the two trees, both versions of each file at once
+(`Repo::blobs`, `cat-file --batch`), and its layer from `git status` now
+(worktree differs: not staged; index: staged; else committed in the newest
+commit since that changed it, `commit_paths`, or pushed). One `Change` per
+file, from then to now; `patchable` when the diff starts where its layer
+applies (the index, or HEAD), so hunk actions stay right. Commits since are
+`commits_since(base head)`; their files show once. A file none of the
+scope's edits touched is `Change::meanwhile` and goes in its repository's
+group of changes made meanwhile (`Found::commands` names it "maybe by a
+command"). A repository without a snapshot (older turns, `Fallback::Older`;
+a snapshot missing or pruned, `Missing`; still being taken, `Pending`;
+one first edited mid-turn) lists only the files the session edited
+(`RepoReview::only_edited`), with commits since the scope's time by the
+reflog (`Repo::head_at`): every commit for the tab's own repositories,
+those with edited files elsewhere. `Found::note` is what the review says
+then. Files outside any repository are grouped by folder
+(`RepoReview::git` false) as `Layer::File`: their lines as they are now, all
+unchanged, since nothing tells what they were. Every change goes into one of
+four layers (not staged, staged, committed, pushed), each with its diff.
+Its actions are Git commands
 (`apply` for hunks, `undo_commits` = `reset --soft`, `revert_staged` =
 `revert --no-commit`). Viewed marks are `AiTab.viewed`: a key per change and an
 FNV hash of its texts, so a change that differs since is not viewed. The
 list is `shed_review::list`: `Found::rows` lays it out as rows (each
 repository's node, then its layers' headings, commits and files, flat or by
-folder), leaving out what is closed; `ai_review.rs` draws them in a
+folder, then its group of changes made meanwhile, `Row::Meanwhile`, with its
+own layers' headings; a commit whose files are all in that group is listed
+there), leaving out what is closed; `ai_review.rs` draws them in a
 `uniform_list` (every row one height, only those on screen built), the
 cursor on a change (`selected`) or a repository's or folder's row
 (`heading`, its key), and `fix_review_cursor` moves it off a change a
 closed row hides (`list::hidden_under`). What is closed is
 `AiTab.review_closed`: repositories by root (`Found::repo_key`), folders by
 root, layer and folder (`folder_key`), so it holds as the review is read
-again; the window sends all of it (`AiChange::ReviewClosed`, at most
+again, and, the other way round, the groups of changes made meanwhile that
+are open (`meanwhile_key`; closed until then); the window sends all of it (`AiChange::ReviewClosed`, at most
 `AiTab::REVIEW_CLOSED_KEPT`) and the bench saves it. Another workspace's
 review keeps it in the window only (`AiView::set_ai` leaves it be); the
 web and Android apps keep theirs for the browser tab's session or while
 the app runs. The
 header's Conversation | Review switch (`AiView::render_switch`) shows how many
-changes there are: `count_review` reads the review in the background in the
+of the session's own changes there are (`Found::own`; those made meanwhile
+are not counted, nor in Explain All or the viewed count): `count_review` reads the review in the background in the
 last scope shown when a conversation is shown and when a turn ends, and
 every read of the review sets it too.
 
@@ -1788,7 +1842,9 @@ conversation's pictures with `AiPicture`; uploads attached files (and a
 draft's pictures) with `AiUpload` as they are attached, putting the path
 there in the prompt; and reads the review with `AiReview` (the whole
 session; the turn's scope is greyed out), converted to the
-`shed_review::Found` the review draws, with that workspace's Viewed marks
+`shed_review::Found` the review draws (changes made meanwhile by
+`ReviewChange::meanwhile`, `Review::commands` and `Review::fallback`, as the
+web and Android apps get them too), with that workspace's Viewed marks
 and explanations beside it (`Marks`; changed with `AiSetViewed`,
 `AiExplain`); the review's Git actions are hidden there. `pick_folder`
 opens `folder_browser.rs`, a small window over `Browse`. What another

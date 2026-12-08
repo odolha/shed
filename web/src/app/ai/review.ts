@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import type { AskTurn, Review, ReviewChange, ReviewRepo } from '../../api/gen/api';
 import { errorText, isFailure } from '../../api/errors';
@@ -13,11 +14,13 @@ import { AskThread } from './ask-thread';
 /**
  * What Claude changed, for review: each change with Viewed, Why and its
  * diff; Ask opens a side conversation about a change's file, or about all.
+ * Files that changed meanwhile, not by the session, are a group of their
+ * own under each repository, closed at first and not counted.
  */
 @Component({
   selector: 'shed-ai-review',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TPipe, Icon, Menu, MenuTrigger, DiffView, AskThread],
+  imports: [NgTemplateOutlet, TPipe, Icon, Menu, MenuTrigger, DiffView, AskThread],
   template: `
     <header class="head">
       <h2 class="grow">{{ 'ai.review.title' | t }}</h2>
@@ -46,6 +49,9 @@ import { AskThread } from './ask-thread';
         </shed-menu>
       }
     </header>
+    @if (!loading() && fallbackKey(); as note) {
+      <div class="note small"><shed-icon name="alert" />{{ note | t }}</div>
+    }
     <div class="body">
       @if (loading()) {
         <div class="empty">{{ 'common.loading' | t }}</div>
@@ -93,53 +99,24 @@ import { AskThread } from './ask-thread';
               </span>
             </h3>
             @if (!isClosed(repo)) {
-              @for (c of repo.changes; track c.key) {
-                <article class="change card" [class.viewed]="c.viewed">
-                  <header class="row">
-                    <button class="icon-btn small" (click)="toggle(c.key)" [attr.aria-expanded]="isOpen(c)">
-                      <shed-icon [name]="isOpen(c) ? 'chevron-down' : 'chevron-right'" />
+              @for (c of own(repo); track c.key) {
+                <ng-container *ngTemplateOutlet="change; context: { $implicit: c }" />
+              }
+              @if (meanwhile(repo); as others) {
+                @if (others.length) {
+                  <div class="meanwhile">
+                    <button class="meanwhile-toggle small" (click)="toggleMeanwhile(repo)" [attr.aria-expanded]="isMeanwhileOpen(repo)">
+                      <shed-icon [name]="isMeanwhileOpen(repo) ? 'chevron-down' : 'chevron-right'" />
+                      <span class="grow">{{ (review()?.commands ? 'ai.review.meanwhileCommand' : 'ai.review.meanwhile') | t }}</span>
+                      <span class="dim">{{ others.length }}</span>
                     </button>
-                    <span class="status mono" [attr.data-s]="c.status">{{ c.status }}</span>
-                    <span class="mono ellipsis grow">{{ c.path }}</span>
-                    <span class="chip">{{ layerName(c.layer) | t }}</span>
-                    @if (canChange()) {
-                      <button class="btn ghost small" [disabled]="explaining()" (click)="explain([c.key])">
-                        {{ 'ai.review.explain' | t }}
-                      </button>
+                    @if (isMeanwhileOpen(repo)) {
+                      @for (c of others; track c.key) {
+                        <ng-container *ngTemplateOutlet="change; context: { $implicit: c }" />
+                      }
                     }
-                    @if (canChange() || c.thread?.length) {
-                      <button class="btn ghost small" [class.on]="asking() === c.key" (click)="toggleAsk(c.key)">
-                        {{ 'ai.ask.ask' | t }}
-                        @if (c.thread?.length; as n) {
-                          <span class="chip accent">{{ n }}</span>
-                        }
-                      </button>
-                    }
-                    <label class="check small">
-                      <input type="checkbox" [checked]="c.viewed" [disabled]="!canChange()" (change)="setViewed(c, !c.viewed)" />
-                      {{ 'ai.review.viewedBox' | t }}
-                    </label>
-                  </header>
-                  @if (c.explanation) {
-                    <div class="why"><strong>{{ 'ai.review.why' | t }}</strong> {{ c.explanation }}</div>
-                  }
-                  @if (asking() === c.key) {
-                    <shed-ask-thread
-                      [workspace]="workspace()"
-                      [tab]="tab()"
-                      [about]="c.key"
-                      [label]="c.path"
-                      [turns]="c.thread ?? []"
-                      [canChange]="canChange()"
-                      (asked)="addTurn(c, $event)"
-                      (cleared)="clearThread(c)"
-                      (closed)="asking.set(null)"
-                    />
-                  }
-                  @if (isOpen(c)) {
-                    <shed-diff [diff]="c.diff" />
-                  }
-                </article>
+                  </div>
+                }
               }
             }
           </section>
@@ -148,6 +125,54 @@ import { AskThread } from './ask-thread';
         }
       }
     </div>
+    <ng-template #change let-c>
+      <article class="change card" [class.viewed]="c.viewed">
+        <header class="row">
+          <button class="icon-btn small" (click)="toggle(c.key)" [attr.aria-expanded]="isOpen(c)">
+            <shed-icon [name]="isOpen(c) ? 'chevron-down' : 'chevron-right'" />
+          </button>
+          <span class="status mono" [attr.data-s]="c.status">{{ c.status }}</span>
+          <span class="mono ellipsis grow">{{ c.path }}</span>
+          <span class="chip">{{ layerName(c.layer) | t }}</span>
+          @if (canChange()) {
+            <button class="btn ghost small" [disabled]="explaining()" (click)="explain([c.key])">
+              {{ 'ai.review.explain' | t }}
+            </button>
+          }
+          @if (canChange() || c.thread?.length) {
+            <button class="btn ghost small" [class.on]="asking() === c.key" (click)="toggleAsk(c.key)">
+              {{ 'ai.ask.ask' | t }}
+              @if (c.thread?.length; as n) {
+                <span class="chip accent">{{ n }}</span>
+              }
+            </button>
+          }
+          <label class="check small">
+            <input type="checkbox" [checked]="c.viewed" [disabled]="!canChange()" (change)="setViewed(c, !c.viewed)" />
+            {{ 'ai.review.viewedBox' | t }}
+          </label>
+        </header>
+        @if (c.explanation) {
+          <div class="why"><strong>{{ 'ai.review.why' | t }}</strong> {{ c.explanation }}</div>
+        }
+        @if (asking() === c.key) {
+          <shed-ask-thread
+            [workspace]="workspace()"
+            [tab]="tab()"
+            [about]="c.key"
+            [label]="c.path"
+            [turns]="c.thread ?? []"
+            [canChange]="canChange()"
+            (asked)="addTurn(c, $event)"
+            (cleared)="clearThread(c)"
+            (closed)="asking.set(null)"
+          />
+        }
+        @if (isOpen(c)) {
+          <shed-diff [diff]="c.diff" />
+        }
+      </article>
+    </ng-template>
   `,
   styles: `
     :host {
@@ -256,6 +281,35 @@ import { AskThread } from './ask-thread';
     shed-diff {
       margin-top: 6px;
     }
+    .note {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-bottom: 1px solid var(--divider);
+      color: var(--text-dim);
+    }
+    .meanwhile {
+      margin: 4px 0 8px;
+    }
+    .meanwhile-toggle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      padding: 4px;
+      border: 0;
+      border-radius: 4px;
+      background: none;
+      color: var(--text-dim);
+      font: inherit;
+      font-style: italic;
+      cursor: pointer;
+      text-align: left;
+    }
+    .meanwhile-toggle:hover {
+      background: var(--hover);
+    }
   `,
 })
 export class AiReviewView {
@@ -279,8 +333,11 @@ export class AiReviewView {
   private readonly opened = signal<Map<string, boolean>>(new Map());
   /** Repositories closed (by root): remembered for the browser tab's session. */
   protected readonly closed = signal<Set<string>>(new Set());
+  /** Repositories whose changes made meanwhile are shown (closed at first). */
+  protected readonly meanwhileOpen = signal<Set<string>>(new Set());
 
-  protected readonly all = computed<ReviewChange[]>(() => (this.review()?.repos ?? []).flatMap((r) => r.changes));
+  /** The session's own changes (not those made meanwhile). */
+  protected readonly all = computed<ReviewChange[]>(() => (this.review()?.repos ?? []).flatMap((r) => this.own(r)));
   protected readonly keys = computed(() => this.all().map((c) => c.key));
   protected readonly viewedCount = computed(() => this.all().filter((c) => c.viewed).length);
 
@@ -300,6 +357,40 @@ export class AiReviewView {
   /** A repository's (or folder's) name: the last part of its path. */
   protected name(repo: ReviewRepo): string {
     return repo.root.replace(/\/+$/, '').split('/').pop() || repo.root;
+  }
+
+  /** A repository's changes made by the session… */
+  protected own(repo: ReviewRepo): ReviewChange[] {
+    return repo.changes.filter((c) => !c.meanwhile);
+  }
+
+  /** …and those made meanwhile, not by it. */
+  protected meanwhile(repo: ReviewRepo): ReviewChange[] {
+    return repo.changes.filter((c) => c.meanwhile);
+  }
+
+  protected isMeanwhileOpen(repo: ReviewRepo): boolean {
+    return this.meanwhileOpen().has(repo.root);
+  }
+
+  protected toggleMeanwhile(repo: ReviewRepo): void {
+    const next = new Set(this.meanwhileOpen());
+    if (!next.delete(repo.root)) next.add(repo.root);
+    this.meanwhileOpen.set(next);
+  }
+
+  /** Why only the files Claude edited are shown, when they are: a key to translate. */
+  protected fallbackKey(): string | null {
+    switch (this.review()?.fallback) {
+      case 'older':
+        return 'ai.review.fallbackOlder';
+      case 'missing':
+        return 'ai.review.fallbackMissing';
+      case 'pending':
+        return 'ai.review.fallbackPending';
+      default:
+        return null;
+    }
   }
 
   protected isClosed(repo: ReviewRepo): boolean {
@@ -330,7 +421,8 @@ export class AiReviewView {
   protected counts(repo: ReviewRepo): { changes: number; added: number; removed: number; viewed: number } {
     let added = 0;
     let removed = 0;
-    for (const c of repo.plain ? [] : repo.changes) {
+    const own = this.own(repo);
+    for (const c of repo.plain ? [] : own) {
       for (const h of c.diff.hunks) {
         for (const l of h.lines) {
           if (l.kind === 'added') added++;
@@ -338,7 +430,7 @@ export class AiReviewView {
         }
       }
     }
-    return { changes: repo.changes.length, added, removed, viewed: repo.changes.filter((c) => c.viewed).length };
+    return { changes: own.length, added, removed, viewed: own.filter((c) => c.viewed).length };
   }
 
   protected tilde(p: string): string {
@@ -393,7 +485,7 @@ export class AiReviewView {
   }
 
   protected toggle(key: string): void {
-    const c = this.all().find((x) => x.key === key);
+    const c = (this.review()?.repos ?? []).flatMap((r) => r.changes).find((x) => x.key === key);
     if (!c) return;
     const open = this.isOpen(c);
     this.opened.update((m) => new Map(m).set(key, !open));
@@ -406,7 +498,7 @@ export class AiReviewView {
     try {
       const review = await this.store.call(this.workspace(), { type: 'AiReview', content: { tab: this.tab() } }, 'Review', 60_000);
       this.review.set(review);
-      this.count.emit(review.repos.reduce((n, r) => n + r.changes.length, 0));
+      this.count.emit(review.repos.reduce((n, r) => n + this.own(r).length, 0));
     } catch (e) {
       if (isFailure(e, 'unsupported')) this.unsupported.set(true);
       else this.error.set(errorText(e));

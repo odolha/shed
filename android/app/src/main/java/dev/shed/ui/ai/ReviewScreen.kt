@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import dev.shed.api.DiffLineKind
 import dev.shed.ui.bench.MenuItem
@@ -99,8 +100,10 @@ fun ReviewScreen(nav: NavController, ws: String, tab: String) {
 /**
  * What Claude changed in the tab's repositories (and elsewhere): diffs,
  * Viewed marks, explanations, and Ask: a side conversation about a
- * change's file or all of them. [onCount] hears how many changes there are
- * each time it is read.
+ * change's file or all of them. Files that changed meanwhile, not by the
+ * session, are a group of their own under each repository, closed at first
+ * and not counted. [onCount] hears how many changes (of the session's own)
+ * there are each time it is read.
  */
 @Composable
 fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount: (Int) -> Unit = {}) {
@@ -125,6 +128,8 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
         closed = roots
         ReviewClosed.set(ws, tab, roots)
     }
+    // Repositories whose changes made meanwhile are shown (closed at first).
+    var meanwhileOpen by remember(ws, tab) { mutableStateOf(emptySet<String>()) }
     var menu by remember { mutableStateOf(false) }
     val unsupported = stringResource(R.string.review_explain_unsupported)
 
@@ -133,7 +138,7 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
             val r = (session.socket.call(ws, Call.AiReview(TabOnly(tab)), 60_000) as? Reply.Review)?.content
             review = r
             error = null
-            if (r != null) onCount(r.repos.sumOf { it.changes.size })
+            if (r != null) onCount(r.repos.sumOf { own(it).size })
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             error = errorText(context, e)
@@ -167,7 +172,49 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
         }
     }
 
-    val all = review?.repos.orEmpty().flatMap { it.changes }
+    // The session's own changes (not those made meanwhile).
+    val all = review?.repos.orEmpty().flatMap { own(it) }
+    // A change: Viewed, its path and layer, Explain and Ask; tapped, its diff.
+    val changeItem: @Composable (ReviewChange) -> Unit = { change ->
+        Column {
+            Row(
+                Modifier.fillMaxWidth().clickable { open[change.key] = open[change.key] != true }.padding(start = 4.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(change.viewed, if (canChange) ({ setViewed(change, it) }) else null)
+                Text(change.status, fontFamily = Mono, color = statusColor(change.status), modifier = Modifier.width(18.dp))
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Text(change.path, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(layerName(change.layer), color = shed.textDim, style = MaterialTheme.typography.bodySmall)
+                }
+                if (canChange) {
+                    TextButton(enabled = explaining[change.key] != true, onClick = { explain(listOf(change.key)) }) {
+                        Text(stringResource(if (explaining[change.key] == true) R.string.review_explaining else R.string.review_explain))
+                    }
+                }
+                val asked = change.thread.orEmpty().size
+                if (canChange || asked > 0) {
+                    TextButton(onClick = { asking = if (asking == change.key) null else change.key }) {
+                        Text(if (asked > 0) stringResource(R.string.ask_n, asked) else stringResource(R.string.ask))
+                    }
+                }
+            }
+            if (asking == change.key) {
+                AskThread(ws, tab, change.key, change.path, change.thread.orEmpty(), canChange, onChanged = { refresh++ }) { asking = null }
+            }
+            (explained[change.key] ?: change.explanation)?.let {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                        .background(shed.accent.copy(alpha = 0.08f)).padding(10.dp),
+                ) {
+                    Text(stringResource(R.string.review_why), color = shed.accent, style = MaterialTheme.typography.labelSmall)
+                    MarkdownView(it)
+                }
+            }
+            if (open[change.key] == true) DiffView(change.diff)
+        }
+
+    }
     Column(modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -212,10 +259,14 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
             }
         }
         val r = review
+        // Without a snapshot from the session's start, less is shown: said so.
+        fallbackNote(r?.fallback)?.let {
+            Text(it, color = shed.textDim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.fillMaxWidth().background(shed.accent.copy(alpha = 0.06f)).padding(horizontal = 16.dp, vertical = 6.dp))
+        }
         when {
             r == null && error != null -> EmptyNote(error!!)
             r == null -> Loading()
-            all.isEmpty() -> EmptyNote(stringResource(R.string.review_none))
+            r.repos.all { it.changes.isEmpty() } -> EmptyNote(stringResource(R.string.review_none))
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
                 if (asking == ALL) {
                     item(key = "ask-all") {
@@ -229,44 +280,16 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
                         RepoRow(repo, home, shut) { setClosed(if (shut) closed - repo.root else closed + repo.root) }
                     }
                     if (shut) continue
-                    items(repo.changes, key = { it.key }) { change ->
-                        Column {
-                            Row(
-                                Modifier.fillMaxWidth().clickable { open[change.key] = open[change.key] != true }.padding(start = 4.dp, end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(change.viewed, if (canChange) ({ setViewed(change, it) }) else null)
-                                Text(change.status, fontFamily = Mono, color = statusColor(change.status), modifier = Modifier.width(18.dp))
-                                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                                    Text(change.path, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(layerName(change.layer), color = shed.textDim, style = MaterialTheme.typography.bodySmall)
-                                }
-                                if (canChange) {
-                                    TextButton(enabled = explaining[change.key] != true, onClick = { explain(listOf(change.key)) }) {
-                                        Text(stringResource(if (explaining[change.key] == true) R.string.review_explaining else R.string.review_explain))
-                                    }
-                                }
-                                val asked = change.thread.orEmpty().size
-                                if (canChange || asked > 0) {
-                                    TextButton(onClick = { asking = if (asking == change.key) null else change.key }) {
-                                        Text(if (asked > 0) stringResource(R.string.ask_n, asked) else stringResource(R.string.ask))
-                                    }
-                                }
+                    items(own(repo), key = { it.key }) { change -> changeItem(change) }
+                    val others = meanwhile(repo)
+                    if (others.isNotEmpty()) {
+                        val shown = repo.root in meanwhileOpen
+                        item(key = "meanwhile-" + repo.root) {
+                            MeanwhileRow(r.commands == true, others.size, shown) {
+                                meanwhileOpen = if (shown) meanwhileOpen - repo.root else meanwhileOpen + repo.root
                             }
-                            if (asking == change.key) {
-                                AskThread(ws, tab, change.key, change.path, change.thread.orEmpty(), canChange, onChanged = { refresh++ }) { asking = null }
-                            }
-                            (explained[change.key] ?: change.explanation)?.let {
-                                Column(
-                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-                                        .background(shed.accent.copy(alpha = 0.08f)).padding(10.dp),
-                                ) {
-                                    Text(stringResource(R.string.review_why), color = shed.accent, style = MaterialTheme.typography.labelSmall)
-                                    MarkdownView(it)
-                                }
-                            }
-                            if (open[change.key] == true) DiffView(change.diff)
                         }
+                        if (shown) items(others, key = { it.key }) { change -> changeItem(change) }
                     }
                 }
             }
@@ -395,6 +418,46 @@ private fun layerName(layer: String): String = when (layer) {
     else -> stringResource(R.string.review_in_commit, layer.take(8))
 }
 
+/** A repository's changes made by the session… */
+internal fun own(repo: ReviewRepo): List<ReviewChange> = repo.changes.filter { it.meanwhile != true }
+
+/** …and those made meanwhile, not by it. */
+internal fun meanwhile(repo: ReviewRepo): List<ReviewChange> = repo.changes.filter { it.meanwhile == true }
+
+/** Why only the files Claude edited are shown, when they are. */
+@Composable
+private fun fallbackNote(fallback: String?): String? = when (fallback) {
+    "older" -> stringResource(R.string.review_fallback_older)
+    "missing" -> stringResource(R.string.review_fallback_missing)
+    "pending" -> stringResource(R.string.review_fallback_pending)
+    else -> null
+}
+
+/**
+ * A repository's group of changes made meanwhile, not by the session (by
+ * its commands, maybe, when it ran some): tapped, it opens or closes.
+ */
+@Composable
+private fun MeanwhileRow(commands: Boolean, count: Int, open: Boolean, onToggle: () -> Unit) {
+    val shed = LocalShed.current
+    val state = stringResource(if (open) R.string.review_open else R.string.review_closed)
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp).semantics { stateDescription = state },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = shed.textDim, modifier = Modifier.size(18.dp))
+        HSpace(4)
+        Text(
+            stringResource(if (commands) R.string.review_meanwhile_command else R.string.review_meanwhile),
+            color = shed.textDim,
+            fontStyle = FontStyle.Italic,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        Text(count.toString(), color = shed.textDim, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 /** Repositories closed in each tab's review (by root), while the app runs. */
 internal object ReviewClosed {
     private val kept = HashMap<String, Set<String>>()
@@ -410,9 +473,11 @@ internal object ReviewClosed {
 internal data class RepoCounts(val changes: Int, val added: Int, val removed: Int, val viewed: Int)
 
 internal fun repoCounts(repo: ReviewRepo): RepoCounts {
-    // Files outside Git have nothing they are compared with.
-    val lines = if (repo.plain == true) emptyList() else repo.changes.flatMap { c -> c.diff.hunks.flatMap { it.lines } }
-    return RepoCounts(repo.changes.size, lines.count { it.kind == DiffLineKind.Added }, lines.count { it.kind == DiffLineKind.Removed }, repo.changes.count { it.viewed })
+    // The session's own: not those made meanwhile. Files outside Git have
+    // nothing they are compared with.
+    val mine = own(repo)
+    val lines = if (repo.plain == true) emptyList() else mine.flatMap { c -> c.diff.hunks.flatMap { it.lines } }
+    return RepoCounts(mine.size, lines.count { it.kind == DiffLineKind.Added }, lines.count { it.kind == DiffLineKind.Removed }, mine.count { it.viewed })
 }
 
 /**

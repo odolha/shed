@@ -408,14 +408,47 @@ pub struct AiTab {
     /// follows. Set by the keeper only, never saved.
     pub resume_agents_default: bool,
     /// What is closed in the review's list: repositories (by root) and
-    /// folders (`shed_review::Found::repo_key`, `folder_key`), oldest first.
+    /// folders (`shed_review::Found::repo_key`, `folder_key`), oldest first;
+    /// and, the other way round, the "changed meanwhile" groups opened
+    /// (closed until then: `shed_review::Found::meanwhile_key`).
     pub review_closed: Vec<String>,
+    /// The repositories as each turn began, oldest first: what the review
+    /// compares with (`shed_review`). Taken by the keeper as a turn starts;
+    /// saved with the bench, the session's first turns and the last
+    /// `SNAPSHOTS_KEPT`.
+    pub snapshots: Vec<TurnSnapshot>,
 }
 
 impl AiTab {
     /// At most this many closed repositories and folders of the review
     /// are kept (`review_closed`): those long gone do not pile up.
     pub const REVIEW_CLOSED_KEPT: usize = 500;
+
+    /// At most this many turns' snapshots are kept (`snapshots`)…
+    pub const SNAPSHOTS_KEPT: usize = 50;
+    /// …and besides them, at most this many of sessions' first turns (each
+    /// session's review starts there).
+    pub const FIRST_SNAPSHOTS_KEPT: usize = 20;
+
+    /// Keeps a turn's snapshot, the oldest let go past what is kept (a
+    /// session's first turn kept longer).
+    pub fn keep_snapshot(&mut self, snapshot: TurnSnapshot) {
+        self.snapshots.push(snapshot);
+        let n = self.snapshots.len();
+        let firsts = self.snapshots.iter().filter(|s| s.first).count();
+        let mut seen_firsts = 0;
+        let mut index = 0;
+        self.snapshots.retain(|s| {
+            let recent = index + Self::SNAPSHOTS_KEPT >= n;
+            index += 1;
+            if s.first {
+                seen_firsts += 1;
+                recent || seen_firsts + Self::FIRST_SNAPSHOTS_KEPT > firsts
+            } else {
+                recent
+            }
+        });
+    }
 
     /// The spending stop in force: the tab's own, else shed.toml's.
     pub fn spend_stop(&self) -> SpendStop {
@@ -427,6 +460,47 @@ impl AiTab {
     pub fn resumes_agents(&self) -> bool {
         self.resume_agents.unwrap_or(self.resume_agents_default)
     }
+}
+
+/// The repositories as a turn began (`AiTab::snapshots`): each one's
+/// commit and a tree of its whole working folder, the review's starting
+/// point for the turn (or the session, from its first turn).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TurnSnapshot {
+    /// When the turn began (Unix seconds): its message's time.
+    pub at: u64,
+    /// The message's id (as sent to Claude Code, which keeps it); empty for a
+    /// turn Claude started by itself.
+    pub uuid: String,
+    /// The session, when it was named by then (empty when not).
+    pub session: String,
+    /// The turn began with the user's message (an `Entry::User` in the
+    /// conversation); else Claude began it by itself (a wake-up, background
+    /// work finishing) or Shed's own note did.
+    pub prompt: bool,
+    /// The session's first message (kept longer: the session's review
+    /// starts there).
+    pub first: bool,
+    /// Still being taken (never saved).
+    pub pending: bool,
+    /// Each repository's state; one that could not be taken in time is not
+    /// there.
+    pub repos: Vec<RepoSnapshot>,
+}
+
+/// A repository as a turn began.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepoSnapshot {
+    /// Its root (as `git rev-parse --show-toplevel` says).
+    pub root: PathBuf,
+    /// HEAD's commit; empty before the first commit.
+    pub head: String,
+    /// A tree of the whole working folder: tracked files and untracked ones
+    /// not ignored, as they were (Git objects nothing refers to: `git gc`
+    /// may drop them after a while).
+    pub tree: String,
 }
 
 /// A background agent the spending stop stopped (with Claude Code's
@@ -773,6 +847,8 @@ impl Tab {
                 resume_agents_default: a.resume_agents_default,
                 // An unstarted fork's copy forks the same session.
                 fork_of: a.session.clone().or_else(|| a.fork_of.clone()),
+                // Its turns, copied with it, are reviewed from the same places.
+                snapshots: a.snapshots.iter().filter(|s| !s.pending).cloned().collect(),
                 ..Default::default()
             })),
             TabKind::Remote(r) => TabKind::Remote(RemoteTab { host: r.host.clone(), id: id.to_string() }),
@@ -1319,6 +1395,21 @@ mod tests {
         assert_eq!(shed.benches.len(), 1);
         assert_eq!(shed.benches[0].tabs[0].id, tab);
         assert_eq!(shed.benches[0].active_tab, tab);
+    }
+
+    #[test]
+    fn turn_snapshots_are_kept_within_bounds_sessions_first_turns_longer() {
+        let mut ai = AiTab::default();
+        let turn = |at: u64, first: bool| TurnSnapshot { at, first, prompt: true, ..Default::default() };
+        // A session's first turn every tenth.
+        for at in 0..300u64 {
+            ai.keep_snapshot(turn(at, at % 10 == 0));
+        }
+        let kept: Vec<u64> = ai.snapshots.iter().map(|s| s.at).collect();
+        assert_eq!(ai.snapshots.len(), AiTab::SNAPSHOTS_KEPT + AiTab::FIRST_SNAPSHOTS_KEPT - 5, "{kept:?}");
+        // The last ones, and the latest sessions' first turns before them, oldest first.
+        assert_eq!(kept[..AiTab::FIRST_SNAPSHOTS_KEPT - 5], (0..15).map(|n| 100 + n * 10).collect::<Vec<_>>());
+        assert_eq!(kept[AiTab::FIRST_SNAPSHOTS_KEPT - 5..], (250..300).collect::<Vec<_>>());
     }
 
     #[test]

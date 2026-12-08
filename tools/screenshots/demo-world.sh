@@ -161,15 +161,21 @@ printf '[package]\nname = "api"\nversion = "0.4.0"\nedition = "2024"\n' > "$api/
   printf 'pub fn archive(&self, id: u64) {}\n' >> src/db.rs && touch src/archive.rs )
 printf '# Setup\n\nInstall the tools, then run `./dev.sh`.\n' > "$docs/guides/setup.md"
 # The docs as Claude left them after the session: from before it, a pushed
-# commit; in it, one pushed and one not, a staged change and one not staged
-# (for the review). Git's record of the first is backdated to before the session.
+# commit; in its first turn, one pushed; in the second, one committed and a
+# change not staged on top; and a change someone else staged meanwhile (for
+# the review). Git's record of the first is backdated to before the session.
+# As each turn began, the keeper's snapshot of the folder (`snap`: HEAD and
+# a tree of every file, made with a temporary index, as Shed makes them).
+snap() { local idx; idx=$(mktemp -u); cp .git/index "$idx" && GIT_INDEX_FILE=$idx git add -A && echo "$(git rev-parse HEAD) $(GIT_INDEX_FILE=$idx git write-tree)"; rm -f "$idx"; }
 mkdir -p "$root/remotes" && git init -q --bare -b main "$root/remotes/docs.git"
 printf '# Introduction\n\nWhat the board is, and who it is for.\n' > "$docs/guides/intro.md"
 ( cd "$docs" && git init -q -b main && git config user.email you@shed && git config user.name you &&
   git remote add origin "$root/remotes/docs.git" && git add -A && git commit -qm "Guides" && git push -q -u origin main 2>/dev/null &&
   old=$(( $(date +%s) - 7200 )) && sed -i -E "s/> [0-9]+ ([+-][0-9]{4})/> $old \1/" .git/logs/HEAD .git/logs/refs/heads/main &&
+  snap > "$root/snap-1" &&
   printf '# Setup\n\n## 1. Get the code\n\n```sh\ngit clone git@example.com:you/board.git\n```\n\n## 2. Install the tools\n\nNode 22 and Rust, pinned in `rust-toolchain.toml`.\n\n## 3. Run it\n\n`./dev.sh` starts the API and the web app.\n' > guides/setup.md &&
   git commit -qam "Walk new contributors through the setup" && git push -q 2>/dev/null &&
+  snap > "$root/snap-2" &&
   printf '\n## Troubleshooting\n\n- **Port 5173 in use**: `lsof -i :5173`, then stop it.\n- **Old Node**: `node -v` should say 22.\n' >> guides/setup.md &&
   git commit -qam "Add troubleshooting to the setup guide" &&
   printf '# Introduction\n\nWhat the board is, who it is for, and where to start.\n' > guides/intro.md && git add guides/intro.md &&
@@ -185,20 +191,20 @@ mkdir -p "$site" && printf '# Changelog\n\n- Faster startup.\n' > "$site/CHANGEL
 
 # A Claude Code session for the docs bench's AI tab, as Claude Code keeps them
 # (in this demo home, so no real session is touched).
-session=$(uuid)
+session=$(uuid) said1=$(uuid) said2=$(uuid)
 mkdir -p "$home/.claude/projects/$(printf '%s' "$docs" | tr -c 'a-zA-Z0-9\n' '-')"
-python3 - "$home/.claude/projects/$(printf '%s' "$docs" | tr -c 'a-zA-Z0-9\n' '-')/$session.jsonl" "$session" "$docs" <<'PY'
+python3 - "$home/.claude/projects/$(printf '%s' "$docs" | tr -c 'a-zA-Z0-9\n' '-')/$session.jsonl" "$session" "$docs" "$said1" "$said2" <<'PY'
 import json, sys, time, uuid
-out, sid, folder = sys.argv[1], sys.argv[2], sys.argv[3]
+out, sid, folder, said1, said2 = sys.argv[1:6]
 t = time.time() - 25 * 60
 recs, last = [{"type": "ai-title", "aiTitle": "Setup guide for new contributors", "sessionId": sid}], None
 def stamp():
     global t
     t += 40
     return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
-def add(kind, content, **extra):
+def add(kind, content, id=None, **extra):
     global last
-    u = str(uuid.uuid4())
+    u = id or str(uuid.uuid4())
     msg = {"role": kind, "content": content}
     if kind == "assistant":
         msg.update({"id": "msg_" + u[:8], "model": "claude-opus-5-5", "usage": {"input_tokens": 9, "cache_read_input_tokens": 61200, "output_tokens": 420}})
@@ -208,7 +214,7 @@ def tool(name, inp, result):
     tid = "toolu_" + str(uuid.uuid4())[:8]
     add("assistant", [{"type": "tool_use", "id": tid, "name": name, "input": inp}])
     add("user", [{"type": "tool_result", "tool_use_id": tid, "content": result}])
-add("user", "The setup guide only says to run ./dev.sh. Make it walk a new contributor through everything, from cloning to a first change.")
+add("user", "The setup guide only says to run ./dev.sh. Make it walk a new contributor through everything, from cloning to a first change.", id=said1)
 add("assistant", [{"type": "text", "text": "I'll look at what the project needs first."}])
 tool("Bash", {"command": "ls guides && cat guides/setup.md"}, "intro.md\nsetup.md\n# Setup\n\nInstall the tools, then run `./dev.sh`.")
 tool("Read", {"file_path": folder + "/guides/intro.md"}, "1\t# Introduction")
@@ -249,7 +255,8 @@ with open(os.path.join(os.path.dirname(out), sid, "subagents", f"agent-{aid}.met
     json.dump({"agentType": "general-purpose", "description": "Try the setup commands", "toolUseId": atid, "finished": True}, f)
 tool("Edit", {"file_path": folder + "/guides/setup.md", "old_string": "Install the tools, then run `./dev.sh`.", "new_string": "## 1. Get the code\n\n```sh\ngit clone git@example.com:you/board.git\n```\n\n## 2. Install the tools\n\n## 3. Run it"}, "The file guides/setup.md has been updated successfully.")
 add("assistant", [{"type": "text", "text": "The guide now walks through the whole path in four steps:\n\n1. **Get the code**: clone, and the branches that matter.\n2. **Install the tools**: Node 22 and Rust, with the versions pinned in `rust-toolchain.toml`.\n3. **Run it**: `./dev.sh` starts the API and the web app; the board opens at `localhost:5173`.\n4. **Make a first change**: a small, safe one, with how to run the tests before pushing.\n\n| Step | Takes |\n| --- | --- |\n| Clone and install | about 10 minutes |\n| First run | under a minute |\n\nWant me to add a troubleshooting section for the usual first-run problems?"}])
-add("user", "Yes, and keep it short.")
+add("user", "Yes, and keep it short.", id=said2)
+tool("Edit", {"file_path": folder + "/guides/setup.md", "old_string": "`./dev.sh` starts the API and the web app.", "new_string": "`./dev.sh` starts the API and the web app.\n\n## Troubleshooting"}, "The file guides/setup.md has been updated successfully.")
 # (Relative, so the screenshot shows no demo path.)
 tool("Edit", {"file_path": "../site/CHANGELOG.md", "old_string": "- Faster startup.", "new_string": "- A setup guide for new contributors, with troubleshooting.\n- Faster startup."}, "The file CHANGELOG.md has been updated successfully.")
 add("assistant", [{"type": "text", "text": "Added **Troubleshooting** at the end of `guides/setup.md`, with the three things that go wrong most: a port already in use, an old Node, and a missing database. Each says how to tell, and the one command that fixes it."}])
@@ -276,7 +283,12 @@ bench infra amber "~/projects/infra" "$(tab "prod" "0" 'tags = [{ label = "prod"
 # Put aside: parked benches show quieter, and running ones stay listed.
 sed -i 's/^active_tab = 0$/active_tab = 0\nparked = true/' "$root/xdg/data/shed/benches/infra.toml"
 docs_ai=$(uuid)
-bench docs teal "~/projects/docs" "$(tab "guides" "0" ""; pane "~/projects/docs" "clear" "ls guides")$(printf '\n[[tabs]]\nid = "%s"\nactive_pane = 0\n\n[tabs.ai]\nfolder = "~/projects/docs"\nsession = "%s"\nmode = "auto"\n' "$docs_ai" "$session")$(place 0.0 900.0)"
+# The AI tab's snapshots of the docs as its two turns began (`snap`).
+turn() { # message-id head tree first
+  printf '\n[[tabs.ai.snapshots]]\nat = %s\nuuid = "%s"\nsession = "%s"\nprompt = true\nfirst = %s\n\n[[tabs.ai.snapshots.repos]]\nroot = "%s"\nhead = "%s"\ntree = "%s"\n' "$(( $(date +%s) - 1500 ))" "$1" "$session" "$4" "$docs" "$2" "$3"
+}
+read -r head1 tree1 < "$root/snap-1"; read -r head2 tree2 < "$root/snap-2"; rm "$root/snap-1" "$root/snap-2"
+bench docs teal "~/projects/docs" "$(tab "guides" "0" ""; pane "~/projects/docs" "clear" "ls guides")$(printf '\n[[tabs]]\nid = "%s"\nactive_pane = 0\n\n[tabs.ai]\nfolder = "~/projects/docs"\nsession = "%s"\nmode = "auto"\n' "$docs_ai" "$session")$(turn "$said1" "$head1" "$tree1" true; turn "$said2" "$head2" "$tree2" false)$(place 0.0 900.0)"
 sed -i 's/^active_tab = 0$/active_tab = 1\nparked = true/' "$root/xdg/data/shed/benches/docs.toml"
 # The docs bench's bookmarks: files, a folder, and two messages of its session.
 mark() { printf '\n[[bookmarks]]\nid = "%s"\nlabel = "%s"\ncreated = %s\n%b\n' "$(uuid)" "$1" "$now" "$2"; }

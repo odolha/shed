@@ -485,6 +485,9 @@ mod tests {
             }
             panic!("never {what}");
         };
+        // The session wrote it (with no snapshot, the files it edited are reviewed).
+        let wrote = shed_ai::Tool { name: "Write".into(), file: Some(work.join("a.txt").display().to_string()), result: Some("ok".into()), ..Default::default() };
+        view.update(cx, |v, _| v.entries = vec![shed_ai::Entry::Tool(wrote)]);
         cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(super::super::review::Scope::Session, window, cx)));
         wait(cx, "read", &|v| v.review.as_ref().is_some_and(|r| r.found.changes.len() == 1));
         cx.update(|window, cx| view.update(cx, |v, cx| v.open_ask_file(0, window, cx)));

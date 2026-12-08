@@ -425,6 +425,11 @@
     <string name="review_outside">outside this tab\'s folders</string>
     <string name="review_not_git">not in a Git repository</string>
     <string name="review_more">More for the review</string>
+    <string name="review_meanwhile">Changed meanwhile, not by this session</string>
+    <string name="review_meanwhile_command">Changed meanwhile, maybe by a command</string>
+    <string name="review_fallback_older">Older session: only files Claude edited itself are shown</string>
+    <string name="review_fallback_missing">No snapshot of the repositories from the start of this session: only files Claude edited itself are shown</string>
+    <string name="review_fallback_pending">The snapshot of this turn is still being taken: only files Claude edited itself are shown for now</string>
     <string name="review_collapse_all">Collapse All</string>
     <string name="review_expand_all">Expand All</string>
     <string name="review_viewed_short">%1$d/%2$d viewed</string>

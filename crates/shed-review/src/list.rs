@@ -1,9 +1,12 @@
 //! The review's list of changes as rows: each repository (or folder of
 //! files outside Git) a node of its own, closed or open; under it, each
 //! layer's heading (not staged, as they are now, staged, each commit) and
-//! its files, flat or by folder (`[git] tree`). What is closed is kept by
-//! key (`repo_key`, `folder_key`): the same repository or folder stays
-//! closed as the review is read again, and with the tab.
+//! its files, flat or by folder (`[git] tree`); last, its files changed
+//! meanwhile, not by the session (`Change::meanwhile`), in a group closed
+//! until opened. What is closed is kept by key (`repo_key`, `folder_key`):
+//! the same repository or folder stays closed as the review is read again,
+//! and with the tab; a group of changes made meanwhile the other way round
+//! (`meanwhile_key` kept: open).
 
 use shed_git::LineKind;
 use shed_git::layout::{FolderRow, folder_rows};
@@ -18,6 +21,9 @@ pub enum Section {
     /// Files outside Git, as they are now.
     File,
     Staged,
+    /// Committed since (in the group of changes made meanwhile, whatever
+    /// commit; the session's own are under their commits).
+    Committed,
 }
 
 /// A row of the review's list.
@@ -25,8 +31,12 @@ pub enum Section {
 pub enum Row {
     /// A repository (or a folder of files outside Git): its node.
     Repo { repo: usize, open: bool },
-    /// A layer's heading, with how many changes are in it.
-    Section { repo: usize, section: Section, count: usize },
+    /// A layer's heading, with how many changes are in it; `meanwhile`:
+    /// in the group of changes made meanwhile.
+    Section { repo: usize, section: Section, count: usize, meanwhile: bool },
+    /// The group of a repository's changes made meanwhile, not by the
+    /// session: open or closed (closed until opened), how many.
+    Meanwhile { repo: usize, open: bool, count: usize },
     /// A commit's heading (its place in `RepoReview::commits`).
     Commit { repo: usize, commit: usize },
     /// What can be done with a commit (undo, amend, revert), under its heading.
@@ -42,9 +52,9 @@ pub enum Row {
 }
 
 impl Row {
-    /// Rows the keyboard lands on: repositories, folders and files.
+    /// Rows the keyboard lands on: repositories, groups, folders and files.
     pub fn is_stop(&self) -> bool {
-        matches!(self, Row::Repo { .. } | Row::Folder { .. } | Row::File { .. })
+        matches!(self, Row::Repo { .. } | Row::Meanwhile { .. } | Row::Folder { .. } | Row::File { .. })
     }
 }
 
@@ -76,17 +86,34 @@ impl Found {
         self.repos[repo].repo.root.display().to_string()
     }
 
+    /// What a repository's group of changes made meanwhile is kept open
+    /// under (it is closed until then).
+    pub fn meanwhile_key(&self, repo: usize) -> String {
+        format!("{}|meanwhile", self.repos[repo].repo.root.display())
+    }
+
+    /// Whether a key is a group's of changes made meanwhile (kept when open).
+    pub fn is_meanwhile_key(key: &str) -> bool {
+        key.ends_with("|meanwhile")
+    }
+
+    /// How many of a repository's changes were made meanwhile.
+    pub fn meanwhile_count(&self, repo: usize) -> usize {
+        self.changes.iter().filter(|c| c.repo == repo && c.meanwhile).count()
+    }
+
     /// What a folder of a layer's files is kept closed under: the
     /// repository's root, the layer (as in `Change::key`) and the folder.
     pub fn folder_key(&self, repo: usize, layer: &str, folder: &str) -> String {
         format!("{}|{layer}|{folder}/", self.repos[repo].repo.root.display())
     }
 
-    /// A repository's numbers; `viewed` says whether a change (by its
-    /// place in `changes`) is marked viewed.
+    /// A repository's numbers (of the session's own changes, not those
+    /// made meanwhile); `viewed` says whether a change (by its place in
+    /// `changes`) is marked viewed.
     pub fn counts(&self, repo: usize, viewed: impl Fn(usize) -> bool) -> Counts {
         let mut n = Counts::default();
-        for (i, c) in self.changes.iter().enumerate().filter(|(_, c)| c.repo == repo) {
+        for (i, c) in self.changes.iter().enumerate().filter(|(_, c)| c.repo == repo && !c.meanwhile) {
             n.changes += 1;
             if viewed(i) {
                 n.viewed += 1;
@@ -111,10 +138,10 @@ impl Found {
     }
 
     /// The list's rows. `closed` says whether a key (`repo_key`,
-    /// `folder_key`) is closed; `tree` lists files by folder; `actions`
-    /// puts a row of actions under each commit that has some; `no_base`
-    /// notes, under a repository Git's record does not go back far enough
-    /// in, that its commits are not shown.
+    /// `folder_key`) is closed (for `meanwhile_key`: open); `tree` lists
+    /// files by folder; `actions` puts a row of actions under each commit
+    /// that has some; `no_base` notes, under a repository Git's record
+    /// does not go back far enough in, that its commits are not shown.
     pub fn rows(&self, tree: bool, closed: &dyn Fn(&str) -> bool, actions: bool, no_base: bool) -> Vec<Row> {
         let mut rows = Vec::new();
         for (ri, repo) in self.repos.iter().enumerate() {
@@ -126,7 +153,7 @@ impl Found {
             if !open {
                 continue;
             }
-            let mine = |pick: &dyn Fn(&Layer) -> bool| self.changes.iter().enumerate().filter(|(_, c)| c.repo == ri && pick(&c.layer)).collect::<Vec<_>>();
+            let mine = |meanwhile: bool, pick: &dyn Fn(&Layer) -> bool| self.changes.iter().enumerate().filter(|(_, c)| c.repo == ri && c.meanwhile == meanwhile && pick(&c.layer)).collect::<Vec<_>>();
             let files = |rows: &mut Vec<Row>, layer: &str, items: Vec<(usize, &Change)>| {
                 if !tree {
                     rows.extend(items.into_iter().map(|(i, _)| Row::File { change: i, depth: None }));
@@ -142,33 +169,50 @@ impl Found {
                     });
                 }
             };
-            for (section, pick) in [
-                (Section::Unstaged, &(|l: &Layer| matches!(l, Layer::Unstaged { .. })) as &dyn Fn(&Layer) -> bool),
-                (Section::File, &|l: &Layer| *l == Layer::File),
-                (Section::Staged, &|l: &Layer| *l == Layer::Staged),
-            ] {
-                let items = mine(pick);
-                if items.is_empty() {
+            let sections = |rows: &mut Vec<Row>, meanwhile: bool| {
+                type Pick = fn(&Layer) -> bool;
+                let mut list: Vec<(Section, Pick, &str)> = vec![
+                    (Section::Unstaged, |l| matches!(l, Layer::Unstaged { .. }), "worktree"),
+                    (Section::File, |l| *l == Layer::File, "file"),
+                    (Section::Staged, |l| *l == Layer::Staged, "index"),
+                ];
+                if meanwhile {
+                    list.push((Section::Committed, |l| matches!(l, Layer::Committed { .. }), "committed"));
+                }
+                for (section, pick, layer) in list {
+                    let items = mine(meanwhile, &pick);
+                    if items.is_empty() {
+                        continue;
+                    }
+                    rows.push(Row::Section { repo: ri, section, count: items.len(), meanwhile });
+                    let layer = if meanwhile { format!("meanwhile|{layer}") } else { layer.to_string() };
+                    files(rows, &layer, items);
+                }
+            };
+            sections(&mut rows, false);
+            for (ci, commit) in repo.commits.iter().enumerate() {
+                let items = mine(false, &|l| matches!(l, Layer::Committed { hash, .. } if *hash == commit.hash));
+                // A commit whose every file was made meanwhile is in that group.
+                let elsewhere = items.is_empty() && self.changes.iter().any(|c| c.repo == ri && matches!(&c.layer, Layer::Committed { hash, .. } if *hash == commit.hash));
+                if elsewhere {
                     continue;
                 }
-                rows.push(Row::Section { repo: ri, section, count: items.len() });
-                let layer = match section {
-                    Section::Unstaged => "worktree",
-                    Section::File => "file",
-                    Section::Staged => "index",
-                };
-                files(&mut rows, layer, items);
-            }
-            for (ci, commit) in repo.commits.iter().enumerate() {
                 rows.push(Row::Commit { repo: ri, commit: ci });
                 if actions && (commit.pushed || repo.undoable(ci)) {
                     rows.push(Row::CommitActions { repo: ri, commit: ci });
                 }
-                let items = mine(&|l| matches!(l, Layer::Committed { hash, .. } if *hash == commit.hash));
                 files(&mut rows, &format!("commit {}", commit.hash), items);
             }
             if no_base && repo.git && repo.base.is_none() {
                 rows.push(Row::NoBase { repo: ri });
+            }
+            let count = self.meanwhile_count(ri);
+            if count > 0 {
+                let open = closed(&self.meanwhile_key(ri));
+                rows.push(Row::Meanwhile { repo: ri, open, count });
+                if open {
+                    sections(&mut rows, true);
+                }
             }
         }
         rows
@@ -195,6 +239,7 @@ pub fn hidden_under(found: &Found, rows: &[Row], change: usize) -> Option<usize>
     for (n, row) in rows.iter().enumerate() {
         match row {
             Row::Repo { repo, .. } if *repo == c.repo => at = Some(n),
+            Row::Meanwhile { repo, open: false, .. } if *repo == c.repo && c.meanwhile => return Some(n),
             Row::Folder { changes, open: false, .. } if changes.contains(&change) => return Some(n),
             _ => {}
         }
@@ -223,14 +268,14 @@ mod tests {
 
     fn repo(root: &str, outside: bool, git: bool) -> RepoReview {
         let name = root.rsplit('/').next().unwrap().to_string();
-        RepoReview { repo: Repo { root: PathBuf::from(root) }, name, outside, git, base: Some("b".into()), commits: Vec::new() }
+        RepoReview { repo: Repo { root: PathBuf::from(root) }, name, outside, git, base: Some("b".into()), commits: Vec::new(), only_edited: false }
     }
 
     fn change(repo: usize, layer: Layer, path: &str, added: usize, removed: usize) -> Change {
         let line = |kind| Line { kind, old: None, new: None, text: String::new(), no_newline: false };
         let lines: Vec<Line> = std::iter::repeat_n(LineKind::Added, added).chain(std::iter::repeat_n(LineKind::Removed, removed)).chain([LineKind::Context]).map(line).collect();
         let hunks = vec![Hunk { old_start: 1, old_len: 1, new_start: 1, new_len: 1, lines }];
-        Change { repo, layer, path: path.into(), code: 'M', hunks, hash: "h".into(), pictures: None }
+        Change { repo, layer, path: path.into(), code: 'M', hunks, hash: "h".into(), pictures: None, meanwhile: false, patchable: true }
     }
 
     /// Two repositories (one with a commit), one outside the tab's
@@ -248,7 +293,7 @@ mod tests {
                 change(2, Layer::Unstaged { untracked: true }, "news.md", 4, 0),
                 change(3, Layer::File, "todo.txt", 0, 0),
             ],
-            cut: false,
+            ..Default::default()
         }
     }
 
@@ -256,7 +301,8 @@ mod tests {
         rows.iter()
             .map(|r| match r {
                 Row::Repo { repo, open } => format!("{} {}", if *open { "v" } else { ">" }, found.repos[*repo].name),
-                Row::Section { section, count, .. } => format!("  {section:?} ({count})"),
+                Row::Section { section, count, meanwhile, .. } => format!("{}{section:?} ({count})", if *meanwhile { "    " } else { "  " }),
+                Row::Meanwhile { open, count, .. } => format!("  {} meanwhile ({count})", if *open { "v" } else { ">" }),
                 Row::Commit { commit, repo } => format!("  commit {}", found.repos[*repo].commits[*commit].short),
                 Row::CommitActions { .. } => "  (actions)".into(),
                 Row::Folder { name, open, depth, .. } => format!("{}{} {name}/", "  ".repeat(depth + 1), if *open { "v" } else { ">" }),
@@ -309,6 +355,30 @@ mod tests {
         assert_eq!(found.counts(0, |i| i == 1), Counts { changes: 3, added: 6, removed: 3, viewed: 1 });
         // Files outside Git have nothing to compare: no lines counted.
         assert_eq!(found.counts(3, |_| false), Counts { changes: 1, added: 0, removed: 0, viewed: 0 });
+    }
+
+    #[test]
+    fn changes_made_meanwhile_are_a_group_closed_until_opened() {
+        let mut found = found();
+        found.repos[0].commits.push(CommitInfo { hash: "c2".into(), short: "c2".into(), subject: "theirs".into(), pushed: false });
+        let theirs = |layer: Layer, path: &str| Change { meanwhile: true, ..change(0, layer, path, 1, 0) };
+        found.changes.push(theirs(Layer::Unstaged { untracked: true }, "notes.txt"));
+        found.changes.push(theirs(Layer::Committed { hash: "c2".into(), pushed: false }, "x.rs"));
+        let rows = found.rows(false, &|_| false, false, false);
+        let app: Vec<String> = shown(&found, &rows).into_iter().take_while(|r| r != "v lib").collect();
+        // Their commit is in the group, not with the session's commits.
+        assert_eq!(app, ["v app", "  Unstaged (2)", "  src/a.rs", "  src/b.rs", "  commit c1", "  README.md", "  > meanwhile (2)"]);
+        assert_eq!(hidden_under(&found, &rows, 6), Some(6), "under the closed group");
+        // Not counted with the session's own.
+        assert_eq!(found.counts(0, |_| false).changes, 3);
+        assert_eq!(found.meanwhile_count(0), 2);
+        // Opened: kept by its key.
+        let key = found.meanwhile_key(0);
+        assert!(Found::is_meanwhile_key(&key) && !Found::is_meanwhile_key(&found.repo_key(0)));
+        let rows = found.rows(true, &|k| k == key, false, false);
+        let app: Vec<String> = shown(&found, &rows).into_iter().take_while(|r| r != "v lib").collect();
+        assert_eq!(&app[app.len() - 5..], ["  v meanwhile (2)", "    Unstaged (1)", "  notes.txt", "    Committed (1)", "  x.rs"]);
+        assert_eq!(hidden_under(&found, &rows, 7), None);
     }
 
     #[test]

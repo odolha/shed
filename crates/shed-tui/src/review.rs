@@ -1,5 +1,6 @@
 //! An AI tab's review of what Claude changed (`shed-review`): every change
-//! by how far it went, its diff, Viewed marks and explanations.
+//! by how far it went, its diff, Viewed marks and explanations; what
+//! changed meanwhile, not by the session, hidden until asked for (M).
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -23,11 +24,35 @@ pub struct Review {
     pub diff_scroll: usize,
     /// Changes being explained, by key.
     pub explaining: Vec<String>,
+    /// The changes made meanwhile, not by the session, are listed.
+    pub meanwhile: bool,
 }
 
 impl Review {
     pub fn scroll_diff(&mut self, by: isize) {
         self.diff_scroll = self.diff_scroll.saturating_add_signed(by);
+    }
+
+    /// The changes listed (by their place in `found.changes`): the
+    /// session's own, and those made meanwhile when shown.
+    fn shown(&self) -> Vec<usize> {
+        let Some(found) = &self.found else { return Vec::new() };
+        (0..found.changes.len()).filter(|&i| self.meanwhile || !found.changes[i].meanwhile).collect()
+    }
+
+    /// The selection moved by `by` over the changes listed (onto one when
+    /// it is on none).
+    fn step(&mut self, by: isize) {
+        let shown = self.shown();
+        let at = shown.iter().position(|&i| i == self.sel);
+        let next = match at {
+            Some(at) => shown.get(at.saturating_add_signed(by).min(shown.len().saturating_sub(1))).copied(),
+            None => shown.iter().copied().find(|&i| i >= self.sel).or(shown.last().copied()),
+        };
+        if let Some(next) = next {
+            self.sel = next;
+        }
+        self.diff_scroll = 0;
     }
 }
 
@@ -57,7 +82,7 @@ impl App {
             Panel::Review(r) => r.scope,
             _ => Scope::Turn,
         };
-        view.panel = Panel::Review(Review { scope, found: None, sel: 0, diff_scroll: 0, explaining: Vec::new() });
+        view.panel = Panel::Review(Review { scope, found: None, sel: 0, diff_scroll: 0, explaining: Vec::new(), meanwhile: false });
         self.review_load(tab);
     }
 
@@ -65,15 +90,15 @@ impl App {
         let Some(ai) = self.tree.tab(tab).and_then(|t| t.ai_info()).cloned() else { return };
         let Some(AiView { panel: Panel::Review(r), entries, .. }) = self.ais.get_mut(&tab) else { return };
         r.found = None;
-        let since = shed_review::review_since(entries, r.scope);
-        let dirs = shed_review::dirs(&ai);
-        let touched = shed_review::touched(entries, r.scope, &ai.folder);
+        let plan = shed_review::plan(&ai, entries, r.scope);
         self.spawn(move || {
-            let found = shed_review::read_with(dirs, touched, since);
+            let found = shed_review::read_plan(plan);
             move |app: &mut App| {
                 if let Some(AiView { panel: Panel::Review(r), .. }) = app.ais.get_mut(&tab) {
                     r.sel = r.sel.min(found.changes.len().saturating_sub(1));
                     r.found = Some(found);
+                    // On a change listed.
+                    r.step(0);
                 }
             }
         });
@@ -83,16 +108,13 @@ impl App {
         let Some(ai) = self.tree.tab(tab).and_then(|t| t.ai_info()).cloned() else { return };
         let Some(AiView { panel: panel @ Panel::Review(_), .. }) = self.ais.get_mut(&tab) else { return };
         let Panel::Review(r) = panel else { return };
-        let n = r.found.as_ref().map_or(0, |f| f.changes.len());
         match ev.code {
             KeyCode::Esc | KeyCode::Char('q') => *panel = Panel::Conversation,
-            KeyCode::Up | KeyCode::Char('k') => {
-                r.sel = r.sel.saturating_sub(1);
-                r.diff_scroll = 0;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                r.sel = (r.sel + 1).min(n.saturating_sub(1));
-                r.diff_scroll = 0;
+            KeyCode::Up | KeyCode::Char('k') => r.step(-1),
+            KeyCode::Down | KeyCode::Char('j') => r.step(1),
+            KeyCode::Char('m') => {
+                r.meanwhile = !r.meanwhile;
+                r.step(0);
             }
             KeyCode::PageDown | KeyCode::Char(' ') => r.scroll_diff(10),
             KeyCode::PageUp => r.scroll_diff(-10),
@@ -110,8 +132,7 @@ impl App {
                 let hash = c.hash.clone();
                 // Viewed: on to the next one.
                 if viewed {
-                    r.sel = (r.sel + 1).min(n.saturating_sub(1));
-                    r.diff_scroll = 0;
+                    r.step(1);
                 }
                 self.send(ClientMsg::AiChange { tab, change: AiChange::Viewed { key, hash, viewed } });
             }
@@ -122,7 +143,8 @@ impl App {
                     return;
                 };
                 let which: Vec<usize> = if ev.code == KeyCode::Char('E') {
-                    (0..n).filter(|i| found.explanation(&found.changes[*i], &ai.explained).is_none_or(|(_, current)| !current)).collect()
+                    // The session's own (not those made meanwhile).
+                    found.own().into_iter().filter(|i| found.explanation(&found.changes[*i], &ai.explained).is_none_or(|(_, current)| !current)).collect()
                 } else {
                     vec![r.sel]
                 };
@@ -157,14 +179,22 @@ impl App {
         let scope = if r.scope == Scope::Turn { "this turn" } else { "this session" };
         let head = Line::from(vec![
             Span::styled(format!(" Review: {scope} "), c.chip(c.accent)),
-            Span::styled("  ↑↓ change · v viewed · e explain (E all) · t turn/session · r reread · PgUp/PgDn diff · Esc back", c.dim()),
+            Span::styled("  ↑↓ change · v viewed · e explain (E all) · m changed meanwhile · t turn/session · r reread · PgUp/PgDn diff · Esc back", c.dim()),
         ]);
         f.render_widget(Paragraph::new(head), Rect { height: 1, ..area });
-        let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
+        let mut body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
+        let shown = r.shown();
         let Some(found) = &r.found else {
             f.render_widget(Paragraph::new(Line::styled("  reading the repositories…", c.dim())), body);
             return;
         };
+        // Without a snapshot from the start, less is shown: said so.
+        if let Some(note) = found.note(r.scope)
+            && body.height > 1
+        {
+            f.render_widget(Paragraph::new(Line::styled(fit(&format!("  {note}"), body.width as usize), c.fg(c.ansi[3]))), Rect { height: 1, ..body });
+            body = Rect { y: body.y + 1, height: body.height - 1, ..body };
+        }
         if found.changes.is_empty() {
             let why = if found.repos.is_empty() { "no Git repository in the tab's folders" } else { "nothing changed" };
             f.render_widget(Paragraph::new(Line::styled(format!("  {why}"), c.dim())), body);
@@ -176,11 +206,27 @@ impl App {
         // The list, with a heading where the layer changes.
         let mut lines: Vec<Line> = Vec::new();
         let mut sel_line = 0;
-        let mut last: Option<(usize, Layer)> = None;
-        for (i, ch) in found.changes.iter().enumerate() {
-            if last.as_ref() != Some(&(ch.repo, ch.layer.clone())) {
+        let mut last: Option<(usize, Layer, bool)> = None;
+        // Each repository's changes made meanwhile: one line while hidden.
+        let hidden = |lines: &mut Vec<Line>, repo: usize| {
+            let n = found.meanwhile_count(repo);
+            if n > 0 && !r.meanwhile {
+                lines.push(Line::styled(fit(&format!("▸ {} ({n}) · m shows", found.meanwhile_title()), list_w as usize), c.dim().add_modifier(Modifier::ITALIC)));
+            }
+        };
+        for &i in &shown {
+            let ch = &found.changes[i];
+            if last.as_ref() != Some(&(ch.repo, ch.layer.clone(), ch.meanwhile)) {
+                if let Some((repo, ..)) = last
+                    && repo != ch.repo
+                {
+                    hidden(&mut lines, repo);
+                }
+                if ch.meanwhile && last.as_ref().is_none_or(|(repo, _, m)| *repo != ch.repo || !m) {
+                    lines.push(Line::styled(fit(&format!("▾ {}", found.meanwhile_title()), list_w as usize), c.dim().add_modifier(Modifier::ITALIC)));
+                }
                 lines.push(Line::styled(fit(&layer_title(&ch.layer, found, ch.repo), list_w as usize), c.accent().add_modifier(Modifier::BOLD)));
-                last = Some((ch.repo, ch.layer.clone()));
+                last = Some((ch.repo, ch.layer.clone(), ch.meanwhile));
             }
             let viewed = found.is_viewed(ch, &ai.viewed);
             let explained = found.explanation(ch, &ai.explained).is_some();
@@ -193,11 +239,18 @@ impl App {
             }
             lines.push(Line::styled(text, style));
         }
+        // (The last repository's, and those with nothing else to show.)
+        for repo in 0..found.repos.len() {
+            let own = found.changes.iter().any(|c| c.repo == repo && !c.meanwhile);
+            if last.as_ref().is_some_and(|(r, ..)| *r == repo) || !own && !r.meanwhile {
+                hidden(&mut lines, repo);
+            }
+        }
         let h = list.height as usize;
         let top = sel_line.saturating_sub(h.saturating_sub(2));
         f.render_widget(Paragraph::new(lines.into_iter().skip(top).take(h).collect::<Vec<_>>()), list);
         // The selected change.
-        let Some(ch) = found.changes.get(r.sel) else { return };
+        let Some(ch) = found.changes.get(r.sel).filter(|_| shown.contains(&r.sel)) else { return };
         let block = Block::default().borders(Borders::LEFT).border_style(c.fg(c.divider));
         let inner = block.inner(diff);
         f.render_widget(block, diff);
@@ -241,5 +294,35 @@ pub fn hunk_lines(hunks: &[shed_git::Hunk], selected: Option<usize>, w: usize, c
     }
     if hunks.is_empty() {
         out.extend(wrap(vec![Span::styled("no differences in text", c.dim())], w, vec![], vec![]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shed_review::{Change, RepoReview};
+
+    fn change(path: &str, meanwhile: bool) -> Change {
+        Change { repo: 0, layer: Layer::Unstaged { untracked: false }, path: path.into(), code: 'M', hunks: Vec::new(), hash: String::new(), pictures: None, meanwhile, patchable: true }
+    }
+
+    /// What changed meanwhile is skipped until shown (M); the selection
+    /// stays on what is listed.
+    #[test]
+    fn changes_made_meanwhile_are_listed_when_asked_for() {
+        let repo = RepoReview { repo: shed_git::Repo { root: "/w/app".into() }, name: "app".into(), outside: false, git: true, base: None, commits: Vec::new(), only_edited: false };
+        let found = Found { repos: vec![repo], changes: vec![change("a", false), change("b", false), change("theirs", true)], ..Default::default() };
+        let mut r = Review { scope: Scope::Turn, found: Some(found), sel: 0, diff_scroll: 0, explaining: Vec::new(), meanwhile: false };
+        assert_eq!(r.shown(), [0, 1]);
+        r.step(1);
+        r.step(1);
+        assert_eq!(r.sel, 1, "not onto what is hidden");
+        r.meanwhile = true;
+        r.step(1);
+        assert_eq!(r.sel, 2);
+        // Hidden again: back onto what is listed.
+        r.meanwhile = false;
+        r.step(0);
+        assert_eq!(r.sel, 1);
     }
 }

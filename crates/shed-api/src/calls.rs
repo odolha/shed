@@ -910,6 +910,17 @@ pub struct Review {
     /// Questions asked aside about all the changes, oldest first.
     #[serde(default)]
     pub thread: Vec<AskTurn>,
+    /// The session ran shell commands: the changes made meanwhile
+    /// (`ReviewChange::meanwhile`) may be theirs ("Changed meanwhile, maybe
+    /// by a command"; else "Changed meanwhile, not by this session").
+    #[serde(default)]
+    pub commands: bool,
+    /// Why only the files Claude edited itself are listed, when they are
+    /// (no snapshot of the repositories from the session's start): `older`
+    /// (a session from before snapshots), `missing` (not taken, or dropped
+    /// by `git gc`), `pending` (still being taken); empty otherwise.
+    #[serde(default)]
+    pub fallback: String,
 }
 
 #[typeshare]
@@ -930,6 +941,10 @@ pub struct ReviewRepo {
     /// its diff the file as it is now (unchanged lines; nothing to compare).
     #[serde(default)]
     pub plain: bool,
+    /// No snapshot of it from the session's start: only the files the
+    /// session edited are listed.
+    #[serde(default)]
+    pub only_edited: bool,
 }
 
 #[typeshare]
@@ -953,6 +968,11 @@ pub struct ReviewChange {
     /// Questions asked aside about its file (whatever layer), oldest first.
     #[serde(default)]
     pub thread: Vec<AskTurn>,
+    /// Changed since the session began, but not in a file the session
+    /// edited: listed apart, in a group closed at first, not counted with
+    /// the session's own changes.
+    #[serde(default)]
+    pub meanwhile: bool,
 }
 
 /// A question asked aside about changes, and its answer (Markdown).

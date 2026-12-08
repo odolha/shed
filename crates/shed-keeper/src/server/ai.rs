@@ -660,7 +660,6 @@ impl Keeper {
             st.send(client, KeeperMsg::Error(format!("cannot start Claude Code: {e}")));
             return;
         }
-        let rt = st.ai.get_mut(&tab).unwrap();
         let content = if images.is_empty() {
             json!(text)
         } else {
@@ -676,10 +675,21 @@ impl Keeper {
         // back to it and putting files back both need it.
         let uuid = uuid::Uuid::new_v4().to_string();
         let pictures: Vec<(String, Vec<u8>)> = images.iter().map(|i| (i.media_type.clone(), i.data.clone())).collect();
+        // The repositories as the turn begins, for the review: started
+        // first, off the lock; the message does not wait for it.
+        let at = now();
+        let folder = st.tree.tab(tab).and_then(|t| t.ai_info()).map(|a| a.folder.clone()).unwrap_or_default();
+        let rt = &st.ai[&tab];
+        let touched = shed_ai::touched::touched_in(&rt.transcript.entries, &folder);
+        let first = !by_shed && !rt.transcript.entries.iter().any(|e| matches!(e, shed_ai::Entry::User { .. }));
+        let session = rt.transcript.status.session.clone().unwrap_or_default();
+        let turn = shed_model::TurnSnapshot { at, uuid: uuid.clone(), session, prompt: !by_shed, first, ..Default::default() };
+        self.ai_snapshot(st, tab, turn, touched);
+        let rt = st.ai.get_mut(&tab).unwrap();
         if by_shed {
-            rt.transcript.sent_by_shed(&text, now(), Some(uuid.clone()));
+            rt.transcript.sent_by_shed(&text, at, Some(uuid.clone()));
         } else {
-            rt.transcript.user(&text, &pictures, now(), Some(uuid.clone()));
+            rt.transcript.user(&text, &pictures, at, Some(uuid.clone()));
         }
         rt.write(json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": content}}));
     }
@@ -983,6 +993,8 @@ impl Keeper {
         if by_itself {
             rt.self_started = true;
         }
+        // (Its session, to take the turn's snapshot once done here.)
+        let woke = by_itself.then(|| rt.transcript.status.session.clone().unwrap_or_default());
         if !busy {
             rt.self_started = false;
             rt.spend_stopping = false;
@@ -1015,6 +1027,16 @@ impl Keeper {
         // New usage, or a turn that started by itself: the spending stops.
         if limits.is_some() || by_itself {
             self.ai_check_spend(&mut st);
+        }
+        // A turn that started by itself: the repositories as it begins, for
+        // the review, as for a message.
+        if let Some(session) = woke {
+            let folder = st.tree.tab(tab).and_then(|t| t.ai_info()).map(|a| a.folder.clone()).unwrap_or_default();
+            if let Some((rt, _)) = st.ai_of_process(tab, generation) {
+                let touched = shed_ai::touched::touched_in(&rt.transcript.entries, &folder);
+                let turn = shed_model::TurnSnapshot { at: now(), session, ..Default::default() };
+                self.ai_snapshot(&mut st, tab, turn, touched);
+            }
         }
         drop(st);
         self.ai_dirty.notify_one();

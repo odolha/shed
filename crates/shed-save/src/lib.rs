@@ -248,6 +248,10 @@ pub struct SavedAi {
     /// Repositories and folders closed in the review's list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_closed: Vec<String>,
+    /// The repositories as each turn began, for the review (none being
+    /// taken).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<shed_model::TurnSnapshot>,
 }
 
 impl SavedAi {
@@ -274,6 +278,7 @@ impl SavedAi {
             stopped_agents: a.stopped_agents.clone(),
             resume_agents: a.resume_agents,
             review_closed: a.review_closed.clone(),
+            snapshots: a.snapshots.iter().filter(|s| !s.pending).cloned().collect(),
         }
     }
 
@@ -318,6 +323,7 @@ impl SavedAi {
             // (Set by the keeper, from shed.toml.)
             resume_agents_default: false,
             review_closed: self.review_closed.clone(),
+            snapshots: self.snapshots.iter().filter(|s| !s.pending).cloned().collect(),
         }
     }
 }
@@ -679,7 +685,7 @@ impl SavedBench {
         let id = self.add_project_tab(folder);
         let tab = self.tab_mut(id).unwrap();
         tab.project = None;
-        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false, spend: None, stopped_agents: Vec::new(), resume_agents: None, review_closed: Vec::new() });
+        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false, spend: None, stopped_agents: Vec::new(), resume_agents: None, review_closed: Vec::new(), snapshots: Vec::new() });
         id
     }
 
@@ -1273,6 +1279,31 @@ mod tests {
         assert_eq!(back.tabs.last().and_then(|t| t.ai_info()).unwrap().review_closed, ["/w/app", "/w/lib|worktree|src/"]);
         // Files from before: nothing closed.
         assert!(!SavedBench::from_bench(&sample(), |_| PaneExtras::default()).to_toml().contains("review_closed"));
+    }
+
+    #[test]
+    fn turn_snapshots_are_kept_but_not_those_still_being_taken() {
+        let mut bench = sample();
+        let mut ai = Tab::ai("/tmp".into());
+        let snap = |at: u64, pending: bool| shed_model::TurnSnapshot {
+            at,
+            uuid: format!("u{at}"),
+            session: "s".into(),
+            prompt: true,
+            first: at == 1,
+            pending,
+            repos: vec![shed_model::RepoSnapshot { root: "/w/app".into(), head: "c0ffee".into(), tree: "7ee".into() }],
+        };
+        if let TabKind::Ai(a) = &mut ai.kind {
+            a.snapshots = vec![snap(1, false), snap(2, false), snap(3, true)];
+        }
+        bench.tabs.push(ai);
+        let text = SavedBench::from_bench(&bench, |_| PaneExtras::default()).to_toml();
+        let (back, _) = SavedBench::from_toml(&text).unwrap().to_bench().unwrap();
+        let back = &back.tabs.last().and_then(|t| t.ai_info()).unwrap().snapshots;
+        assert_eq!(back, &[snap(1, false), snap(2, false)], "{text}");
+        // Files from before: none.
+        assert!(!SavedBench::from_bench(&sample(), |_| PaneExtras::default()).to_toml().contains("snapshots"));
     }
 
     #[test]

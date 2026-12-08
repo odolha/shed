@@ -644,10 +644,15 @@ impl AiView {
                 self.over_ask = None;
             }
             let closed = ai.review_closed != self.ai.review_closed;
+            let snapshots = ai.snapshots != self.ai.snapshots;
             self.ai = ai;
             // Closed in another window: no diff of a file it hides.
             if closed {
                 self.fix_review_cursor();
+            }
+            // The turn's snapshot, waited for: the review read again from it.
+            if snapshots && self.review.as_ref().is_some_and(|r| r.found.fallback == Some(shed_review::Fallback::Pending) && r.loading.is_none()) {
+                self.reload_review(cx);
             }
             self.follow_beat(cx);
             cx.notify();

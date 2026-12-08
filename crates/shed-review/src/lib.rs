@@ -1,13 +1,18 @@
-//! Reviewing what Claude did in an AI tab, as data: every change in the
-//! repositories it works in, and in those it changed files of elsewhere
-//! (found in the conversation's tool calls: `touched`), sorted by how far
-//! it went (not staged, staged, committed, pushed), each with its diff, a
-//! key and a fingerprint for its Viewed mark, and explanations asked of a
-//! copy of the session. Files it changed outside any repository are listed
-//! as they are now. For this turn, or the whole session: where the branch
-//! was then comes from Git's reflog. No UI and no threads: callers run
-//! `read_tab` and `ExplainRequest::ask` where blocking is fine, and draw or
-//! send what they return.
+//! Reviewing what Claude did in an AI tab, as data. For this turn or the
+//! whole session, each repository of the tab's folders is compared with
+//! the snapshot the keeper took as the scope began (`AiTab::snapshots`,
+//! `shed_git::snapshot`): every file that differs since, one change each
+//! (from then to now), labelled by how far it went (not staged, staged,
+//! committed, pushed), with its diff, a key and a fingerprint for its
+//! Viewed mark, and explanations asked of a copy of the session. Files the
+//! session's tool calls did not edit (`touched`) are set apart
+//! (`Change::meanwhile`): another session's, the user's, or a command's.
+//! Repositories elsewhere are read only where the session edited files,
+//! and without a snapshot (older turns, `cd`'d into, first edited mid
+//! turn) only those files are listed; files outside any repository as they
+//! are now. No UI and no threads: callers run `read_tab` (or `plan`, then
+//! `read_plan`) and `ExplainRequest::ask` where blocking is fine, and draw
+//! or send what they return.
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +23,11 @@ use shed_model::AiTab;
 use shed_project::picture::{PictureData, is_picture};
 
 pub mod list;
+
+/// The title of a repository's changes the session did not make itself…
+pub const MEANWHILE: &str = "Changed meanwhile, not by this session";
+/// …when it ran commands, which may have made them.
+pub const MEANWHILE_BY_COMMAND: &str = "Changed meanwhile, maybe by a command";
 
 /// More than this many changed files are not all read.
 pub const MOST: usize = 300;
@@ -65,6 +75,15 @@ pub struct Change {
     pub hash: String,
     /// For a picture: its two versions, shown side by side in place of hunks.
     pub pictures: Option<(Option<PictureData>, Option<PictureData>)>,
+    /// Changed since the scope began, but not in a file this session's
+    /// tool calls edited: someone else's (another session, the user, a
+    /// tool), or one of its commands'. Listed in a group of its own.
+    pub meanwhile: bool,
+    /// Its hunks are against what its layer applies to (the index for one
+    /// not staged, HEAD for one staged), so each can be staged, discarded
+    /// or unstaged by itself. Not when it is shown from the scope's
+    /// snapshot and the file was staged or committed in between.
+    pub patchable: bool,
 }
 
 impl Change {
@@ -101,6 +120,9 @@ pub struct RepoReview {
     pub base: Option<String>,
     /// Newest first.
     pub commits: Vec<CommitInfo>,
+    /// No snapshot of it from the scope's start: only the files the
+    /// session edited are listed (not everything that changed in it).
+    pub only_edited: bool,
 }
 
 /// What reading the repositories found.
@@ -110,6 +132,12 @@ pub struct Found {
     pub changes: Vec<Change>,
     /// More changes than were read (`MOST`).
     pub cut: bool,
+    /// The session ran shell commands in the scope: changes it did not
+    /// edit may still be theirs ("changed meanwhile, maybe by a command").
+    pub commands: bool,
+    /// The tab's own repositories are not compared with a snapshot from the
+    /// scope's start: only the files Claude edited itself are listed.
+    pub fallback: Option<Fallback>,
 }
 
 impl Found {
@@ -126,9 +154,10 @@ impl Found {
     }
 
     /// The changes a thread is about: those of its file (`about` a file
-    /// key), or every one (`ALL`).
+    /// key), or every one of the session's own (`ALL`; not those made
+    /// meanwhile).
     pub fn about(&self, about: &str) -> Vec<usize> {
-        (0..self.changes.len()).filter(|&i| about == ALL || self.file_key(&self.changes[i]) == about).collect()
+        (0..self.changes.len()).filter(|&i| if about == ALL { !self.changes[i].meanwhile } else { self.file_key(&self.changes[i]) == about }).collect()
     }
 
     /// Whether a change is marked viewed as it is now, by an AI tab's marks.
@@ -141,6 +170,28 @@ impl Found {
     pub fn explanation(&self, c: &Change, explained: &[(String, String, String)]) -> Option<(String, bool)> {
         let key = self.key(c);
         explained.iter().rev().find(|(k, _, _)| *k == key).map(|(_, h, t)| (t.clone(), *h == c.hash))
+    }
+
+    /// The changes of the session's own (not `meanwhile`), by their place.
+    pub fn own(&self) -> Vec<usize> {
+        (0..self.changes.len()).filter(|&i| !self.changes[i].meanwhile).collect()
+    }
+
+    /// The title of a repository's group of changes made meanwhile.
+    pub fn meanwhile_title(&self) -> &'static str {
+        if self.commands { MEANWHILE_BY_COMMAND } else { MEANWHILE }
+    }
+
+    /// What the review says above its list when it shows less than usual
+    /// (`fallback`).
+    pub fn note(&self, scope: Scope) -> Option<&'static str> {
+        Some(match (self.fallback?, scope) {
+            (Fallback::Older, Scope::Turn) => "Older turn: only files Claude edited itself are shown",
+            (Fallback::Older, Scope::Session) => "Older session: only files Claude edited itself are shown",
+            (Fallback::Missing, Scope::Turn) => "No snapshot of the repositories from the start of this turn: only files Claude edited itself are shown",
+            (Fallback::Missing, Scope::Session) => "No snapshot of the repositories from the start of this session: only files Claude edited itself are shown",
+            (Fallback::Pending, _) => "The snapshot of this turn is still being taken: only files Claude edited itself are shown for now",
+        })
     }
 
     /// The repository to commit what is staged in: the first with something staged.
@@ -298,14 +349,9 @@ pub fn dirs(ai: &AiTab) -> Vec<PathBuf> {
     dirs
 }
 
-/// Where the conversation changed things, from its tool calls (a
-/// sub-agent's too) in the scope: files edited or written, and folders its
-/// commands went into (`cd`, `git -C`), where that can be told.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Touched {
-    pub files: Vec<PathBuf>,
-    pub dirs: Vec<PathBuf>,
-}
+pub use shed_ai::touched::{Touched, command_dirs};
+use shed_ai::touched::{entry_at, touched_in};
+use shed_model::{RepoSnapshot, TurnSnapshot};
 
 /// What the tool calls in the scope touched (`Turn`: since the last
 /// prompt), absolute (relative ones are taken from `folder`).
@@ -314,96 +360,135 @@ pub fn touched(entries: &[Entry], scope: Scope, folder: &Path) -> Touched {
         Scope::Turn => entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(0),
         Scope::Session => 0,
     };
-    let mut found = Touched::default();
-    fn walk(entries: &[Entry], folder: &Path, found: &mut Touched) {
-        for e in entries {
-            let Entry::Tool(t) = e else { continue };
-            if let Some(run) = &t.run {
-                walk(&run.steps, folder, found);
+    touched_in(&entries[start.min(entries.len())..], folder)
+}
+
+/// Why the review lists only the files Claude edited itself, in the tab's
+/// own repositories too (`Found::fallback`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// The scope began before Shed took snapshots of the repositories.
+    Older,
+    /// A snapshot was taken, but not of every repository of the tab (it
+    /// took too long, failed, or `git gc` dropped it since).
+    Missing,
+    /// The turn's snapshot is still being taken.
+    Pending,
+}
+
+/// What a review compares with: the repositories as the scope began.
+#[derive(Clone, Debug, Default)]
+pub enum Base {
+    /// No snapshot from then.
+    #[default]
+    None,
+    /// One being taken.
+    Pending,
+    Taken(Vec<RepoSnapshot>),
+}
+
+/// What a review reads, worked out from the tab and its conversation
+/// (cheap: no `git`), to read where blocking is fine (`read_plan`).
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    /// The tab's folders.
+    pub dirs: Vec<PathBuf>,
+    /// What the scope's tool calls touched.
+    pub touched: Touched,
+    /// When the scope began (Unix seconds): commits since then, by Git's
+    /// reflog, where there is no snapshot.
+    pub since: Option<u64>,
+    pub base: Base,
+    /// The scope has a start (a message, or a turn Claude began): without
+    /// a snapshot from then, the review says it shows less.
+    pub started: bool,
+}
+
+/// The snapshot taken as the message `uuid`, sent at `at`, began its
+/// turn: by its id, else by its time (a copy of the session may give its
+/// messages new ids).
+pub fn snapshot_of<'a>(snapshots: &'a [TurnSnapshot], uuid: &str, at: u64) -> Option<&'a TurnSnapshot> {
+    if !uuid.is_empty()
+        && let Some(s) = snapshots.iter().rev().find(|s| s.prompt && s.uuid == uuid)
+    {
+        return Some(s);
+    }
+    if at == 0 {
+        return None;
+    }
+    snapshots.iter().filter(|s| s.prompt && s.at.abs_diff(at) <= 5).min_by_key(|s| s.at.abs_diff(at))
+}
+
+fn base_of(s: Option<&TurnSnapshot>) -> Base {
+    match s {
+        None => Base::None,
+        Some(s) if s.pending => Base::Pending,
+        Some(s) => Base::Taken(s.repos.clone()),
+    }
+}
+
+/// Where a scope starts in the conversation (`entry`), when, and the
+/// snapshot from then. This turn: the last message's, or a turn Claude (or
+/// Shed's own note) began after it; this session: its first message's.
+fn scope_start(ai: &AiTab, entries: &[Entry], scope: Scope) -> (usize, Option<u64>, Base, bool) {
+    let users: Vec<(usize, u64, &str)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| if let Entry::User { at, uuid, .. } = e { Some((i, *at, uuid.as_str())) } else { None })
+        .collect();
+    match scope {
+        Scope::Session => match users.first() {
+            None => (0, None, Base::None, false),
+            Some(&(_, at, uuid)) => (0, review_since(entries, Scope::Session), base_of(snapshot_of(&ai.snapshots, uuid, at)), true),
+        },
+        Scope::Turn => {
+            let last = users.last().copied();
+            let user_at = last.map_or(0, |(_, at, _)| at);
+            let session = ai.session.as_deref().unwrap_or_default();
+            let later = ai.snapshots.iter().rev().find(|s| !s.prompt && !s.session.is_empty() && s.session == session && s.at >= user_at);
+            if let Some(s) = later {
+                let from = last.map_or(0, |(i, ..)| i + 1);
+                // Its first entry (one with a time: a second's slack, as the
+                // session's file may have it a moment earlier).
+                let entry = (from..entries.len())
+                    .find(|&i| {
+                        let t = entry_at(&entries[i]);
+                        t != 0 && t + 1 >= s.at
+                    })
+                    .unwrap_or(entries.len());
+                return (entry, Some(s.at), base_of(Some(s)), true);
             }
-            if t.error {
-                continue;
-            }
-            match t.name.as_str() {
-                "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
-                    if let Some(file) = t.file.as_deref().filter(|f| !f.is_empty()) {
-                        let path = absolute(file, folder);
-                        if !found.files.contains(&path) {
-                            found.files.push(path);
-                        }
-                    }
-                }
-                "Bash" => {
-                    for dir in command_dirs(command_of(&t.detail), folder) {
-                        if !found.dirs.contains(&dir) {
-                            found.dirs.push(dir);
-                        }
-                    }
-                }
-                _ => {}
+            match last {
+                None => (0, None, Base::None, false),
+                Some((i, at, uuid)) => (i, (at > 0).then_some(at), base_of(snapshot_of(&ai.snapshots, uuid, at)), true),
             }
         }
     }
-    walk(&entries[start.min(entries.len())..], folder, &mut found);
-    found
 }
 
-/// A Bash call's command, from its detail (where its description follows
-/// after a blank line, as a comment).
-fn command_of(detail: &str) -> &str {
-    match detail.rfind("\n\n# ") {
-        Some(at) => &detail[..at],
-        None => detail,
-    }
+/// What reading an AI tab's review in a scope takes (see `Plan`).
+pub fn plan(ai: &AiTab, entries: &[Entry], scope: Scope) -> Plan {
+    let (entry, since, base, started) = scope_start(ai, entries, scope);
+    Plan { dirs: dirs(ai), touched: touched_in(&entries[entry.min(entries.len())..], &ai.folder), since, base, started }
 }
 
-/// `~`, `$HOME` and relative paths made absolute.
-fn absolute(path: &str, folder: &Path) -> PathBuf {
-    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let path = if path == "~" || path == "$HOME" {
-        home()
-    } else if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("$HOME/")) {
-        home().join(rest)
-    } else {
-        PathBuf::from(path)
-    };
-    if path.is_absolute() { path } else { folder.join(path) }
-}
-
-/// The folders a shell command goes into, as far as can be told from its
-/// text: `cd DIR` and `pushd DIR` at the start of a step, `git -C DIR`.
-pub fn command_dirs(command: &str, folder: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    for step in command.split(['\n', ';', '&', '|', '(', ')']) {
-        let words: Vec<String> = step.split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'').to_string()).collect();
-        let Some(first) = words.first() else { continue };
-        let dir = match first.as_str() {
-            "cd" | "pushd" => words.get(1).filter(|w| !w.starts_with('-')).cloned(),
-            "git" => words.iter().position(|w| w == "-C").and_then(|i| words.get(i + 1)).cloned(),
-            _ => None,
-        };
-        if let Some(dir) = dir.filter(|d| !d.is_empty() && !d.contains('$') || d.starts_with("$HOME")) {
-            let dir = absolute(&dir, folder);
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-    }
-    dirs
-}
-
-/// Reads an AI tab's review in a scope: its folders' repositories, then
-/// those the conversation changed things in elsewhere (and files it changed
-/// outside Git). Runs `git`; blocks.
+/// Reads an AI tab's review in a scope (`plan`, then `read_plan`). Runs
+/// `git`; blocks.
 pub fn read_tab(ai: &AiTab, entries: &[Entry], scope: Scope) -> Found {
-    read_with(dirs(ai), touched(entries, scope, &ai.folder), review_since(entries, scope))
+    read_plan(plan(ai, entries, scope))
 }
 
-/// Reads what changed in each repository since `since` (Unix seconds):
-/// what is not staged, staged, then each commit since (with `since`, and a
-/// reflog that goes back that far). Runs `git`; blocks.
+/// Reads everything not committed in each repository, and what was
+/// committed since `since` (Unix seconds, with a reflog that goes back
+/// that far): every change there is, whoever made it. Runs `git`; blocks.
 pub fn read(dirs: Vec<PathBuf>, since: Option<u64>) -> Found {
-    read_with(dirs, Touched::default(), since)
+    let mut found = Found::default();
+    for dir in &dirs {
+        if let Some(repo) = Repo::find(dir) {
+            read_repo(&mut found, repo, false, since, None);
+        }
+    }
+    found
 }
 
 /// The folder `path` is in, or the nearest one there still is above it.
@@ -418,48 +503,109 @@ fn existing_dir(path: &Path) -> Option<&Path> {
     None
 }
 
-/// `read`, then the repositories `touched` names that `dirs` do not
-/// (those with nothing to show left out), then the files it names outside
-/// any repository, by folder.
-pub fn read_with(dirs: Vec<PathBuf>, touched: Touched, since: Option<u64>) -> Found {
-    let mut found = Found::default();
+/// `path` relative to the repository's `root` (through a symbolic link
+/// too, as macOS's `/tmp` is), with `/` between folders.
+fn relative_to(root: &Path, path: &Path) -> Option<String> {
+    let rel = match path.strip_prefix(root) {
+        Ok(r) => r.to_path_buf(),
+        Err(_) => {
+            let dir = existing_dir(path)?;
+            let real = dir.canonicalize().ok()?;
+            real.join(path.strip_prefix(dir).ok()?).strip_prefix(root).ok()?.to_path_buf()
+        }
+    };
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Reads what a plan says: each repository of the tab's folders, then
+/// those the scope's tool calls edited files in (a repository only `cd`'d
+/// into is not read), then files edited outside any repository, by folder.
+/// A repository with a snapshot from the scope's start: every file that
+/// differs from it, those the session did not edit in a group of their
+/// own (`Change::meanwhile`); one without: only the files the session
+/// edited. Runs `git`; blocks.
+pub fn read_plan(plan: Plan) -> Found {
+    let Plan { dirs, touched, since, base, started } = plan;
+    let mut found = Found { commands: touched.commands, ..Default::default() };
+    found.fallback = match &base {
+        Base::None if started => Some(Fallback::Older),
+        Base::Pending => Some(Fallback::Pending),
+        _ => None,
+    };
+    let snapshots: &[RepoSnapshot] = match &base {
+        Base::Taken(s) => s,
+        _ => &[],
+    };
     let within = |root: &Path| dirs.iter().any(|d| root.starts_with(d) || d.starts_with(root));
+    // Each repository once: the tab's own first, then where files were
+    // edited, each with the files edited there.
+    let mut repos: Vec<(Repo, bool, Vec<String>)> = Vec::new();
     for dir in &dirs {
-        if let Some(repo) = Repo::find(dir) {
-            read_repo(&mut found, repo, false, since);
+        if let Some(repo) = Repo::find(dir)
+            && !repos.iter().any(|(r, ..)| r.root == repo.root)
+        {
+            repos.push((repo, true, Vec::new()));
         }
     }
     // Each folder asked once: the files of a folder are in one repository.
     let mut asked: Vec<(PathBuf, Option<Repo>)> = Vec::new();
-    let mut repo_of = |dir: &Path| -> Option<Repo> {
-        if let Some((_, r)) = asked.iter().find(|(d, _)| d == dir) {
-            return r.clone();
-        }
-        let r = Repo::find(dir);
-        asked.push((dir.to_path_buf(), r.clone()));
-        r
-    };
     let mut plain: Vec<PathBuf> = Vec::new();
-    let mut read_roots: Vec<PathBuf> = found.repos.iter().map(|r| r.repo.root.clone()).collect();
-    let places = touched.files.iter().map(|f| (f, true)).chain(touched.dirs.iter().map(|d| (d, false)));
-    for (path, is_file) in places {
+    for path in &touched.files {
         let Some(dir) = existing_dir(path) else { continue };
-        match repo_of(dir) {
+        let repo = match asked.iter().find(|(d, _)| d == dir) {
+            Some((_, r)) => r.clone(),
+            None => {
+                let r = Repo::find(dir);
+                asked.push((dir.to_path_buf(), r.clone()));
+                r
+            }
+        };
+        match repo {
             Some(repo) => {
-                if !read_roots.contains(&repo.root) {
-                    read_roots.push(repo.root.clone());
-                    let outside = !within(&repo.root);
-                    let before = found.changes.len();
-                    read_repo(&mut found, repo, outside, since);
-                    // Gone again if nothing there is in the review.
-                    if found.changes.len() == before && found.repos.last().is_some_and(|r| r.commits.is_empty()) {
-                        found.repos.pop();
+                let at = match repos.iter().position(|(r, ..)| r.root == repo.root) {
+                    Some(at) => at,
+                    None => {
+                        repos.push((repo, false, Vec::new()));
+                        repos.len() - 1
                     }
+                };
+                let (root, _, edited) = &mut repos[at];
+                if let Some(rel) = relative_to(&root.root, path)
+                    && !edited.contains(&rel)
+                {
+                    edited.push(rel);
                 }
             }
-            // A command's folder outside Git tells nothing of its files.
-            None if is_file && !plain.contains(path) => plain.push(path.clone()),
+            None if !plain.contains(path) => plain.push(path.clone()),
             None => {}
+        }
+    }
+    for (repo, own, edited) in repos {
+        let outside = !within(&repo.root);
+        let snapshot = snapshots.iter().find(|s| s.root == repo.root).filter(|s| repo.has_object(&s.tree));
+        let before = (found.repos.len(), found.changes.len());
+        let read = match snapshot {
+            Some(s) => read_since(&mut found, &repo, s, &edited, outside).is_ok(),
+            None => false,
+        };
+        if !read {
+            // Back where it was, if reading since the snapshot failed half way.
+            found.repos.truncate(before.0);
+            found.changes.truncate(before.1);
+            if own && matches!(base, Base::Taken(_)) {
+                found.fallback = Some(Fallback::Missing);
+            }
+            // The tab's own (with no snapshot from then): commits since, by
+            // the reflog, as they are; elsewhere, only those with files the
+            // session edited.
+            read_repo(&mut found, repo, outside, since, Some((&edited, own)));
+            let last = found.repos.len() - 1;
+            found.repos[last].only_edited = true;
+        }
+        // A repository elsewhere with nothing to show is left out.
+        if !own && found.changes.len() == before.1 && found.repos.last().is_some_and(|r| r.commits.is_empty()) {
+            found.repos.pop();
         }
     }
     for path in plain {
@@ -474,6 +620,7 @@ pub fn read_with(dirs: Vec<PathBuf>, touched: Touched, since: Option<u64>) -> Fo
                     commits: Vec::new(),
                     outside: !within(folder),
                     git: false,
+                    only_edited: true,
                 });
                 found.repos.len() - 1
             }
@@ -496,7 +643,7 @@ fn file_as_it_is(repo: usize, full: &Path, path: String) -> Change {
     if is_picture(full) {
         let hash = fingerprint("", &format!("{:x}", bytes.len()));
         let picture = PictureData::from_bytes(full, bytes);
-        return Change { repo, layer: Layer::File, path, code, hunks: Vec::new(), hash, pictures: Some((None, picture)) };
+        return Change { repo, layer: Layer::File, path, code, hunks: Vec::new(), hash, pictures: Some((None, picture)), meanwhile: false, patchable: false };
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let hash = fingerprint("", &text);
@@ -512,19 +659,133 @@ fn file_as_it_is(repo: usize, full: &Path, path: String) -> Change {
             .collect();
         vec![Hunk { old_start: 1, old_len: lines.len(), new_start: 1, new_len: lines.len(), lines }]
     };
-    Change { repo, layer: Layer::File, path, code, hunks, hash, pictures: None }
+    Change { repo, layer: Layer::File, path, code, hunks, hash, pictures: None, meanwhile: false, patchable: false }
 }
 
-/// Reads one repository's changes since `since` into `found` (unless it is
-/// there already).
-fn read_repo(found: &mut Found, repo: Repo, outside: bool, since: Option<u64>) {
+/// A change's hunks (or pictures) and fingerprint, from its two versions.
+fn change_of(repo: usize, layer: Layer, path: String, code: char, old: Vec<u8>, new: Vec<u8>) -> Change {
+    let at = Path::new(&path);
+    let (old_text, new_text) = (String::from_utf8_lossy(&old).into_owned(), String::from_utf8_lossy(&new).into_owned());
+    let (hunks, pictures) = if is_picture(at) {
+        (Vec::new(), Some((PictureData::from_bytes(at, old), PictureData::from_bytes(at, new))))
+    } else {
+        (shed_git::diff_texts(&old_text, &new_text, 3), None)
+    };
+    Change { repo, layer, path, code, hash: fingerprint(&old_text, &new_text), hunks, pictures, meanwhile: false, patchable: true }
+}
+
+/// How long the review's own snapshot ("now") may take, per repository.
+const NOW_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Reads one repository's changes since its snapshot `base`: a snapshot of
+/// now, every file that differs (one change each, from then to now),
+/// labelled by how far it went now; commits made since. Files the session
+/// did not edit (`edited`, relative) are `meanwhile`.
+fn read_since(found: &mut Found, repo: &Repo, base: &RepoSnapshot, edited: &[String], outside: bool) -> shed_git::Result<()> {
+    let now = repo.snapshot(&shed_git::snapshot::Limits::within(NOW_TIME))?;
+    let files = repo.tree_diff(&base.tree, &now.tree)?;
+    // The files the session edited first: past `MOST`, those made meanwhile go.
+    let mut files = files;
+    files.sort_by_key(|f| !edited.iter().any(|p| *p == f.path || f.old_path.as_ref() == Some(p)));
+    if files.len() > MOST {
+        files.truncate(MOST);
+        found.cut = true;
+    }
+    let status = repo.status()?;
+    let commits = repo.commits_since(&base.head).unwrap_or_default();
+    // The newest commit since that changed each file.
+    let range = if base.head.is_empty() { "HEAD".to_string() } else { format!("{}..HEAD", base.head) };
+    let mut last_commit: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (hash, paths) in repo.commit_paths(&range).unwrap_or_default() {
+        for p in paths {
+            last_commit.entry(p).or_insert_with(|| hash.clone());
+        }
+    }
+    let index = found.repos.len();
+    let mut infos: Vec<CommitInfo> = commits.into_iter().map(|(c, pushed)| CommitInfo { hash: c.hash, short: c.short, subject: c.subject, pushed }).collect();
+    // Each file's versions, and what its layer is applied to (to tell
+    // whether its hunks can be staged or unstaged one by one).
+    let mut specs = Vec::new();
+    for f in &files {
+        let old = f.old_path.as_deref().unwrap_or(&f.path);
+        specs.push(format!("{}:{old}", base.tree));
+        specs.push(format!("{}:{}", now.tree, f.path));
+        specs.push(format!(":{}", f.path));
+        specs.push(format!("HEAD:{}", f.path));
+    }
+    let mut blobs = repo.blobs(&specs).into_iter();
+    let mut changes = Vec::new();
+    for f in &files {
+        let (old, new, in_index, in_head) = (blobs.next().unwrap_or_default(), blobs.next().unwrap_or_default(), blobs.next().unwrap_or_default(), blobs.next().unwrap_or_default());
+        let entry = status.entries.iter().find(|e| e.path == f.path);
+        // (A new folder too full to list file by file is one entry: `dir/`.)
+        let untracked = entry.is_some_and(|e| e.untracked) || status.entries.iter().any(|e| e.untracked && e.path.ends_with('/') && f.path.starts_with(&e.path));
+        let (layer, apply_base) = match entry {
+            _ if untracked => (Layer::Unstaged { untracked: true }, None),
+            Some(e) if e.worktree != '.' => (Layer::Unstaged { untracked: false }, Some(&in_index)),
+            Some(e) if e.index != '.' => (Layer::Staged, Some(&in_head)),
+            _ => {
+                let hash = last_commit.get(&f.path).or_else(|| f.old_path.as_ref().and_then(|o| last_commit.get(o))).cloned();
+                let hash = match hash {
+                    Some(h) => h,
+                    // HEAD went elsewhere (a reset, another branch): its commit.
+                    None => {
+                        if !now.head.is_empty() && !infos.iter().any(|c| c.hash == now.head) {
+                            let c = repo.log(None, 1).ok().and_then(|l| l.into_iter().next());
+                            infos.push(CommitInfo { hash: now.head.clone(), short: c.as_ref().map_or_else(|| now.head.chars().take(7).collect(), |c| c.short.clone()), subject: c.map(|c| c.subject).unwrap_or_default(), pushed: false });
+                        }
+                        now.head.clone()
+                    }
+                };
+                let pushed = infos.iter().find(|c| c.hash == hash).is_some_and(|c| c.pushed);
+                (Layer::Committed { hash, pushed }, None)
+            }
+        };
+        let code = match f.code {
+            'A' | 'M' | 'D' | 'R' => f.code,
+            _ => 'M',
+        };
+        let patchable = apply_base.is_some_and(|b| *b == old);
+        let mut c = change_of(index, layer, f.path.clone(), code, old, new);
+        c.patchable = patchable;
+        c.meanwhile = !edited.iter().any(|p| *p == f.path || f.old_path.as_ref() == Some(p));
+        changes.push(c);
+    }
+    // The session's own first, then those made meanwhile; each by how far
+    // it went (newest commit first), then by path.
+    let rank = |c: &Change| match &c.layer {
+        Layer::Unstaged { .. } => 0,
+        Layer::File => 1,
+        Layer::Staged => 2,
+        Layer::Committed { hash, .. } => 3 + infos.iter().position(|x| x.hash == *hash).unwrap_or(infos.len()),
+    };
+    changes.sort_by(|a, b| (a.meanwhile, rank(a), &a.path).cmp(&(b.meanwhile, rank(b), &b.path)));
+    for c in changes {
+        if found.changes.len() >= MOST {
+            found.cut = true;
+            break;
+        }
+        found.changes.push(c);
+    }
+    let name = repo.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    found.repos.push(RepoReview { repo: repo.clone(), name, base: Some(base.head.clone()), commits: infos, outside, git: true, only_edited: false });
+    Ok(())
+}
+
+/// Reads one repository's changes into `found` (unless it is there
+/// already): what is not staged, staged, then each commit since `since`
+/// (with a reflog that goes back that far). `only`: just the files the
+/// session edited (relative), and with `false`, just the commits that
+/// changed one of them (with `true`, every commit, whole).
+fn read_repo(found: &mut Found, repo: Repo, outside: bool, since: Option<u64>, only: Option<(&[String], bool)>) {
     if found.repos.iter().any(|r| r.git && r.repo.root == repo.root) {
         return;
     }
-    let Found { repos, changes, cut } = found;
+    let Found { repos, changes, cut, .. } = found;
     let index = repos.len();
     let name = repo.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let base = since.and_then(|t| repo.head_at(t));
+    let wanted = |path: &str| only.is_none_or(|(files, _)| files.iter().any(|f| f == path));
     let mut add = |layer: Layer, path: String, code: char, old: String, new: String| {
         if changes.len() >= MOST {
             *cut = true;
@@ -542,12 +803,12 @@ fn read_repo(found: &mut Found, repo: Repo, outside: bool, since: Option<u64>) {
         } else {
             (shed_git::diff_texts(&old, &new, 3), None)
         };
-        changes.push(Change { repo: index, layer, path, code, hash: fingerprint(&old, &new), hunks, pictures });
+        changes.push(Change { repo: index, layer, path, code, hash: fingerprint(&old, &new), hunks, pictures, meanwhile: false, patchable: true });
     };
     if let Ok(status) = repo.status() {
         // (A new folder too full to list file by file is left out, and so is
         // a repository inside this one: it is reviewed on its own.)
-        for e in status.entries.iter().filter(|e| !e.conflict && e.files == 0 && !e.path.ends_with('/')) {
+        for e in status.entries.iter().filter(|e| !e.conflict && e.files == 0 && !e.path.ends_with('/') && wanted(&e.path)) {
             if e.untracked || e.worktree != '.' {
                 let old = if e.untracked { String::new() } else { repo.show("", &e.path) };
                 let new = std::fs::read(repo.root.join(&e.path)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -555,22 +816,27 @@ fn read_repo(found: &mut Found, repo: Repo, outside: bool, since: Option<u64>) {
                 add(Layer::Unstaged { untracked: e.untracked }, e.path.clone(), code, old, new);
             }
         }
-        for e in status.entries.iter().filter(|e| !e.conflict && !e.untracked && e.index != '.') {
+        for e in status.entries.iter().filter(|e| !e.conflict && !e.untracked && e.index != '.' && wanted(&e.path)) {
             let (old, new) = (repo.show("HEAD", &e.path), repo.show("", &e.path));
             add(Layer::Staged, e.path.clone(), e.index, old, new);
         }
     }
     let mut commits = Vec::new();
     if let Some(base) = &base {
+        let whole = only.is_none_or(|(_, all)| all);
         for (c, pushed) in repo.commits_since(base).unwrap_or_default() {
-            for (code, path) in repo.commit_files(&c.hash).unwrap_or_default() {
+            let files: Vec<(char, String)> = repo.commit_files(&c.hash).unwrap_or_default().into_iter().filter(|(_, p)| whole || wanted(p)).collect();
+            if !whole && files.is_empty() {
+                continue;
+            }
+            for (code, path) in files {
                 let (old, new) = (repo.show_at(&format!("{}^", c.hash), &path), repo.show_at(&c.hash, &path));
                 add(Layer::Committed { hash: c.hash.clone(), pushed }, path, code, old, new);
             }
             commits.push(CommitInfo { hash: c.hash, short: c.short, subject: c.subject, pushed });
         }
     }
-    repos.push(RepoReview { repo, name, base, commits, outside, git: true });
+    repos.push(RepoReview { repo, name, base, commits, outside, git: true, only_edited: false });
 }
 
 #[cfg(test)]
@@ -750,6 +1016,7 @@ mod tests {
 
     #[test]
     fn commands_tell_where_they_go() {
+        use shed_ai::touched::command_of;
         let folder = Path::new("/w/app");
         let dirs = command_dirs("cd /w/other && make; git -C ../lib status | head\n(cd sub; ls) && cd \"$(pwd)\" && pushd ~/x", folder);
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
@@ -758,14 +1025,20 @@ mod tests {
         assert!(command_dirs("cargo build", folder).is_empty());
     }
 
+    /// A plan with no snapshot, as for a turn from before snapshots.
+    fn older(dirs: Vec<PathBuf>, touched: Touched, since: Option<u64>) -> Plan {
+        Plan { dirs, touched, since, base: Base::None, started: true }
+    }
+
     #[test]
     fn changes_elsewhere_come_in_from_the_tool_calls() {
         let dir = tempfile::tempdir().unwrap();
         let (work, start) = repo_with_remote(&dir.path().join("w"));
-        // Another repository, edited; one whose commit a command made; one
-        // only looked at (nothing to show); one an edit failed in.
+        // Another repository, edited; one whose commit a command made (only
+        // cd'd into: not read); one only looked at; one an edit failed in.
         let (other, _) = repo_with_remote(&dir.path().join("o"));
         std::fs::write(other.join("b.txt"), "b\n").unwrap();
+        std::fs::write(other.join("not-ours.txt"), "someone else's\n").unwrap();
         let (third, _) = repo_with_remote(&dir.path().join("t"));
         std::fs::write(third.join("c.txt"), "c\n").unwrap();
         git(&third, &["add", "-A"]);
@@ -782,6 +1055,8 @@ mod tests {
         std::fs::create_dir_all(&notes).unwrap();
         std::fs::write(notes.join("todo.md"), "one\ntwo\n").unwrap();
         std::fs::write(work.join("a.txt"), "a, changed\n").unwrap();
+        // Not edited by the session: not listed (no snapshot to tell).
+        std::fs::write(work.join("untouched.txt"), "who knows\n").unwrap();
 
         let entries = vec![
             prompt(start + 10),
@@ -799,20 +1074,25 @@ mod tests {
         let touched = touched(&entries, Scope::Session, &work);
         assert_eq!(touched.dirs, [third.clone(), clean.clone()]);
         assert_eq!(touched.files.len(), 5, "{touched:?}");
-        let found = read_with(vec![work.clone()], touched, Some(start));
+        assert!(touched.commands);
+        let found = read_plan(older(vec![work.clone()], touched, Some(start)));
+        assert_eq!(found.fallback, Some(Fallback::Older));
+        assert_eq!(found.note(Scope::Turn), Some("Older turn: only files Claude edited itself are shown"));
         let repos: Vec<(PathBuf, bool, bool)> = found.repos.iter().map(|r| (r.repo.root.clone(), r.outside, r.git)).collect();
         let canon = |p: &Path| p.canonicalize().unwrap();
-        let want = [(canon(&work), false, true), (canon(&other), true, true), (canon(&nested), false, true), (canon(&third), true, true), (notes.clone(), true, false)];
+        // (Only cd'd into, or only looked at: not there.)
+        let want = [(canon(&work), false, true), (canon(&other), true, true), (canon(&nested), false, true), (notes.clone(), true, false)];
         assert_eq!(repos.len(), want.len(), "{repos:?}");
         for ((root, outside, git), (w_root, w_outside, w_git)) in repos.iter().zip(&want) {
             assert_eq!((canon(root), outside, git), (w_root.clone(), w_outside, w_git));
         }
-        // The tab's own repository once, with its own change.
-        assert_eq!(found.changes.iter().filter(|c| c.repo == 0).map(|c| c.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
-        // The command's commit, by the same reflog as the tab's own.
-        assert_eq!(found.repos[3].commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["made by a command"]);
+        // Each with only the files the session edited.
+        let paths = |repo: usize| found.changes.iter().filter(|c| c.repo == repo).map(|c| c.path.as_str()).collect::<Vec<_>>();
+        assert_eq!(paths(0), ["a.txt"]);
+        assert_eq!(paths(1), ["b.txt"]);
+        assert!(found.repos[1].only_edited);
         // Files outside Git: as they are now, or gone.
-        let files: Vec<(&str, char, usize, &Layer)> = found.changes.iter().filter(|c| c.repo == 4).map(|c| (c.path.as_str(), c.code, c.hunks.iter().map(|h| h.lines.len()).sum(), &c.layer)).collect();
+        let files: Vec<(&str, char, usize, &Layer)> = found.changes.iter().filter(|c| c.repo == 3).map(|c| (c.path.as_str(), c.code, c.hunks.iter().map(|h| h.lines.len()).sum(), &c.layer)).collect();
         assert_eq!(files, [("todo.md", 'M', 2, &Layer::File), ("gone.md", 'D', 0, &Layer::File)]);
         assert!(found.key(found.changes.iter().find(|c| c.path == "todo.md").unwrap()).ends_with("|file|todo.md"));
         // A request to explain says where it is.
@@ -824,7 +1104,193 @@ mod tests {
         turns.push(prompt(start + 20));
         turns.push(tool("Write", Some(&other.join("b.txt")), "", false));
         let touched = super::touched(&turns, Scope::Turn, &work);
-        assert_eq!((touched.files, touched.dirs), (vec![other.join("b.txt")], Vec::new()));
+        assert_eq!((touched.files, touched.dirs, touched.commands), (vec![other.join("b.txt")], Vec::new(), false));
+    }
+
+    /// A snapshot of `root` now, as the keeper takes one as a turn begins.
+    fn snapshot(roots: &[&Path], uuid: &str, at: u64, first: bool) -> TurnSnapshot {
+        let repos = roots
+            .iter()
+            .map(|root| {
+                let repo = Repo::find(root).unwrap();
+                let s = repo.snapshot(&shed_git::snapshot::Limits::within(std::time::Duration::from_secs(20))).unwrap();
+                RepoSnapshot { root: repo.root, head: s.head, tree: s.tree }
+            })
+            .collect();
+        TurnSnapshot { at, uuid: uuid.into(), session: "s".into(), prompt: true, first, pending: false, repos }
+    }
+
+    fn said(uuid: &str, at: u64) -> Entry {
+        Entry::User { text: "go".into(), images: 0, at, pictures: Vec::new(), uuid: uuid.into() }
+    }
+
+    fn listed(found: &Found) -> Vec<(String, &'static str, bool)> {
+        found
+            .changes
+            .iter()
+            .map(|c| {
+                let layer = match &c.layer {
+                    Layer::Unstaged { untracked: true } => "new",
+                    Layer::Unstaged { .. } => "not staged",
+                    Layer::Staged => "staged",
+                    Layer::Committed { pushed: true, .. } => "pushed",
+                    Layer::Committed { .. } => "committed",
+                    Layer::File => "file",
+                };
+                (c.path.clone(), layer, c.meanwhile)
+            })
+            .collect()
+    }
+
+    fn mine(path: &str, layer: &'static str) -> (String, &'static str, bool) {
+        (path.to_string(), layer, false)
+    }
+
+    fn theirs(path: &str, layer: &'static str) -> (String, &'static str, bool) {
+        (path.to_string(), layer, true)
+    }
+
+    #[test]
+    fn this_turn_and_this_session_start_at_their_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, start) = repo_with_remote(dir.path());
+        let ai = |snapshots: Vec<TurnSnapshot>| AiTab { folder: work.clone(), session: Some("s".into()), snapshots, ..Default::default() };
+        // Something not committed from before the session: in neither.
+        std::fs::write(work.join("before.txt"), "from before\n").unwrap();
+        // Turn 1: Claude changes a.txt.
+        let first = snapshot(&[&work], "u1", start + 10, true);
+        std::fs::write(work.join("a.txt"), "a, by Claude\n").unwrap();
+        let mut entries = vec![said("u1", start + 10), tool("Edit", Some(&work.join("a.txt")), "", false)];
+        // Turn 2: Claude writes b.txt and commits c.txt; a.txt is
+        // committed and changed again (once, as it is now); another session
+        // changes d.txt meanwhile.
+        let second = snapshot(&[&work], "u2", start + 20, false);
+        let snapshots = vec![first, second];
+        entries.push(said("u2", start + 20));
+        std::fs::write(work.join("b.txt"), "b\n").unwrap();
+        std::fs::write(work.join("c.txt"), "c\n").unwrap();
+        git(&work, &["add", "c.txt", "a.txt"]);
+        git(&work, &["commit", "-qm", "c and a"]);
+        std::fs::write(work.join("a.txt"), "a, by Claude, again\n").unwrap();
+        std::fs::write(work.join("d.txt"), "d, by someone else\n").unwrap();
+        for f in ["b.txt", "c.txt", "a.txt"] {
+            entries.push(tool("Write", Some(&work.join(f)), "", false));
+        }
+
+        let turn = read_tab(&ai(snapshots.clone()), &entries, Scope::Turn);
+        assert_eq!(turn.fallback, None);
+        assert_eq!(listed(&turn), [mine("a.txt", "not staged"), mine("b.txt", "new"), mine("c.txt", "committed"), theirs("d.txt", "new")]);
+        // a.txt from where the turn began: Claude's first change before it.
+        let a = &turn.changes[0];
+        let removed: Vec<&str> = a.hunks.iter().flat_map(|h| &h.lines).filter(|l| l.kind == LineKind::Removed).map(|l| l.text.as_str()).collect();
+        assert_eq!(removed, ["a, by Claude"]);
+        assert!(a.patchable, "the turn began where the index is now: hunk by hunk");
+        assert_eq!(turn.changes[1].layer, Layer::Unstaged { untracked: true });
+        // The commit is listed, its files once.
+        assert_eq!(turn.repos[0].commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["c and a"]);
+        assert_eq!(turn.meanwhile_title(), MEANWHILE);
+
+        let session = read_tab(&ai(snapshots.clone()), &entries, Scope::Session);
+        assert_eq!(listed(&session), [mine("a.txt", "not staged"), mine("b.txt", "new"), mine("c.txt", "committed"), theirs("d.txt", "new")]);
+        let removed: Vec<&str> = session.changes[0].hunks.iter().flat_map(|h| &h.lines).filter(|l| l.kind == LineKind::Removed).map(|l| l.text.as_str()).collect();
+        assert_eq!(removed, ["a"], "from before the session");
+        assert!(!session.changes[0].patchable, "committed in between: not staged hunk by hunk");
+        assert_ne!(session.changes[0].hash, turn.changes[0].hash);
+        // Read again: the same fingerprints (Viewed marks stay).
+        assert_eq!(read_tab(&ai(snapshots.clone()), &entries, Scope::Session).changes[0].hash, session.changes[0].hash);
+
+        // Another turn that changes nothing: this turn shows only what
+        // changed meanwhile, the session all of it.
+        let third = snapshot(&[&work], "u3", start + 30, false);
+        let mut later = snapshots.clone();
+        later.push(third);
+        entries.push(said("u3", start + 30));
+        entries.push(tool("Bash", None, "ls", false));
+        std::fs::write(work.join("d.txt"), "d, changed again\n").unwrap();
+        let turn = read_tab(&ai(later.clone()), &entries, Scope::Turn);
+        assert_eq!(listed(&turn), [theirs("d.txt", "new")]);
+        assert_eq!(turn.meanwhile_title(), MEANWHILE_BY_COMMAND, "a command ran in the turn");
+        assert_eq!(read_tab(&ai(later), &entries, Scope::Session).changes.len(), 4);
+    }
+
+    #[test]
+    fn repositories_elsewhere_only_where_files_were_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, start) = repo_with_remote(&dir.path().join("w"));
+        let (cd, _) = repo_with_remote(&dir.path().join("cd"));
+        let (edited, _) = repo_with_remote(&dir.path().join("e"));
+        std::fs::write(cd.join("dirty.txt"), "someone's\n").unwrap();
+        std::fs::write(edited.join("dirty.txt"), "someone's\n").unwrap();
+        let ai = AiTab { folder: work.clone(), session: Some("s".into()), snapshots: vec![snapshot(&[&work], "u1", start + 10, true)], ..Default::default() };
+        std::fs::write(edited.join("mine.txt"), "mine\n").unwrap();
+        let entries = vec![
+            said("u1", start + 10),
+            tool("Bash", None, &format!("cd {} && ls", cd.display()), false),
+            tool("Write", Some(&edited.join("mine.txt")), "", false),
+        ];
+        let found = read_tab(&ai, &entries, Scope::Turn);
+        let names: Vec<&str> = found.repos.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["work", "work"], "the tab's own, and the one edited in (both named work); the one cd'd into is not there");
+        assert_eq!(found.repos[1].repo.root, edited.canonicalize().unwrap());
+        assert!(found.repos[1].only_edited && !found.repos[0].only_edited);
+        assert_eq!(listed(&found), [mine("mine.txt", "new")]);
+        assert_eq!(found.fallback, None);
+    }
+
+    #[test]
+    fn without_a_snapshot_the_review_says_so_and_shows_less() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, start) = repo_with_remote(dir.path());
+        std::fs::write(work.join("a.txt"), "a, by Claude\n").unwrap();
+        std::fs::write(work.join("other.txt"), "someone's\n").unwrap();
+        let entries = vec![said("u1", start + 10), tool("Edit", Some(&work.join("a.txt")), "", false)];
+        let with = |snapshots: Vec<TurnSnapshot>| read_tab(&AiTab { folder: work.clone(), session: Some("s".into()), snapshots, ..Default::default() }, &entries, Scope::Session);
+        // Older: none at all.
+        let found = with(Vec::new());
+        assert_eq!((found.fallback, listed(&found)), (Some(Fallback::Older), vec![mine("a.txt", "not staged")]));
+        assert_eq!(found.note(Scope::Session), Some("Older session: only files Claude edited itself are shown"));
+        // Still being taken.
+        let pending = TurnSnapshot { at: start + 10, uuid: "u1".into(), prompt: true, pending: true, ..Default::default() };
+        assert_eq!(with(vec![pending]).fallback, Some(Fallback::Pending));
+        // Taken, but not of this repository, or dropped by `git gc` since.
+        let none = TurnSnapshot { at: start + 10, uuid: "u1".into(), prompt: true, ..Default::default() };
+        assert_eq!(with(vec![none.clone()]).fallback, Some(Fallback::Missing));
+        let root = Repo::find(&work).unwrap().root;
+        let gone = TurnSnapshot { repos: vec![RepoSnapshot { root, head: String::new(), tree: "0123456789abcdef0123456789abcdef01234567".into() }], ..none };
+        let found = with(vec![gone]);
+        assert_eq!((found.fallback, listed(&found)), (Some(Fallback::Missing), vec![mine("a.txt", "not staged")]));
+        // Matched by time when the id differs (a copy of the session).
+        let by_time = TurnSnapshot { uuid: "other".into(), ..snapshot(&[&work], "x", start + 12, true) };
+        assert_eq!(with(vec![by_time]).fallback, None);
+        // Nothing said yet: nothing to say.
+        let empty = read_tab(&AiTab { folder: work.clone(), ..Default::default() }, &[], Scope::Turn);
+        assert_eq!(empty.fallback, None);
+    }
+
+    #[test]
+    fn a_turn_claude_began_by_itself_is_this_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, start) = repo_with_remote(dir.path());
+        let first = snapshot(&[&work], "u1", start + 10, true);
+        std::fs::write(work.join("a.txt"), "a, in the first turn\n").unwrap();
+        // A wake-up, later: its own snapshot, then its edit.
+        let woke = TurnSnapshot { uuid: String::new(), prompt: false, first: false, ..snapshot(&[&work], "", start + 40, false) };
+        std::fs::write(work.join("b.txt"), "b, after waking up\n").unwrap();
+        let mut late_tool = tool("Write", Some(&work.join("b.txt")), "", false);
+        if let Entry::Tool(t) = &mut late_tool {
+            t.at = start + 41;
+        }
+        let mut early_tool = tool("Edit", Some(&work.join("a.txt")), "", false);
+        if let Entry::Tool(t) = &mut early_tool {
+            t.at = start + 11;
+        }
+        let entries = vec![said("u1", start + 10), early_tool, Entry::Notice { text: "Done".into(), error: false, at: start + 12 }, late_tool];
+        let ai = AiTab { folder: work.clone(), session: Some("s".into()), snapshots: vec![first, woke.clone()], ..Default::default() };
+        assert_eq!(listed(&read_tab(&ai, &entries, Scope::Turn)), [mine("b.txt", "new")]);
+        assert_eq!(listed(&read_tab(&ai, &entries, Scope::Session)), [mine("a.txt", "not staged"), mine("b.txt", "new")]);
+        // Another session's wake-up is not this one's turn.
+        let elsewhere = AiTab { snapshots: vec![ai.snapshots[0].clone(), TurnSnapshot { session: "other".into(), ..woke }], ..ai };
+        assert_eq!(listed(&read_tab(&elsewhere, &entries, Scope::Turn)), [mine("a.txt", "not staged"), mine("b.txt", "new")]);
     }
 
     #[test]

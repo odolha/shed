@@ -77,6 +77,8 @@ class ReviewScreens {
     )
     private val asked = CopyOnWriteArrayList<Call>()
     private var thread = listOf<AskTurn>()
+    /** The review has a file changed meanwhile, and says it shows less (an older session). */
+    private var meanwhile = false
 
     private fun line(kind: DiffLineKind, text: String, old: Int?, new: Int?) = DiffLine(kind, text, old?.toUInt(), new?.toUInt())
 
@@ -96,6 +98,8 @@ class ReviewScreens {
                         )))),
                         thread = thread,
                     ),
+                ) + listOfNotNull(
+                    ReviewChange("$home/shed|worktree|notes.txt", "notes.txt", "uncommitted", "?", false, diff = Diff(emptyList()), meanwhile = true).takeIf { meanwhile },
                 ),
             ),
             ReviewRepo(
@@ -104,6 +108,7 @@ class ReviewScreens {
                 outside = true,
             ),
         ),
+        fallback = if (meanwhile) "older" else null,
     )
 
     private val nexus = FakeNexus(WorkspaceInfo("w1", "laptop", true, now.toUInt(), Policy.Full, "0.9.0"), state, answer = { call ->
@@ -180,6 +185,21 @@ class ReviewScreens {
         compose.onNodeWithText("shed").performClick()
         gone("src/bench.rs")
         assertEquals(setOf("$home/shed"), ReviewClosed.of("w1", "t1"))
+    }
+
+    /** What changed meanwhile, not by the session: a group closed at first, not counted; and the note when less is shown. */
+    @Test fun changesMadeMeanwhileAreAGroupClosedAtFirst() {
+        meanwhile = true
+        show()
+        waitFor("Conversation")
+        compose.onNodeWithText("Review").performClick()
+        waitFor("Changed meanwhile, not by this session")
+        waitFor("Older session: only files Claude edited itself are shown")
+        waitFor("Review (2)")
+        compose.onAllNodesWithText("notes.txt").assertCountEquals(0)
+        compose.onAllNodesWithText("0/1 viewed").assertCountEquals(2)
+        compose.onNodeWithText("Changed meanwhile, not by this session").performClick()
+        waitFor("notes.txt")
     }
 
     @Test fun theSwitchShowsTheReviewAndAskAnswersInAThread() {

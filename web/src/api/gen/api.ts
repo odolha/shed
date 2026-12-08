@@ -1879,6 +1879,12 @@ export interface ReviewChange {
 	diff: Diff;
 	/** Questions asked aside about its file (whatever layer), oldest first. */
 	thread?: AskTurn[];
+	/**
+	 * Changed since the session began, but not in a file the session
+	 * edited: listed apart, in a group closed at first, not counted with
+	 * the session's own changes.
+	 */
+	meanwhile?: boolean;
 }
 
 export interface ReviewRepo {
@@ -1897,6 +1903,11 @@ export interface ReviewRepo {
 	 * its diff the file as it is now (unchanged lines; nothing to compare).
 	 */
 	plain?: boolean;
+	/**
+	 * No snapshot of it from the session's start: only the files the
+	 * session edited are listed.
+	 */
+	onlyEdited?: boolean;
 }
 
 /** What Claude changed, by repository. */
@@ -1904,6 +1915,19 @@ export interface Review {
 	repos: ReviewRepo[];
 	/** Questions asked aside about all the changes, oldest first. */
 	thread?: AskTurn[];
+	/**
+	 * The session ran shell commands: the changes made meanwhile
+	 * (`ReviewChange::meanwhile`) may be theirs ("Changed meanwhile, maybe
+	 * by a command"; else "Changed meanwhile, not by this session").
+	 */
+	commands?: boolean;
+	/**
+	 * Why only the files Claude edited itself are listed, when they are
+	 * (no snapshot of the repositories from the session's start): `older`
+	 * (a session from before snapshots), `missing` (not taken, or dropped
+	 * by `git gc`), `pending` (still being taken); empty otherwise.
+	 */
+	fallback?: string;
 }
 
 export interface Revoke {

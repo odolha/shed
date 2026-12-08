@@ -848,15 +848,40 @@ terminal of the bench.
   review (read again when a turn ends). **Review…** beside the files a turn
   changed, **Review Changes** in the **⋯** menu and Ctrl+Shift+R open it too
   (Ctrl+Shift+R again, Escape, or **Conversation** go back).
-- **Review** shows, in place of the conversation, everything that
-  changed in the repositories the tab works in, during **This turn** or **This
-  session**, whatever did it: Claude may have staged, committed or even pushed
-  some of it. Repositories elsewhere that the session changed files in (its
-  edits, and folders its commands went into with `cd` or `git -C`) are in the
-  review too, each under its name marked **outside this tab's folders**; one
-  where nothing is left to review is left out. Files it changed outside any
-  Git repository are listed by folder, marked **not in a Git repository**,
-  and shown as they are now (there is no earlier version to compare with).
+- **Review** shows, in place of the conversation, what changed in the
+  repositories the tab works in during **This turn** (since the last message
+  you sent, or since Claude last began a turn by itself: a wake-up, background
+  work finishing) or **This session** (since its first message). As each turn
+  begins, Shed takes a snapshot of those repositories (and of any the session
+  already changed files in): every file, staged or not, untracked ones too
+  (ignored ones are not). The review compares each file with how it was then:
+  one diff per file, from the start of the turn (or session) to now, marked
+  by how far it has gone since (not staged, staged, committed, pushed). So
+  **This turn** and **This session** really differ: what an earlier turn did
+  is only in the session's. Commits made since are listed, but their files
+  show once, as they are now.
+  Files that changed that none of the session's edits touched (another
+  session's, yours, a tool's) are set apart under each repository in a group
+  **Changed meanwhile, not by this session**, closed until you open it and not
+  counted with the rest. When the session ran shell commands in that turn or
+  session, the group is **Changed meanwhile, maybe by a command** instead: what
+  a command changes cannot be told from its text.
+  Repositories elsewhere are in the review only where the session edited
+  files, each under its name marked **outside this tab's folders**; a
+  repository it only went into (`cd`, `git -C`) is not listed. Where there is
+  no snapshot from the start (a repository it first edited during the turn),
+  only the files it edited are listed there. Files it changed outside any Git
+  repository are listed by folder, marked **not in a Git repository**, and
+  shown as they are now (there is no earlier version to compare with).
+  Turns from before Shed took snapshots, and ones whose snapshot could not be
+  taken (too long: over 5 seconds; more than 10 000 untracked files or 500 MB
+  of them; untracked files over 50 MB are left out of it) list only the files
+  Claude edited itself, plus the commits since, and a note above the list
+  says so ("Older turn: only files Claude edited itself are shown"). A
+  snapshot is kept in the repository as Git objects nothing refers to, so
+  `git gc` may drop it after a couple of weeks; the review then says so too.
+  Taking one never touches your index, branches or settings, and never holds
+  up the message.
   Each repository (and each folder of files outside Git) is a row of its
   own at the top of its part of the list, even when there is only one: its
   name, where it is, an **outside** or **not in Git** mark (hover for more),
@@ -875,8 +900,8 @@ terminal of the bench.
 
   | Marked | What you can do |
   | --- | --- |
-  | **Not staged** | Stage or discard it, whole or hunk by hunk |
-  | **Staged** | Unstage it, whole or by hunk; **Commit Staged** with a message, below |
+  | **Not staged** | Stage or discard it, whole or hunk by hunk (by hunk when its diff is against what is staged: not when it was staged or committed since the start) |
+  | **Staged** | Unstage it, whole or by hunk (likewise); **Commit Staged** with a message, below |
   | **Committed** (not pushed), with its commit | **Undo (back to staged)**: the commit, and any after it, comes out and its changes stay staged, to change and commit again; **Amend with Staged** puts what is staged into the last commit |
   | **Pushed**, with its commit | **Revert…**: its opposite is staged, to adjust and commit as a new commit (pushed history is never rewritten) |
 
@@ -906,18 +931,19 @@ terminal of the bench.
   are kept with the tab and saved with the bench; the trash button clears
   one (it asks first), the close button only hides it.
   Each change has a **Viewed** box (Space); the header counts them ("2 of 5
-  viewed"), and a change that differs since it was viewed is not viewed any
-  more. ↑ and ↓ (or K and J) go through the list's repositories, folders and
+  viewed", the session's own changes), and a change that differs since it was
+  viewed is not viewed any more. ↑ and ↓ (or K and J) go through the list's repositories, folders and
   changes, past what is closed; on a repository's or folder's row, Enter or
   Space closes or opens it, ← closes it and → opens it (or goes into it);
   ← on a change goes up to its folder or repository. A change hidden by
   closing what holds it is never left selected: the cursor goes to that
   row. N goes to the next change shown not viewed, E / Shift+E explain, A / Shift+A ask, S side by side, Escape
-  back to the conversation. Viewed marks are kept with the tab. Where the branch
-  was when the turn or session began comes from Git's own record (the reflog);
-  further back than it goes, only what is not committed is shown.
+  back to the conversation. Viewed marks are kept with the tab. Without a
+  snapshot, where the branch was when the turn or session began comes from
+  Git's own record (the reflog); further back than it goes, commits are not
+  shown.
 
-  ![Reviewing a turn: not staged, staged, committed and pushed changes](images/review.png)
+  ![Reviewing a turn: a change not staged on top of its commit, what changed meanwhile set apart, and a repository outside the tab's folders](images/review.png)
 - **Notifications**: when Claude finishes, needs your answer, or was stopped
   at your spending limit (saying why) while you are not looking at its tab,
   the desktop says so. Clicking the notification (or its
@@ -1524,7 +1550,7 @@ path in the message (under "Attached files:"), for Claude to read.
 | `Alt+M` / `Alt+O` / `Alt+E` | Model / mode (Full Auto asks first) / effort |
 | `Alt+D` / `Alt+P` | Keep the prompt as a draft / the drafts (send, put back in the prompt, merge into the prompt, delete) |
 | `Alt+I` / `Alt+X` | Attach a file, folder or picture by its path / remove what is attached |
-| `Alt+R` | Review the changes: by layer, each file's diff; `v` marks it viewed, `e` asks Claude to explain it (`E` all not yet explained), `t` this turn or the whole session |
+| `Alt+R` | Review the changes: by layer, each file's diff; `v` marks it viewed, `e` asks Claude to explain it (`E` all not yet explained), `t` this turn or the whole session, `m` shows what changed meanwhile, not by the session |
 
 **Project tabs** list the folder as a tree on the left (Enter opens folders
 and files, ← closes) and show the file on the right, coloured as in the
@@ -1870,7 +1896,10 @@ What the web app shows:
   Each repository's heading (its name, where it is, lines added and removed,
   how many viewed) closes and opens with a click, hiding its changes;
   **Collapse All** and **Expand All** are in the review's **⋯** menu, and
-  what is closed is remembered while the browser tab stays open.
+  what is closed is remembered while the browser tab stays open. Files that
+  changed meanwhile, not by the session, are under **Changed meanwhile**
+  below each repository's, closed until clicked; a session from before
+  snapshots says it shows only the files Claude edited.
 - **Terminals** show the text of the screen, re-flowed to the width of the
   browser, so a shell's output reads well on a phone; full-screen programs
   (vim, htop) show as they are, scaled to fit or panned. Scroll up for older
@@ -2045,7 +2074,9 @@ still work.
   **Conversation | Review** under the top bar switches between them. In the
   review a tap on a repository's row (its name, lines added and removed, how
   many viewed) closes or opens it; **Collapse All** and **Expand All** are in
-  its **⋮** menu (with Refresh), and what is closed stays so while the app runs. Your messages have **Copy** beside their time; a long press offers
+  its **⋮** menu (with Refresh), and what is closed stays so while the app runs.
+  What changed meanwhile, not by the session, is under **Changed meanwhile**,
+  closed until tapped. Your messages have **Copy** beside their time; a long press offers
   Copy, **Select Text…** (to copy a part), Edit and Resend…, Send Again and
   Revert…; on a session in the sessions list, Rename… and Delete Session…
   (asks first).

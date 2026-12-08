@@ -1,11 +1,14 @@
-//! Reviewing what Claude did, inside its AI tab: every change in the
-//! repositories it works in (and in those elsewhere the session changed
+//! Reviewing what Claude did, inside its AI tab: every file that changed
+//! since this turn (or the session) began, in the repositories it works in
+//! (from the snapshot taken then; in those elsewhere the session changed
 //! files in, marked as outside the tab's folders; files outside Git as they
 //! are now), sorted by how far it went (not staged, staged,
 //! committed, pushed), each with its diff, a Viewed mark, and what fits it:
 //! stage or discard; unstage; undo a commit (back to staged) or amend it;
-//! revert a pushed one (its opposite staged, to commit anew). For this turn,
-//! or the whole session: where the branch was then comes from Git's reflog.
+//! revert a pushed one (its opposite staged, to commit anew). Files the
+//! session did not edit are a group of their own, closed at first ("changed
+//! meanwhile"); without a snapshot only the files Claude edited show, and
+//! the header says so (`shed_review`).
 //! Explain and Ask go to a copy of the session aside (`ai_ask.rs`: a side
 //! conversation about a file's changes or all of them).
 
@@ -39,7 +42,7 @@ pub(super) struct Review {
     /// Each change's pictures, as `found` has them, ready to draw.
     pictures: Vec<Option<Pictures>>,
     selected: Option<usize>,
-    loading: Option<Task<()>>,
+    pub(super) loading: Option<Task<()>>,
     op: Option<Task<()>>,
     busy: Option<String>,
     error: Option<String>,
@@ -80,6 +83,9 @@ fn outline_button(id: SharedString, label: &'static str, color: Rgb, ui: &UiColo
         .hover(move |s| s.bg(hsla_alpha(color, 0.15)))
         .child(label)
 }
+
+/// How much further in the group of changes made meanwhile is drawn.
+const MEANWHILE_INSET: f32 = 12.0;
 
 /// What the review says in place of the Git actions another workspace's
 /// review does not have.
@@ -142,27 +148,26 @@ impl AiView {
         shed_review::review_since(&self.entries, scope)
     }
 
-    fn reload_review(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_review(&mut self, cx: &mut Context<Self>) {
         if let Some(workspace) = self.remote.clone() {
             return self.reload_remote_review(workspace, cx);
         }
         let Some(review) = &self.review else { return };
-        let since = self.review_since(review.scope);
-        let dirs = shed_review::dirs(&self.ai);
-        // Where the conversation changed things elsewhere (read here: cheap).
-        let touched = shed_review::touched(&self.entries, review.scope, &self.ai.folder);
+        // Where the scope starts, its snapshot, what the conversation
+        // touched (worked out here: cheap); read away from the UI.
+        let plan = shed_review::plan(&self.ai, &self.entries, review.scope);
         let task = cx.spawn(async move |this, cx| {
             let (found, pictures) = cx
                 .background_executor()
                 .spawn(async move {
-                    let found = shed_review::read_with(dirs, touched, since);
+                    let found = shed_review::read_plan(plan);
                     let pictures: Vec<Option<Pictures>> =
                         found.changes.iter().map(|c| c.pictures.clone().map(|(old, new)| (old.map(Into::into), new.map(Into::into)))).collect();
                     (found, pictures)
                 })
                 .await;
             this.update(cx, |this, cx| {
-                this.review_count = Some(found.changes.len());
+                this.review_count = Some(found.own().len());
                 if let Some(r) = &mut this.review {
                     let keep = r.selected.and_then(|i| r.found.changes.get(i)).map(|c| (c.repo, c.layer.clone(), c.path.clone()));
                     r.found = found;
@@ -208,7 +213,7 @@ impl AiView {
                     r.loading = None;
                     match read {
                         Ok((found, pictures, marks)) => {
-                            this.review_count = Some(found.changes.len());
+                            this.review_count = Some(found.own().len());
                             let keep = r.selected.and_then(|i| r.found.changes.get(i)).map(|c| (c.repo, c.layer.clone(), c.path.clone()));
                             r.found = found;
                             r.pictures = pictures;
@@ -236,11 +241,9 @@ impl AiView {
         if self.remote.is_some() || self.review.is_some() || self.ai.session.is_none() {
             return;
         }
-        let scope = self.review_scope;
-        let (dirs, since) = (shed_review::dirs(&self.ai), self.review_since(scope));
-        let touched = shed_review::touched(&self.entries, scope, &self.ai.folder);
+        let plan = shed_review::plan(&self.ai, &self.entries, self.review_scope);
         self.count_task = Some(cx.spawn(async move |this, cx| {
-            let n = cx.background_executor().spawn(async move { shed_review::read_with(dirs, touched, since).changes.len() }).await;
+            let n = cx.background_executor().spawn(async move { shed_review::read_plan(plan).own().len() }).await;
             this.update(cx, |this, cx| {
                 this.review_count = Some(n);
                 this.count_task = None;
@@ -352,10 +355,12 @@ impl AiView {
         r.found.rows(self.settings.config.git.tree, &|k| closed.contains(k), self.remote.is_none(), self.review_since(r.scope).is_some())
     }
 
-    /// A repository's or folder's row's key (what it is kept closed under).
+    /// A repository's, group's or folder's row's key (what it is kept
+    /// closed under; a group of changes made meanwhile: open).
     fn row_key(&self, row: &Row) -> Option<String> {
         match row {
             Row::Repo { repo, .. } => self.review.as_ref().map(|r| r.found.repo_key(*repo)),
+            Row::Meanwhile { repo, .. } => self.review.as_ref().map(|r| r.found.meanwhile_key(*repo)),
             Row::Folder { key, .. } => Some(key.clone()),
             _ => None,
         }
@@ -463,12 +468,13 @@ impl AiView {
         self.set_review_closed(vec![(key, close)], cx);
     }
 
-    /// Collapse All (every repository closed) or Expand All (every
-    /// repository and folder open).
+    /// Collapse All (every repository closed, and every group of changes
+    /// made meanwhile) or Expand All (every repository and folder open;
+    /// those groups stay closed).
     pub(super) fn review_collapse_all(&mut self, close: bool, cx: &mut Context<Self>) {
         let Some(r) = &self.review else { return };
         if close {
-            let keys = (0..r.found.repos.len()).map(|ri| (r.found.repo_key(ri), true)).collect();
+            let keys = (0..r.found.repos.len()).flat_map(|ri| [(r.found.repo_key(ri), true), (r.found.meanwhile_key(ri), false)]).collect();
             self.set_review_closed(keys, cx);
         } else {
             self.ai.review_closed.clear();
@@ -483,10 +489,11 @@ impl AiView {
         self.set_review_closed(keys, cx);
     }
 
-    /// Marks every change of a repository viewed, or none.
+    /// Marks every change of a repository viewed, or none (the session's
+    /// own: not those made meanwhile).
     fn review_mark_repo(&mut self, repo: usize, viewed: bool, cx: &mut Context<Self>) {
         let Some(r) = &self.review else { return };
-        let which: Vec<usize> = r.found.changes.iter().enumerate().filter(|(_, c)| c.repo == repo && self.is_viewed(c) != viewed).map(|(i, _)| i).collect();
+        let which: Vec<usize> = r.found.changes.iter().enumerate().filter(|(_, c)| c.repo == repo && !c.meanwhile && self.is_viewed(c) != viewed).map(|(i, _)| i).collect();
         for i in which {
             self.toggle_viewed(i, cx);
         }
@@ -555,7 +562,7 @@ impl AiView {
         let stops: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| row.is_stop()).map(|(k, _)| k).collect();
         // The row at the cursor, when it is a repository's or folder's: its key and whether it is open.
         let heading = at.and_then(|k| match &rows[k] {
-            Row::Repo { open, .. } | Row::Folder { open, .. } => Some((self.row_key(&rows[k])?, *open)),
+            Row::Repo { open, .. } | Row::Meanwhile { open, .. } | Row::Folder { open, .. } => Some((self.row_key(&rows[k])?, *open)),
             _ => None,
         });
         let sec = e.keystroke.modifiers.secondary();
@@ -587,8 +594,15 @@ impl AiView {
                         Row::Folder { depth, .. } => Some(*depth),
                         _ => None,
                     };
+                    // In the group of changes made meanwhile: up to its row.
+                    let inside = match &rows[at] {
+                        Row::File { change, .. } => self.review.as_ref().is_some_and(|r| r.found.changes[*change].meanwhile),
+                        Row::Folder { key, .. } => key.contains("|meanwhile|"),
+                        _ => false,
+                    };
                     let up = rows[..at].iter().rposition(|row| match row {
                         Row::Repo { .. } => true,
+                        Row::Meanwhile { .. } => inside,
                         Row::Folder { depth, .. } => limit.is_some_and(|l| *depth < l),
                         _ => false,
                     });
@@ -625,7 +639,10 @@ impl AiView {
             "a" if n > 0 && e.keystroke.modifiers.shift => self.open_ask_all(window, cx),
             "a" if selected.is_some() => self.open_ask_file(selected.unwrap_or(0), window, cx),
             // E: explain this change; Shift+E: every one.
-            "e" if n > 0 && e.keystroke.modifiers.shift => self.explain((0..n).collect(), cx),
+            "e" if n > 0 && e.keystroke.modifiers.shift => {
+                let own = self.review.as_ref().map(|r| r.found.own()).unwrap_or_default();
+                self.explain(own, cx)
+            }
             "e" if selected.is_some() => self.explain(vec![selected.unwrap_or(0)], cx),
             // N: the next change shown not viewed yet.
             "n" => {
@@ -765,7 +782,7 @@ impl AiView {
                 let base = div().id(("review-drow", n)).h(px(DIFF_ROW * z)).w_full().flex().items_center().font_family(mono.clone()).text_size(px(12.0 * z)).text_color(hsla(ui.text));
                 // A hunk's own actions, as how far it went allows.
                 let actions = match row {
-                    DiffRow::Hunk(h) if !remote => {
+                    DiffRow::Hunk(h) if !remote && c.patchable => {
                         let patch = shed_git::hunk_patch(&c.path, &c.hunks[*h]);
                         let act = |id: &'static str, label: &'static str, color: Rgb| {
                             div()
@@ -878,7 +895,9 @@ impl AiView {
         let accent = self.accent;
         let z = self.z();
         let mono = self.settings.font.family.clone();
-        let viewed = r.found.changes.iter().filter(|c| self.is_viewed(c)).count();
+        // (The session's own: those made meanwhile are not counted.)
+        let own = r.found.own();
+        let viewed = own.iter().filter(|&&i| self.is_viewed(&r.found.changes[i])).count();
         let remote = self.remote.is_some();
         let scope_button = |id: &'static str, label: &'static str, scope: Scope| {
             let on = r.scope == scope;
@@ -912,13 +931,13 @@ impl AiView {
             .when_some(r.busy.clone().or(r.loading.as_ref().map(|_| "Reading…".to_string())), |d, b| d.child(div().text_color(hsla(ui.ink(accent))).child(b)))
             .when(!r.explaining.is_empty(), |d| d.child(div().text_color(hsla(ui.ink(accent))).child(format!("Explaining {}…", if r.explaining.len() == 1 { "1 file".to_string() } else { format!("{} files", r.explaining.len()) }))))
             // Every change explained by a copy of the session, aside.
-            .when(self.ai.session.is_some() && !r.found.changes.is_empty() && r.explaining.is_empty(), |d| {
+            .when(self.ai.session.is_some() && !own.is_empty() && r.explaining.is_empty(), |d| {
                 d.child(
                     button("review-explain-all".into(), "Explain All", accent)
                         .tooltip(menu::tooltip("Ask a copy of this session what changed in each file and why; the session itself is left as it is"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let n = this.review.as_ref().map_or(0, |r| r.found.changes.len());
-                            this.explain((0..n).collect(), cx);
+                            let own = this.review.as_ref().map(|r| r.found.own()).unwrap_or_default();
+                            this.explain(own, cx);
                         })),
                 )
             })
@@ -933,7 +952,7 @@ impl AiView {
                         .on_click(cx.listener(|this, _, window, cx| this.open_ask_all(window, cx))),
                 )
             })
-            .when(!r.found.changes.is_empty(), |d| d.child(div().text_color(hsla(if viewed == r.found.changes.len() { ui.ink(accent) } else { ui.text_dim })).child(format!("{viewed} of {} viewed", r.found.changes.len()))))
+            .when(!own.is_empty(), |d| d.child(div().text_color(hsla(if viewed == own.len() { ui.ink(accent) } else { ui.text_dim })).child(format!("{viewed} of {} viewed", own.len()))))
             // A mode: files listed flat, or by folder (the same setting as Changes).
             .child({
                 let tree = self.settings.config.git.tree;
@@ -947,6 +966,27 @@ impl AiView {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_review_tree(!tree, cx)))
                     .child(svg().path(icon(if tree { "view-list" } else { "folder" })).size(px(13.0)).text_color(hsla(ui.text_dim)))
             });
+
+        // Without a snapshot from the scope's start, the review shows less: said so.
+        let note = r.found.note(r.scope).map(|note| {
+            div()
+                .id("review-note")
+                .debug_selector(|| "review-note".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1p5()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(hsla(ui.divider))
+                .bg(hsla_alpha(Rgb::hex(0xC69026), 0.08))
+                .text_size(px(12.0 * z))
+                .text_color(hsla(ui.text_dim))
+                .tooltip(menu::tooltip("Shed takes a snapshot of the repositories as each turn begins, to tell what changed since. Without one, only the files Claude's own edits touched are listed, not what its commands or anyone else changed."))
+                .child(svg().path(icon("alert")).size(px(13.0)).flex_none().text_color(hsla(ui.text_dim)))
+                .child(note)
+        });
 
         // The list: per repository (a node of its own, closed or open),
         // what is not staged, staged, then each commit; drawn row by row.
@@ -991,10 +1031,13 @@ impl AiView {
             .flex_col()
             .when(count > 0, |d| d.child(tools))
             .child(crate::scrollbar::with_bar(rows, crate::scrollbar::Source::uniform(&r.list_scroll), &r.list_bar, ui).flex_1());
-        if r.found.changes.is_empty() && r.loading.is_none() {
-            list = list.child(div().flex_none().p_3().text_color(hsla(ui.text_dim)).child(match r.scope {
-                Scope::Turn => "Nothing changed in this turn.",
-                Scope::Session => "Nothing changed in this session.",
+        if own.is_empty() && r.loading.is_none() {
+            let changed_meanwhile = !r.found.changes.is_empty();
+            list = list.child(div().flex_none().p_3().text_color(hsla(ui.text_dim)).child(match (r.scope, changed_meanwhile) {
+                (Scope::Turn, false) => "Nothing changed in this turn.",
+                (Scope::Session, false) => "Nothing changed in this session.",
+                (Scope::Turn, true) => "Nothing changed by this session in this turn.",
+                (Scope::Session, true) => "Nothing changed by this session.",
             }));
         }
         if r.found.cut {
@@ -1054,6 +1097,7 @@ impl AiView {
             .flex()
             .flex_col()
             .child(header)
+            .children(note)
             .child(div().flex_1().min_h_0().flex().child(list).child(diff).children(self.render_ask(ui, cx)))
             .child(footer)
             .into_any_element()
@@ -1089,6 +1133,8 @@ impl AiView {
                     }
                     if !repo.git {
                         tip.push_str("\nNot in a Git repository: its files as they are now");
+                    } else if repo.only_edited {
+                        tip.push_str("\nNo snapshot of it from the start: only the files the session edited are listed");
                     }
                     tip.push_str(&format!("\n{} {}, {} viewed", counts.changes, if counts.changes == 1 { "change" } else { "changes" }, counts.viewed));
                     if counts.added + counts.removed > 0 {
@@ -1126,13 +1172,44 @@ impl AiView {
                         .child(small(format!("☑ {}/{}", counts.viewed, counts.changes), if all { ui.ink(accent) } else { ui.text_dim }))
                         .into_any_element()
                 }
-                Row::Section { section, count, .. } => {
+                Row::Section { section, count, meanwhile, .. } => {
                     let (title, color) = match section {
                         Section::Unstaged => ("NOT STAGED", grey),
                         Section::File => ("AS THEY ARE NOW", grey),
                         Section::Staged => ("STAGED", blue),
+                        Section::Committed => ("COMMITTED", amber),
                     };
-                    div().w_full().h(h).pl(px(inset + 4.0)).pr_2().pb_0p5().flex().items_end().text_size(px(11.0 * z)).text_color(hsla(ui.ink(color))).child(format!("{title} ({count})")).into_any_element()
+                    let pad = inset + 4.0 + if *meanwhile { MEANWHILE_INSET } else { 0.0 };
+                    div().w_full().h(h).pl(px(pad)).pr_2().pb_0p5().flex().items_end().text_size(px(11.0 * z)).text_color(hsla(ui.ink(color))).child(format!("{title} ({count})")).into_any_element()
+                }
+                Row::Meanwhile { repo: ri, open, count } => {
+                    let (ri, open, count) = (*ri, *open, *count);
+                    let key = r.found.meanwhile_key(ri);
+                    let tip = if r.found.commands {
+                        "Files that changed since this began that none of this session's edits touched. Its commands may have changed them, or another session, you or a tool did. Not counted above."
+                    } else {
+                        "Files that changed since this began that this session did not edit: another session's, yours, or a tool's. Not counted above."
+                    };
+                    div()
+                        .id(("review-meanwhile", ri))
+                        .debug_selector(move || format!("review-meanwhile-{ri}"))
+                        .h(h)
+                        .w_full()
+                        .pl(px(inset))
+                        .pr_1()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(hsla_alpha(accent, 0.2)))
+                        .when(!on, |d| d.hover(|s| s.bg(hsla(ui.tab_hover))))
+                        .tooltip(menu::tooltip(tip))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_review_row(key.clone(), cx)))
+                        .child(div().flex_none().w(px(10.0)).text_color(hsla(ui.text_dim)).child(if open { "▾" } else { "▸" }))
+                        .child(div().flex_1().min_w_0().truncate().italic().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).child(r.found.meanwhile_title()))
+                        .child(div().flex_none().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).child(count.to_string()))
+                        .into_any_element()
                 }
                 Row::Commit { repo: ri, commit: ci } => {
                     let commit = &r.found.repos[*ri].commits[*ci];
@@ -1204,6 +1281,7 @@ impl AiView {
                     actions.into_any_element()
                 }
                 Row::Folder { key, name, depth, changes, open, .. } => {
+                    let extra = if key.contains("|meanwhile|") { MEANWHILE_INSET } else { 0.0 };
                     let key = key.clone();
                     let id = SharedString::from(format!("review-folder-{key}"));
                     div()
@@ -1213,7 +1291,7 @@ impl AiView {
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .pl(px(inset + 4.0 + *depth as f32 * 14.0))
+                        .pl(px(inset + 4.0 + extra + *depth as f32 * 14.0))
                         .pr_1()
                         .rounded_sm()
                         .cursor_pointer()
@@ -1230,6 +1308,7 @@ impl AiView {
                     let (i, depth) = (*i, *depth);
                     let c = &r.found.changes[i];
                     let seen = self.is_viewed(c);
+                    let extra = if c.meanwhile { MEANWHILE_INSET } else { 0.0 };
                     let name = Path::new(&c.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let dir = Path::new(&c.path).parent().map(|p| p.display().to_string()).unwrap_or_default();
                     div()
@@ -1242,7 +1321,7 @@ impl AiView {
                         .pr_1()
                         .w_full()
                         // In the tree, under its folder (past the folder's arrow).
-                        .pl(px(inset + depth.map_or(0.0, |d| 4.0 + d as f32 * 14.0 + 12.0)))
+                        .pl(px(inset + extra + depth.map_or(0.0, |d| 4.0 + d as f32 * 14.0 + 12.0)))
                         .rounded_sm()
                         .cursor_pointer()
                         .when(on, |d| d.bg(hsla_alpha(accent, 0.2)))
@@ -1306,10 +1385,25 @@ impl AiView {
         let tag = |text: &'static str, color: Rgb| div().flex_none().px_1().rounded_sm().bg(hsla_alpha(color, 0.15)).text_size(px(11.0 * z)).text_color(hsla(ui.ink(color))).child(text);
         let words = |changes: usize, viewed: usize| format!("{changes} {}, {viewed} viewed", if changes == 1 { "change" } else { "changes" });
         let mut body = div().id("review-heading").debug_selector(|| "review-heading".into()).flex_1().min_w_0().h_full().flex().flex_col().gap_2().p_4();
+        // (A group of changes made meanwhile is kept when open.)
+        let closed = closed != Found::is_meanwhile_key(key);
         let k = key.to_string();
         let toggle = small("review-heading-toggle", if closed { "expand-all" } else { "collapse-all" }, if closed { "Expand" } else { "Collapse" })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_review_row(k.clone(), cx)));
-        if let Some(ri) = (0..r.found.repos.len()).find(|&ri| r.found.repo_key(ri) == key) {
+        if let Some(ri) = (0..r.found.repos.len()).find(|&ri| r.found.meanwhile_key(ri) == key) {
+            let count = r.found.meanwhile_count(ri);
+            let about = if r.found.commands {
+                "Files that changed since this began that none of this session's edits touched. Its shell commands may have changed them (what a command changes cannot be told), or another session, you or a tool did."
+            } else {
+                "Files that changed since this began that this session did not edit: another session's, yours, or a tool's."
+            };
+            body = body
+                .child(div().text_size(px(15.0 * z)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(ui.text)).child(r.found.meanwhile_title()))
+                .child(div().text_color(hsla(ui.text_dim)).child(format!("{} · {count} {}", r.found.repos[ri].name, if count == 1 { "file" } else { "files" })))
+                .child(div().text_color(hsla(ui.text)).child(about))
+                .child(div().text_color(hsla(ui.text_dim)).child("Not counted in the repository's numbers, nor in Explain All."))
+                .child(div().flex().child(toggle));
+        } else if let Some(ri) = (0..r.found.repos.len()).find(|&ri| r.found.repo_key(ri) == key) {
             let repo = &r.found.repos[ri];
             let counts = r.found.counts(ri, |i| self.is_viewed(&r.found.changes[i]));
             let all = counts.changes > 0 && counts.viewed == counts.changes;
@@ -1401,6 +1495,10 @@ impl AiView {
             .border_color(hsla(ui.divider))
             .child(div().font_family(mono.to_string()).text_color(hsla(ui.text)).child(c.path.clone()))
             .child(div().px_1().rounded_sm().bg(hsla_alpha(layer_color, 0.2)).text_size(px(11.0 * z)).text_color(hsla(ui.ink(layer_color))).child(layer_label))
+            .when(c.meanwhile, |d| {
+                let title = if r.found.commands { "changed meanwhile, maybe by a command" } else { "changed meanwhile, not by this session" };
+                d.child(div().px_1().rounded_sm().border_1().border_color(hsla(ui.divider)).text_size(px(11.0 * z)).italic().text_color(hsla(ui.text_dim)).child(title))
+            })
             .child(div().flex_1());
         match &c.layer {
             _ if remote => {}
@@ -1550,6 +1648,30 @@ mod tests {
         git(dir, &["commit", "-qm", "first"]);
     }
 
+    /// The repositories as the turn of `said()` began, as the keeper takes them.
+    fn began(roots: &[&Path]) -> shed_model::TurnSnapshot {
+        let repos = roots
+            .iter()
+            .map(|root| {
+                let repo = Repo::find(root).unwrap();
+                let s = repo.snapshot(&shed_git::snapshot::Limits::within(std::time::Duration::from_secs(20))).unwrap();
+                shed_model::RepoSnapshot { root: repo.root, head: s.head, tree: s.tree }
+            })
+            .collect();
+        shed_model::TurnSnapshot { at: 1000, uuid: "u1".into(), session: "s".into(), prompt: true, first: true, pending: false, repos }
+    }
+
+    /// The message whose turn `began` took (found by its id; no time, so
+    /// no commits by the reflog where there is no snapshot).
+    fn said() -> shed_ai::Entry {
+        shed_ai::Entry::User { text: "go".into(), images: 0, at: 0, pictures: Vec::new(), uuid: "u1".into() }
+    }
+
+    /// The session writing a file.
+    fn wrote(f: &Path) -> shed_ai::Entry {
+        shed_ai::Entry::Tool(shed_ai::Tool { name: "Write".into(), file: Some(f.display().to_string()), result: Some("ok".into()), ..Default::default() })
+    }
+
     /// A repository the session changed a file in, outside the tab's
     /// folder, is in the review under a heading of its own.
     #[gpui::test]
@@ -1562,16 +1684,18 @@ mod tests {
         let (work, other) = (dir.path().join("work"), dir.path().join("other"));
         repo(&work);
         repo(&other);
+        let snapshot = began(&[&work]);
         std::fs::write(work.join("a.txt"), "a, here\n").unwrap();
         std::fs::write(other.join("b.txt"), "b\n").unwrap();
+        // (Someone else's, there: not in the review, nothing to tell it by.)
+        std::fs::write(other.join("theirs.txt"), "theirs\n").unwrap();
         let folder = work.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| {
-            let ai = shed_model::AiTab { folder, session: Some("s".into()), ..Default::default() };
+            let ai = shed_model::AiTab { folder, session: Some("s".into()), snapshots: vec![snapshot], ..Default::default() };
             AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), crate::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default(), cx)
         });
-        let edit = shed_ai::Tool { name: "Write".into(), file: Some(other.join("b.txt").display().to_string()), result: Some("ok".into()), ..Default::default() };
         view.update(cx, |v, _| {
-            v.entries = vec![shed_ai::Entry::User { text: "go".into(), images: 0, at: 0, pictures: Vec::new(), uuid: String::new() }, shed_ai::Entry::Tool(edit)];
+            v.entries = vec![said(), wrote(&work.join("a.txt")), wrote(&other.join("b.txt"))];
         });
         cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(Scope::Turn, window, cx)));
         // (The review is read off the UI thread.)
@@ -1590,6 +1714,73 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("review-repo-1").is_some(), "the other repository's heading is drawn");
+        assert!(cx.debug_bounds("review-note").is_none(), "compared with the turn's snapshot: no note");
+    }
+
+    /// Files that changed since the turn began that the session did not
+    /// edit: a group of their own, closed at first, not counted; opened by
+    /// a click and kept open. Without a snapshot, a note says less is shown.
+    #[gpui::test]
+    fn changes_made_meanwhile_are_a_group_closed_at_first(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        repo(&work);
+        let snapshot = began(&[&work]);
+        std::fs::write(work.join("a.txt"), "a, by Claude\n").unwrap();
+        std::fs::write(work.join("theirs.txt"), "another session's\n").unwrap();
+        let folder = work.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let ai = shed_model::AiTab { folder, session: Some("s".into()), snapshots: vec![snapshot], ..Default::default() };
+            AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), crate::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default(), cx)
+        });
+        cx.update(|window, _| window.activate());
+        view.update(cx, |v, _| {
+            v.settings.config.git.tree = false;
+            v.entries = vec![said(), wrote(&work.join("a.txt"))];
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(Scope::Turn, window, cx)));
+        settle(&view, cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(shown(v), ["v work", "  Unstaged", "    a.txt", "  > meanwhile (1)"]);
+            assert_eq!(v.review_count, Some(1), "only the session's own are counted");
+            let r = v.review.as_ref().unwrap();
+            assert_eq!(r.found.counts(0, |_| false).changes, 1);
+        });
+        assert!(cx.debug_bounds("review-meanwhile-0").is_some(), "the group's row is drawn");
+        assert!(cx.debug_bounds("review-note").is_none());
+        click(cx, "review-meanwhile-0");
+        view.read_with(cx, |v, _| {
+            assert_eq!(shown(v), ["v work", "  Unstaged", "    a.txt", "  v meanwhile (1)", "  Unstaged", "    theirs.txt"]);
+            assert_eq!(v.ai.review_closed, [format!("{}|meanwhile", work.display())], "kept open");
+            assert_eq!(cursor(v), "work/a.txt");
+        });
+        // The keys: onto the group (in the diff's place), into its file, and
+        // ← back up to it; Collapse All closes it again.
+        cx.simulate_keystrokes("down");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "[meanwhile]");
+        assert!(cx.debug_bounds("review-heading").is_some(), "the group in the diff's place");
+        cx.simulate_keystrokes("down");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "work/theirs.txt");
+        cx.simulate_keystrokes("left");
+        assert_eq!(view.read_with(cx, |v, _| cursor(v)), "[meanwhile]");
+        view.update(cx, |v, cx| v.review_collapse_all(true, cx));
+        view.update(cx, |v, cx| v.review_collapse_all(false, cx));
+        assert_eq!(view.read_with(cx, |v, _| shown(v)), ["v work", "  Unstaged", "    a.txt", "  > meanwhile (1)"]);
+
+        // Without the snapshot (a turn from before them): the session's own
+        // file only, and a note.
+        view.update(cx, |v, _| v.ai.snapshots.clear());
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(Scope::Turn, window, cx)));
+        settle(&view, cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(shown(v), ["v work", "  Unstaged", "    a.txt"]);
+            assert_eq!(v.review.as_ref().unwrap().found.note(Scope::Turn), Some("Older turn: only files Claude edited itself are shown"));
+        });
+        assert!(cx.debug_bounds("review-note").is_some(), "the note is drawn");
     }
 
     fn settle(view: &Entity<AiView>, cx: &mut gpui::VisualTestContext) {
@@ -1624,14 +1815,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
         repo(&work);
+        let snapshot = began(&[&work]);
         std::fs::write(work.join("a.txt"), "a, here\n").unwrap();
         std::fs::write(work.join("b.txt"), "b\n").unwrap();
         let folder = work.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| {
-            let ai = shed_model::AiTab { folder, session: Some("s".into()), ..Default::default() };
+            let ai = shed_model::AiTab { folder, session: Some("s".into()), snapshots: vec![snapshot], ..Default::default() };
             AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), crate::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default(), cx)
         });
         cx.update(|window, _| window.activate());
+        view.update(cx, |v, _| v.entries = vec![said(), wrote(&work.join("a.txt")), wrote(&work.join("b.txt"))]);
         // The conversation shown: the changes are counted for the switch.
         view.update(cx, |v, cx| v.count_review(cx));
         settle(&view, cx);
@@ -1665,6 +1858,7 @@ mod tests {
                 Row::Section { section, .. } => format!("  {section:?}"),
                 Row::File { change, .. } => format!("    {}", r.found.changes[*change].path),
                 Row::Folder { name, open, .. } => format!("  {} {name}/", if *open { "v" } else { ">" }),
+                Row::Meanwhile { open, count, .. } => format!("  {} meanwhile ({count})", if *open { "v" } else { ">" }),
                 Row::Commit { .. } | Row::CommitActions { .. } | Row::NoBase { .. } => "  (commit)".into(),
             })
             .collect()
@@ -1699,6 +1893,7 @@ mod tests {
             repo(r);
         }
         std::fs::create_dir_all(&notes).unwrap();
+        let snapshot = began(&[&work, &lib]);
         std::fs::write(work.join("a.txt"), "a, here\nand more\n").unwrap();
         std::fs::write(work.join("c.txt"), "c\n").unwrap();
         std::fs::write(lib.join("a.txt"), "a, in lib\n").unwrap();
@@ -1706,14 +1901,14 @@ mod tests {
         std::fs::write(notes.join("todo.txt"), "todo\n").unwrap();
         let (folder, add) = (work.clone(), lib.clone());
         let (view, cx) = cx.add_window_view(move |_, cx| {
-            let ai = shed_model::AiTab { folder, add_dirs: vec![add], session: Some("s".into()), ..Default::default() };
+            let ai = shed_model::AiTab { folder, add_dirs: vec![add], session: Some("s".into()), snapshots: vec![snapshot], ..Default::default() };
             AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), crate::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default(), cx)
         });
         cx.update(|window, _| window.activate());
-        let write = |f: &Path| shed_ai::Entry::Tool(shed_ai::Tool { name: "Write".into(), file: Some(f.display().to_string()), result: Some("ok".into()), ..Default::default() });
         view.update(cx, |v, _| {
             v.settings.config.git.tree = false;
-            v.entries = vec![shed_ai::Entry::User { text: "go".into(), images: 0, at: 0, pictures: Vec::new(), uuid: String::new() }, write(&other.join("b.txt")), write(&notes.join("todo.txt"))];
+            let files = [work.join("a.txt"), work.join("c.txt"), lib.join("a.txt"), other.join("b.txt"), notes.join("todo.txt")];
+            v.entries = std::iter::once(said()).chain(files.iter().map(|f| wrote(f))).collect();
         });
         cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(Scope::Turn, window, cx)));
         settle(&view, cx);
@@ -1815,16 +2010,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
         repo(&work);
+        let snapshot = began(&[&work]);
         std::fs::create_dir_all(work.join("src")).unwrap();
         std::fs::write(work.join("src/x.rs"), "x\n").unwrap();
         std::fs::write(work.join("a.txt"), "a, here\n").unwrap();
         let folder = work.clone();
         let (view, cx) = cx.add_window_view(move |_, cx| {
-            let ai = shed_model::AiTab { folder, session: Some("s".into()), ..Default::default() };
+            let ai = shed_model::AiTab { folder, session: Some("s".into()), snapshots: vec![snapshot], ..Default::default() };
             AiView::new(BenchId::new(), TabId::new(), ai, Rgb::hex(0xFF8A57), crate::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default(), cx)
         });
         cx.update(|window, _| window.activate());
-        view.update(cx, |v, _| v.settings.config.git.tree = true);
+        view.update(cx, |v, _| {
+            v.settings.config.git.tree = true;
+            v.entries = vec![said(), wrote(&work.join("src/x.rs")), wrote(&work.join("a.txt"))];
+        });
         cx.update(|window, cx| view.update(cx, |v, cx| v.open_review(Scope::Session, window, cx)));
         settle(&view, cx);
         // A single repository still has its row: its numbers, Collapse All.

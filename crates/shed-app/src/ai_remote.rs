@@ -60,7 +60,13 @@ fn picture_of(path: &Path, p: &api::Picture) -> Option<shed_project::picture::Pi
 
 /// Another workspace's review as the review view draws it, and its marks.
 pub fn found_of(review: api::Review) -> (Found, Marks) {
-    let mut found = Found::default();
+    let fallback = match review.fallback.as_str() {
+        "older" => Some(shed_review::Fallback::Older),
+        "missing" => Some(shed_review::Fallback::Missing),
+        "pending" => Some(shed_review::Fallback::Pending),
+        _ => None,
+    };
+    let mut found = Found { commands: review.commands, fallback, ..Default::default() };
     let mut marks = Marks { all_thread: review.thread.into_iter().map(|t| (t.question, t.answer)).collect(), ..Default::default() };
     for (ri, repo) in review.repos.into_iter().enumerate() {
         let root = PathBuf::from(&repo.root);
@@ -73,6 +79,7 @@ pub fn found_of(review: api::Review) -> (Found, Marks) {
             commits: repo.commits.iter().map(|c| CommitInfo { hash: c.hash.clone(), short: c.short.clone(), subject: c.subject.clone(), pushed: false }).collect(),
             outside: repo.outside,
             git: !repo.plain,
+            only_edited: repo.only_edited,
         });
         for c in repo.changes {
             let layer = match c.layer.as_str() {
@@ -92,6 +99,9 @@ pub fn found_of(review: api::Review) -> (Found, Marks) {
                 hash: String::new(),
                 pictures,
                 path: c.path,
+                meanwhile: c.meanwhile,
+                // (Another workspace's: no Git actions here.)
+                patchable: false,
             });
             marks.keys.push(c.key);
             marks.viewed.push(c.viewed);
@@ -337,9 +347,12 @@ mod tests {
                             explanation: None,
                             diff: Default::default(),
                             thread: Vec::new(),
+                            meanwhile: false,
                         }],
+                        only_edited: false,
                     }],
                     thread: Vec::new(),
+                    ..Default::default()
                 })),
                 Call::AiSetViewed(_) | Call::AiRenameSession(_) => Ok(Reply::Done),
                 _ => Err(ApiError::new(ErrorCode::Unsupported, "no")),
@@ -435,13 +448,20 @@ mod tests {
                         explanation: Some("Adds b.".into()),
                         diff: api::Diff { hunks: vec![hunk], ..Default::default() },
                         thread: vec![api::AskTurn { question: "Why b?".into(), answer: "For c.".into() }],
+                        meanwhile: false,
                     },
-                    api::ReviewChange { key: "/srv/app|commit abc123|b.rs".into(), path: "b.rs".into(), layer: "abc123".into(), status: "M".into(), viewed: false, explanation: None, diff: Default::default(), thread: Vec::new() },
+                    api::ReviewChange { key: "/srv/app|commit abc123|b.rs".into(), path: "b.rs".into(), layer: "abc123".into(), status: "M".into(), viewed: false, explanation: None, diff: Default::default(), thread: Vec::new(), meanwhile: true },
                 ],
+                only_edited: false,
             }],
             thread: vec![api::AskTurn { question: "All fine?".into(), answer: "Yes.".into() }],
+            commands: true,
+            fallback: "older".into(),
         };
         let (found, marks) = found_of(review);
+        // Changes made meanwhile, and why less is shown, come along.
+        assert_eq!(found.changes.iter().map(|c| c.meanwhile).collect::<Vec<_>>(), [false, true]);
+        assert_eq!((found.commands, found.fallback), (true, Some(shed_review::Fallback::Older)));
         assert_eq!(found.repos[0].name, "app");
         assert_eq!(found.changes[0].layer, Layer::Unstaged { untracked: true });
         assert_eq!(found.changes[1].layer, Layer::Committed { hash: "abc123".into(), pushed: false });

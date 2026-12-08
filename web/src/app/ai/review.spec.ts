@@ -168,4 +168,24 @@ describe('AiReviewView', () => {
     await settle(f);
     expect(el.querySelector('shed-ask-thread')?.textContent).toContain('Ask about all the changes');
   });
+
+  it('keeps what changed meanwhile apart, closed and not counted, and says when less is shown', async () => {
+    const store = new FakeStore();
+    const app = store.review.repos[0];
+    const theirs = { key: '/home/you/app|worktree|notes.txt', path: 'notes.txt', layer: 'uncommitted', status: '?', viewed: false, meanwhile: true, diff: { hunks: [] } };
+    store.review = { ...store.review, commands: true, fallback: 'older', repos: [{ ...app, changes: [...app.changes, theirs] }] };
+    const { f, counts } = await open(store);
+    const el = f.nativeElement as HTMLElement;
+    expect(counts).toEqual([2]);
+    expect(el.querySelector('.note')?.textContent).toContain('Older session: only files Claude edited itself are shown');
+    const toggle = el.querySelector<HTMLButtonElement>('.meanwhile-toggle')!;
+    expect(toggle.textContent).toContain('Changed meanwhile, maybe by a command');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const paths = () => [...el.querySelectorAll('article.change > header .mono.ellipsis')].map((p) => p.textContent?.trim());
+    expect(paths()).toEqual(['src/a.rs', 'src/a.rs']);
+    expect(el.querySelector('h3.repo .counts')?.textContent).toContain('0 of 2 viewed');
+    toggle.click();
+    await settle(f);
+    expect(paths()).toEqual(['src/a.rs', 'src/a.rs', 'notes.txt']);
+  });
 });
