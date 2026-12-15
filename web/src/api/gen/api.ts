@@ -176,6 +176,33 @@ export interface AiFork {
 	after?: number | null;
 }
 
+/** Access to a folder beyond an AI tab's fence. */
+export interface AiGrant {
+	path: string;
+	/** Read and write; else read only. */
+	write?: boolean;
+	/**
+	 * Until when (Unix seconds); none: for the conversation shown
+	 * (`this_session`) or until taken back.
+	 */
+	until?: number | null;
+	thisSession?: boolean;
+}
+
+export interface AiGrantAccess {
+	tab: string;
+	/** The folder (or file): absolute, or `~` and `~/…` for the home folder. */
+	path: string;
+	/** Read and write; else read only. */
+	write?: boolean;
+	/**
+	 * For this many minutes (at most a day); none: for the conversation
+	 * shown (`this_session`), else until taken back.
+	 */
+	minutes?: number | null;
+	thisSession?: boolean;
+}
+
 export interface AiModel {
 	value: string;
 	name: string;
@@ -316,6 +343,12 @@ export interface AiRevert {
 	files: boolean;
 }
 
+export interface AiRevokeAccess {
+	tab: string;
+	/** As the grant has it (`AiGrant::path`). */
+	path: string;
+}
+
 export type AiRunState =
 	| "running"
 	| "done"
@@ -427,6 +460,10 @@ export interface AiSettings {
 	 * themselves when it lets go (the tab's own setting from then on).
 	 */
 	resumeAgents?: boolean | null;
+	/** The tab's own fence setting: fenced, or not. */
+	fence?: boolean | null;
+	/** `Some(true)`: back to shed.toml's fence setting. */
+	fenceDefault?: boolean | null;
 }
 
 /** A background agent the spending stop stopped. */
@@ -481,6 +518,21 @@ export interface AiTab {
 	 * Agents.
 	 */
 	resumeAgents?: boolean;
+	/**
+	 * Fenced: Claude Code reads and changes only the tab's folders (and
+	 * caches, toolchains, temporary files); the rest of the home folder is
+	 * hidden. The tab's own setting (`fence_own`), else shed.toml's.
+	 */
+	fence?: boolean;
+	fenceOwn?: boolean;
+	/**
+	 * Claude Code's sandbox runs on that computer, so the fence holds for
+	 * shell commands too (else for Claude's file tools, and commands that
+	 * name other folders).
+	 */
+	sandbox?: boolean;
+	/** Access given beyond the fence for a while, oldest first. */
+	grants?: AiGrant[];
 }
 
 export interface AiText {
@@ -1699,6 +1751,14 @@ export type Call =
 	 * forgotten. → `Done`
 	 */
 	| { type: "AiResumeAgents", content: AiResumeAgents }
+	/**
+	 * Gives a fenced AI tab access to a folder beyond its fence for a
+	 * while (`AiTab::grants`); refused for a tab not fenced, a folder not
+	 * there, or past the most at a time. → `Done`
+	 */
+	| { type: "AiGrantAccess", content: AiGrantAccess }
+	/** Takes back access given beyond the fence. → `Done` */
+	| { type: "AiRevokeAccess", content: AiRevokeAccess }
 	/** A folder's entries. → `Folder` */
 	| { type: "ListFolder", content: ProjectPath }
 	/** Files whose names match, best first. → `Files` */

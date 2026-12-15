@@ -112,7 +112,8 @@ function terminalTab(cwd: string, panes: Pane[], extra: Partial<Tab> = {}): Tab 
 }
 
 function aiTab(folder: string, extra: Partial<AiTab> = {}): Tab {
-  const ai: AiTab = { folder, addDirs: [], session: null, draftSession: null, model: null, mode: 'auto', effort: null, activity: 'idle', drafts: [], queued: [], unsent: '', browser: false, follow: false, ...extra };
+  // Fenced, as shed.toml's default has it, with the sandbox there.
+  const ai: AiTab = { folder, addDirs: [], session: null, draftSession: null, model: null, mode: 'auto', effort: null, activity: 'idle', drafts: [], queued: [], unsent: '', browser: false, follow: false, fence: true, fenceOwn: false, sandbox: true, grants: [], ...extra };
   return { id: uid('t'), name: null, title: base(folder), tags: [], private: false, kind: { type: 'Ai', content: ai }, panes: [], layout: null, activePane: null, divider: 'none' };
 }
 
@@ -817,6 +818,8 @@ async function dispatch(call: Call): Promise<Reply> {
     case 'AiAsk':
     case 'AiForgetAsked':
     case 'AiResumeAgents':
+    case 'AiGrantAccess':
+    case 'AiRevokeAccess':
     case 'AiUpload': {
       const { tab } = runningTab(call.content.tab);
       return aiFor(tab).call(call);

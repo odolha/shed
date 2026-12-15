@@ -9,6 +9,9 @@ import {
   FULL_AUTO,
   agentList,
   askOverLimit,
+  fenceChoices,
+  fenceLabel,
+  grantText,
   pickMode,
   settingsChoices,
   spendChoices,
@@ -179,6 +182,9 @@ describe('AiSettingsSheet', () => {
       change: (c: Omit<AiSettings, 'tab'>) => changes.push(c),
       fullAuto: async () => undefined,
       pickFolder: async () => null,
+      grant: () => undefined,
+      revoke: () => undefined,
+      fenceOff: async () => undefined,
     };
     TestBed.configureTestingModule({ providers: [{ provide: DialogRef, useValue: new DialogRef(data, () => undefined) }] });
     const f = TestBed.createComponent(AiSettingsSheet);
@@ -189,5 +195,97 @@ describe('AiSettingsSheet', () => {
     expect(box.checked).toBe(true);
     box.click();
     expect(changes).toEqual([{ resumeAgents: false }]);
+  });
+
+  it('grants access beyond the fence, takes it back, and asks before turning the fence off', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const grants: unknown[][] = [];
+    const revoked: string[] = [];
+    let offAsked = 0;
+    const changes: Omit<AiSettings, 'tab'>[] = [];
+    const ai = signal(tab({ fence: true, sandbox: true, grants: [{ path: '/home/you/notes', write: false, until: now + 1800, thisSession: false }] }));
+    const data = {
+      ai,
+      info: signal(null),
+      canChange: signal(true),
+      home: signal('/home/you'),
+      change: (c: Omit<AiSettings, 'tab'>) => changes.push(c),
+      fullAuto: async () => undefined,
+      pickFolder: async () => '/home/you/other',
+      grant: (...args: unknown[]) => grants.push(args),
+      revoke: (path: string) => revoked.push(path),
+      fenceOff: async () => {
+        offAsked++;
+      },
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: DialogRef, useValue: new DialogRef(data, () => undefined) }] });
+    const f = TestBed.createComponent(AiSettingsSheet);
+    f.detectChanges();
+    const el = f.nativeElement as HTMLElement;
+    const button = (text: string) => [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) as HTMLButtonElement;
+    // The grant in force, with Take Back.
+    const row = el.querySelector('.grant-row');
+    expect(row?.textContent).toContain('Claude may read ~/notes');
+    (row?.querySelector('button') as HTMLButtonElement).click();
+    expect(revoked).toEqual(['/home/you/notes']);
+    // Grant Access…: a folder picked, read and write, 4 hours.
+    button('Grant Access…').click();
+    f.detectChanges();
+    expect(button('Grant').disabled).toBe(true);
+    button('Choose…').click();
+    await f.whenStable();
+    f.detectChanges();
+    button('Read & write').click();
+    button('4 hours').click();
+    f.detectChanges();
+    button('Grant').click();
+    expect(grants).toEqual([['/home/you/other', true, 240, false]]);
+    // The whole home folder, for this conversation.
+    f.detectChanges();
+    button('Grant Access…').click();
+    f.detectChanges();
+    button('Whole home folder').click();
+    button('This conversation').click();
+    f.detectChanges();
+    button('Grant').click();
+    expect(grants[1]).toEqual(['~', false, null, true]);
+    // The fence off asks first (the tab's own call); on again is just a change.
+    f.detectChanges();
+    const fence = [...el.querySelectorAll('label.switch')].find((l) => l.textContent?.includes('Fenced'))?.querySelector('input') as HTMLInputElement;
+    expect(fence.checked).toBe(true);
+    fence.click();
+    await f.whenStable();
+    expect(offAsked).toBe(1);
+    ai.set(tab({ fence: false, fenceOwn: true }));
+    f.detectChanges();
+    fence.click();
+    expect(changes).toEqual([{ fence: true }]);
+    expect(button('Grant Access…')).toBeUndefined();
+  });
+});
+
+describe('the fence', () => {
+  const now = 1_800_000_000;
+  it('says each grant and its time left', () => {
+    const g = (over = {}) => ({ path: '/home/you/other', write: false, until: null, thisSession: false, ...over });
+    expect(grantText(g({ until: now + 30 * 60 + 5 }), now, '/home/you')).toBe('Claude may read ~/other · 30 min left');
+    expect(grantText(g({ write: true, until: now + 2 * 3600 + 600 }), now, '/home/you')).toBe('Claude may read and change ~/other · 2 h 10 min left');
+    expect(grantText(g({ until: now + 20 }), now, '/home/you')).toBe('Claude may read ~/other · under a minute left');
+    expect(grantText(g({ thisSession: true }), now, '/home/you')).toBe('Claude may read ~/other · for this conversation');
+    expect(grantText(g(), now, '/home/you')).toBe('Claude may read ~/other · until you take it back');
+  });
+
+  it('shows grants in force only while fenced, and says how it is', () => {
+    const grants = [
+      { path: '/a', write: false, until: now + 60, thisSession: false },
+      { path: '/old', write: true, until: now - 1, thisSession: false },
+    ];
+    const on = fenceChoices(tab({ fence: true, sandbox: true, grants }), now, '/home/you');
+    expect(on.grants.map((g) => g.path)).toEqual(['/a']);
+    expect(on.on && on.sandboxed && !on.own).toBe(true);
+    expect(fenceChoices(tab({ fence: false, fenceOwn: true, grants }), now, '').grants).toEqual([]);
+    expect(fenceLabel(tab({ fence: true, sandbox: true }))).toBe('Fenced');
+    expect(fenceLabel(tab({ fence: true, sandbox: false }))).toBe('Fenced · files');
+    expect(fenceLabel(tab({ fence: false }))).toBe('Not fenced');
   });
 });

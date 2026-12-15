@@ -242,6 +242,31 @@ data class AiFork (
 	val after: UInt? = null
 )
 
+/// Access to a folder beyond an AI tab's fence.
+@Serializable
+data class AiGrant (
+	val path: String,
+	/// Read and write; else read only.
+	val write: Boolean? = null,
+	/// Until when (Unix seconds); none: for the conversation shown
+	/// (`this_session`) or until taken back.
+	val until: UInt? = null,
+	val thisSession: Boolean? = null
+)
+
+@Serializable
+data class AiGrantAccess (
+	val tab: String,
+	/// The folder (or file): absolute, or `~` and `~/…` for the home folder.
+	val path: String,
+	/// Read and write; else read only.
+	val write: Boolean? = null,
+	/// For this many minutes (at most a day); none: for the conversation
+	/// shown (`this_session`), else until taken back.
+	val minutes: UInt? = null,
+	val thisSession: Boolean? = null
+)
+
 @Serializable
 data class AiModel (
 	val value: String,
@@ -399,6 +424,13 @@ data class AiRevert (
 )
 
 @Serializable
+data class AiRevokeAccess (
+	val tab: String,
+	/// As the grant has it (`AiGrant::path`).
+	val path: String
+)
+
+@Serializable
 enum class AiRunState(val string: String) {
 	@SerialName("running")
 	Running("running"),
@@ -509,7 +541,11 @@ data class AiSettings (
 	val spendDefault: Boolean? = null,
 	/// Whether the agents the spending stop stopped start again by
 	/// themselves when it lets go (the tab's own setting from then on).
-	val resumeAgents: Boolean? = null
+	val resumeAgents: Boolean? = null,
+	/// The tab's own fence setting: fenced, or not.
+	val fence: Boolean? = null,
+	/// `Some(true)`: back to shed.toml's fence setting.
+	val fenceDefault: Boolean? = null
 )
 
 /// A background agent the spending stop stopped.
@@ -557,7 +593,18 @@ data class AiTab (
 	/// Stopped agents start again by themselves when the stop lets go (the
 	/// tab's setting, else shed.toml's); otherwise the apps offer Resume
 	/// Agents.
-	val resumeAgents: Boolean? = null
+	val resumeAgents: Boolean? = null,
+	/// Fenced: Claude Code reads and changes only the tab's folders (and
+	/// caches, toolchains, temporary files); the rest of the home folder is
+	/// hidden. The tab's own setting (`fence_own`), else shed.toml's.
+	val fence: Boolean? = null,
+	val fenceOwn: Boolean? = null,
+	/// Claude Code's sandbox runs on that computer, so the fence holds for
+	/// shell commands too (else for Claude's file tools, and commands that
+	/// name other folders).
+	val sandbox: Boolean? = null,
+	/// Access given beyond the fence for a while, oldest first.
+	val grants: List<AiGrant>? = null
 )
 
 @Serializable
@@ -2046,6 +2093,16 @@ sealed class Call {
 	@Serializable
 	@SerialName("AiResumeAgents")
 	data class AiResumeAgents(val content: dev.shed.api.AiResumeAgents): Call()
+	/// Gives a fenced AI tab access to a folder beyond its fence for a
+	/// while (`AiTab::grants`); refused for a tab not fenced, a folder not
+	/// there, or past the most at a time. → `Done`
+	@Serializable
+	@SerialName("AiGrantAccess")
+	data class AiGrantAccess(val content: dev.shed.api.AiGrantAccess): Call()
+	/// Takes back access given beyond the fence. → `Done`
+	@Serializable
+	@SerialName("AiRevokeAccess")
+	data class AiRevokeAccess(val content: dev.shed.api.AiRevokeAccess): Call()
 	/// A folder's entries. → `Folder`
 	@Serializable
 	@SerialName("ListFolder")

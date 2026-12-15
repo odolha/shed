@@ -1,5 +1,5 @@
-import { ChangeDetectionStrategy, Component, type Signal, computed, inject } from '@angular/core';
-import type { AiInfo, AiSettings, AiSpend, AiStoppedAgent, AiTab } from '../../api/gen/api';
+import { ChangeDetectionStrategy, Component, type Signal, computed, inject, signal } from '@angular/core';
+import type { AiGrant, AiInfo, AiSettings, AiSpend, AiStoppedAgent, AiTab } from '../../api/gen/api';
 import { TPipe, t } from '../../i18n/i18n';
 import { DialogRef, type Dialogs } from '../../ui/dialog';
 import { Icon } from '../../ui/icon';
@@ -188,6 +188,49 @@ export function withoutFolder(folders: string[], path: string): string[] {
   return folders.filter((f) => f !== path);
 }
 
+/** How long access beyond the fence lasts, as the sheet offers it: its label key, minutes, or the conversation. */
+export const GRANT_DURATIONS: { key: string; minutes: number | null; session: boolean }[] = [
+  { key: 'ai.fence.for15', minutes: 15, session: false },
+  { key: 'ai.fence.for60', minutes: 60, session: false },
+  { key: 'ai.fence.for240', minutes: 240, session: false },
+  { key: 'ai.fence.forSession', minutes: null, session: true },
+  { key: 'ai.fence.forever', minutes: null, session: false },
+];
+
+/** A grant beyond the fence in a line: `Claude may read ~/other · 12 min left`. */
+export function grantText(g: AiGrant, now: number, home: string): string {
+  let left: string;
+  if (g.until != null) {
+    const s = Math.max(0, g.until - now);
+    if (s < 60) left = t('ai.fence.lessThanMin');
+    else if (s < 3600) left = t('ai.fence.minLeft', { n: Math.floor(s / 60) });
+    else left = t('ai.fence.hLeft', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
+  } else {
+    left = t(g.thisSession ? 'ai.fence.leftSession' : 'ai.fence.leftForever');
+  }
+  return t(g.write ? 'ai.fence.grantWrite' : 'ai.fence.grantRead', { path: tildify(g.path, home), left });
+}
+
+/** The tab's fence as the sheet shows it: on or off, whose setting, the sandbox, the grants in force. */
+export interface FenceChoices {
+  on: boolean;
+  own: boolean;
+  sandboxed: boolean;
+  grants: { path: string; text: string }[];
+}
+
+export function fenceChoices(ai: AiTab, now: number, home: string): FenceChoices {
+  const on = !!ai.fence;
+  const grants = on ? (ai.grants ?? []).filter((g) => g.until == null || g.until > now) : [];
+  return { on, own: !!ai.fenceOwn, sandboxed: !!ai.sandbox, grants: grants.map((g) => ({ path: g.path, text: grantText(g, now, home) })) };
+}
+
+/** The fence chip's words: `Fenced`, `Fenced · files` (no sandbox there), or `Not fenced`. */
+export function fenceLabel(ai: AiTab): string {
+  if (!ai.fence) return t('ai.fence.chipOff');
+  return t(ai.sandbox ? 'ai.fence.chipOn' : 'ai.fence.chipFiles');
+}
+
 /** What the sheet works with: the tab as it changes, and what to do. */
 export interface SettingsSheetData {
   ai: Signal<AiTab>;
@@ -199,6 +242,11 @@ export interface SettingsSheetData {
   fullAuto: () => Promise<void>;
   /** A folder for Claude to work in too, chosen; null: none. */
   pickFolder: () => Promise<string | null>;
+  /** Access beyond the fence: a folder, read only or read and write, for a while. */
+  grant: (path: string, write: boolean, minutes: number | null, session: boolean) => void;
+  revoke: (path: string) => void;
+  /** The fence off, asked first. */
+  fenceOff: () => Promise<void>;
 }
 
 /**
@@ -313,6 +361,65 @@ export interface SettingsSheetData {
         <p class="dim small note">{{ (s.own ? 'ai.spend.noteOwn' : 'ai.spend.noteDefault') | t }}</p>
         @if (s.own && can) {
           <button class="btn ghost add" (click)="d.change({ spendDefault: true })">{{ 'ai.spend.useDefaults' | t }}</button>
+        }
+      </section>
+
+      <section>
+        <h3 class="label">{{ 'ai.fence.title' | t }}</h3>
+        @let f = fence();
+        <label class="switch">
+          <span class="col grow">
+            <span>{{ 'ai.fence.on' | t }}</span>
+            <span class="dim small">{{ (f.on ? (f.sandboxed ? 'ai.fence.detail' : 'ai.fence.detailNoSandbox') : 'ai.fence.detailOff') | t }}</span>
+          </span>
+          <input type="checkbox" role="switch" [checked]="f.on" [disabled]="!can" (change)="toggleFence()" />
+        </label>
+        @for (g of f.grants; track g.path) {
+          <div class="folder grant-row">
+            <shed-icon name="folder" />
+            <span class="grow small">{{ g.text }}</span>
+            @if (can) {
+              <button class="btn ghost small" (click)="d.revoke(g.path)">{{ 'ai.fence.takeBack' | t }}</button>
+            }
+          </div>
+        }
+        @if (f.on && can) {
+          @if (granting()) {
+            <div class="grant">
+              <div class="row">
+                <input
+                  class="input grow mono small"
+                  [value]="grantPath()"
+                  (input)="grantPath.set($any($event.target).value)"
+                  [placeholder]="'ai.fence.pathHint' | t"
+                  [attr.aria-label]="'ai.fence.path' | t"
+                />
+                <button class="btn ghost small" (click)="pickGrant()">{{ 'ai.fence.pick' | t }}</button>
+              </div>
+              <div class="pills">
+                <button class="pill" [class.on]="grantPath() === '~'" (click)="grantPath.set('~')">{{ 'ai.fence.home' | t }}</button>
+              </div>
+              <div class="pills" role="radiogroup" [attr.aria-label]="'ai.fence.access' | t">
+                <button class="pill" role="radio" [attr.aria-checked]="!grantWrite()" [class.on]="!grantWrite()" (click)="grantWrite.set(false)">{{ 'ai.fence.read' | t }}</button>
+                <button class="pill" role="radio" [attr.aria-checked]="grantWrite()" [class.on]="grantWrite()" (click)="grantWrite.set(true)">{{ 'ai.fence.write' | t }}</button>
+              </div>
+              <div class="pills" role="radiogroup" [attr.aria-label]="'ai.fence.howLong' | t">
+                @for (o of DURATIONS; track o.key; let i = $index) {
+                  <button class="pill" role="radio" [attr.aria-checked]="grantFor() === i" [class.on]="grantFor() === i" (click)="grantFor.set(i)">{{ o.key | t }}</button>
+                }
+              </div>
+              <p class="dim small note">{{ 'ai.fence.note' | t }}</p>
+              <div class="row">
+                <button class="btn primary small" [disabled]="!grantPath().trim()" (click)="sendGrant()">{{ 'ai.fence.grantOk' | t }}</button>
+                <button class="btn ghost small" (click)="granting.set(false)">{{ 'common.cancel' | t }}</button>
+              </div>
+            </div>
+          } @else {
+            <button class="btn ghost add" (click)="granting.set(true)"><shed-icon name="plus" />{{ 'ai.fence.grant' | t }}</button>
+          }
+        }
+        @if (f.own && can) {
+          <button class="btn ghost add" (click)="d.change({ fenceDefault: true })">{{ 'ai.spend.useDefaults' | t }}</button>
         }
       </section>
 
@@ -473,6 +580,22 @@ export interface SettingsSheetData {
     .note {
       margin: 2px 10px 0;
     }
+    .grant {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--divider);
+      border-radius: var(--radius-sm);
+    }
+    .grant .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .grant .note {
+      margin: 0;
+    }
   `,
 })
 export class AiSettingsSheet {
@@ -486,6 +609,36 @@ export class AiSettingsSheet {
     { key: 'week', label: 'ai.spend.week' },
     { key: 'pace', label: 'ai.spend.pace' },
   ];
+
+  protected readonly DURATIONS = GRANT_DURATIONS;
+  protected readonly fence = computed(() => fenceChoices(this.d.ai(), Math.floor(Date.now() / 1000), this.d.home()));
+  /** The Grant Access form: open, its folder, read and write, how long (an index of `GRANT_DURATIONS`). */
+  protected readonly granting = signal(false);
+  protected readonly grantPath = signal('');
+  protected readonly grantWrite = signal(false);
+  protected readonly grantFor = signal(1);
+
+  protected async toggleFence(): Promise<void> {
+    if (this.fence().on) await this.d.fenceOff();
+    else this.d.change({ fence: true });
+  }
+
+  protected async pickGrant(): Promise<void> {
+    const path = await this.d.pickFolder();
+    if (path) this.grantPath.set(path);
+  }
+
+  protected sendGrant(): void {
+    const path = this.grantPath().trim();
+    const o = GRANT_DURATIONS[this.grantFor()] ?? GRANT_DURATIONS[1]!;
+    if (!path) return;
+    this.d.grant(path, this.grantWrite(), o.minutes, o.session);
+    // Back to the safer choices for the next one: read only, an hour.
+    this.granting.set(false);
+    this.grantPath.set('');
+    this.grantWrite.set(false);
+    this.grantFor.set(1);
+  }
 
   protected stop(row: 'fiveHour' | 'week' | 'pace', value: string): void {
     this.d.change({ spend: withSpend(this.d.ai(), row, value) });

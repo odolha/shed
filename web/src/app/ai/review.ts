@@ -82,7 +82,7 @@ import { AskThread } from './ask-thread';
                 <span class="mono small dim ellipsis">{{ tilde(repo.root) }}</span>
               </button>
               @if (repo.outside) {
-                <span class="chip warn">{{ 'ai.review.outside' | t }}</span>
+                <span class="chip" [class.warn]="!fenced()" [class.danger]="fenced()">{{ (fenced() ? 'ai.review.outsideFence' : 'ai.review.outside') | t }}</span>
               }
               @if (repo.plain) {
                 <span class="chip">{{ 'ai.review.notGit' | t }}</span>
@@ -317,6 +317,8 @@ export class AiReviewView {
   readonly tab = input.required<string>();
   readonly home = input('');
   readonly canChange = input(false);
+  /** The tab is fenced: a change outside its folders came through a grant, or past the fence. */
+  readonly fenced = input(false);
   /** How many changes there are, each time the review is read. */
   readonly count = output<number>();
 

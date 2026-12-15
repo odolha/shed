@@ -71,6 +71,7 @@ import dev.shed.api.Reply
 import dev.shed.api.Review
 import dev.shed.api.ReviewChange
 import dev.shed.api.ReviewRepo
+import dev.shed.api.TabKind
 import dev.shed.api.TabOnly
 import dev.shed.net.ApiException
 import dev.shed.ui.LocalSession
@@ -82,6 +83,7 @@ import dev.shed.ui.common.Loading
 import dev.shed.ui.common.LocalSnackbar
 import dev.shed.ui.common.ShedScaffold
 import dev.shed.ui.common.errorText
+import dev.shed.ui.common.findTab
 import dev.shed.ui.common.tildePath
 import dev.shed.ui.git.statusColor
 import dev.shed.ui.theme.LocalShed
@@ -113,6 +115,8 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     val home = workspaceState(ws)?.home.orEmpty()
+    // Fenced: a change outside the tab's folders came through a grant, or past the fence.
+    val fenced = (workspaceState(ws)?.findTab(tab)?.second?.kind as? TabKind.Ai)?.content?.fence == true
     val canChange = canChange(ws)
     var refresh by remember { mutableIntStateOf(0) }
     var review by remember { mutableStateOf<Review?>(null) }
@@ -277,7 +281,7 @@ fun ReviewPanel(ws: String, tab: String, modifier: Modifier = Modifier, onCount:
                     if (repo.changes.isEmpty()) continue
                     val shut = repo.root in closed
                     item(key = "repo-" + repo.root) {
-                        RepoRow(repo, home, shut) { setClosed(if (shut) closed - repo.root else closed + repo.root) }
+                        RepoRow(repo, home, shut, fenced) { setClosed(if (shut) closed - repo.root else closed + repo.root) }
                     }
                     if (shut) continue
                     items(own(repo), key = { it.key }) { change -> changeItem(change) }
@@ -486,11 +490,11 @@ internal fun repoCounts(repo: ReviewRepo): RepoCounts {
  * tab's folders or Git, lines added and removed, and how many are viewed.
  */
 @Composable
-private fun RepoRow(repo: ReviewRepo, home: String, closed: Boolean, onToggle: () -> Unit) {
+private fun RepoRow(repo: ReviewRepo, home: String, closed: Boolean, fenced: Boolean, onToggle: () -> Unit) {
     val shed = LocalShed.current
     val n = repoCounts(repo)
     val notes = listOfNotNull(
-        stringResource(R.string.review_outside).takeIf { repo.outside == true },
+        stringResource(if (fenced) R.string.review_outside_fence else R.string.review_outside).takeIf { repo.outside == true },
         stringResource(R.string.review_not_git).takeIf { repo.plain == true },
     )
     val state = stringResource(if (closed) R.string.review_closed else R.string.review_open)

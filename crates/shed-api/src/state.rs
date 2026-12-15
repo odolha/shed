@@ -216,6 +216,38 @@ pub struct AiTab {
     /// Agents.
     #[serde(default)]
     pub resume_agents: bool,
+    /// Fenced: Claude Code reads and changes only the tab's folders (and
+    /// caches, toolchains, temporary files); the rest of the home folder is
+    /// hidden. The tab's own setting (`fence_own`), else shed.toml's.
+    #[serde(default)]
+    pub fence: bool,
+    #[serde(default)]
+    pub fence_own: bool,
+    /// Claude Code's sandbox runs on that computer, so the fence holds for
+    /// shell commands too (else for Claude's file tools, and commands that
+    /// name other folders).
+    #[serde(default)]
+    pub sandbox: bool,
+    /// Access given beyond the fence for a while, oldest first.
+    #[serde(default)]
+    pub grants: Vec<AiGrant>,
+}
+
+/// Access to a folder beyond an AI tab's fence.
+#[typeshare]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiGrant {
+    pub path: String,
+    /// Read and write; else read only.
+    #[serde(default)]
+    pub write: bool,
+    /// Until when (Unix seconds); none: for the conversation shown
+    /// (`this_session`) or until taken back.
+    #[serde(default)]
+    pub until: Option<u32>,
+    #[serde(default)]
+    pub this_session: bool,
 }
 
 /// A background agent the spending stop stopped.

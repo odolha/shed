@@ -218,6 +218,11 @@ pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, Ap
             if let Some(on) = a.resume_agents {
                 ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::ResumeAgents(Some(on)) })?;
             }
+            if a.fence_default == Some(true) {
+                ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::Fence(None) })?;
+            } else if let Some(on) = a.fence {
+                ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::Fence(Some(on)) })?;
+            }
             if a.spend_default == Some(true) {
                 // Back to shed.toml's: the stop, and whether agents it stops start again.
                 ctx.quiet(ClientMsg::AiChange { tab, change: AiChange::Spend(None) })?;
@@ -316,6 +321,32 @@ pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, Ap
                 None => shed_review::ALL.to_string(),
             };
             quiet(ClientMsg::AiChange { tab, change: AiChange::ForgetAsked { about } })
+        }
+        Call::AiGrantAccess(a) => {
+            let (tab, ai) = ai_tab(tree, &a.tab)?;
+            // (The keeper checks again; its refusals would not come back here.)
+            if !ai.fenced() {
+                return Err(invalid("this tab is not fenced: Claude can already go anywhere"));
+            }
+            let path = crate::paths::expand(&a.path)?;
+            if !path.exists() {
+                return Err(invalid(format!("{} is not there", path.display())));
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let resolved = shed_ai::fence::lenient(&path);
+            if !ai.grants.iter().any(|g| g.path == resolved) && ai.active_grants(now).count() >= shed_model::AiTab::GRANTS_MAX {
+                return Err(invalid(format!("at most {} grants at a time: take one back first", shed_model::AiTab::GRANTS_MAX)));
+            }
+            let duration = match (a.minutes, a.this_session) {
+                (Some(m), _) => shed_model::GrantFor::Minutes(m.max(1)),
+                (None, true) => shed_model::GrantFor::Session,
+                (None, false) => shed_model::GrantFor::UntilRevoked,
+            };
+            quiet(ClientMsg::AiChange { tab, change: AiChange::Grant { path, write: a.write, duration } })
+        }
+        Call::AiRevokeAccess(a) => {
+            let (tab, _) = ai_tab(tree, &a.tab)?;
+            quiet(ClientMsg::AiChange { tab, change: AiChange::Revoke { path: a.path.into() } })
         }
         Call::AiResumeAgents(a) => {
             let (tab, ai) = ai_tab(tree, &a.tab)?;

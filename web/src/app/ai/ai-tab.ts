@@ -40,7 +40,17 @@ import {
 import { AiPrompt } from './prompt';
 import { AiReviewView } from './review';
 import { AiSessionsPanel } from './sessions';
-import { AiSettingsSheet, FULL_AUTO, MODES, type SettingsSheetData, askOverLimit, spendLabel, stoppedAgentsLine } from './settings-sheet';
+import {
+  AiSettingsSheet,
+  FULL_AUTO,
+  MODES,
+  type SettingsSheetData,
+  askOverLimit,
+  fenceChoices,
+  fenceLabel,
+  spendLabel,
+  stoppedAgentsLine,
+} from './settings-sheet';
 import { AiLive, type LiveRun, liveRuns, runningStarts, tickEvery, timerLabel, timerTip, waitingSummary } from './runs';
 import { applyAiEvent, responseStarts, workingOn } from './transcript';
 
@@ -138,6 +148,7 @@ const PAGE = 150;
             [tab]="tabId()"
             [home]="home()"
             [canChange]="canChange()"
+            [fenced]="!!a.fence"
             (count)="reviewCount.set($event)"
           />
         } @else {
@@ -235,6 +246,15 @@ const PAGE = 150;
                     <shed-icon name="close" [size]="14" />{{ 'common.dismiss' | t }}
                   </button>
                 </span>
+              }
+            </div>
+          }
+          @for (g of fence().grants; track g.path) {
+            <div class="strip small grant">
+              <shed-icon name="folder" [size]="14" />
+              <span class="grow">{{ g.text }}</span>
+              @if (canChange()) {
+                <button class="btn ghost small" (click)="revoke(g.path)"><shed-icon name="close" [size]="14" />{{ 'ai.fence.takeBack' | t }}</button>
               }
             </div>
           }
@@ -351,6 +371,9 @@ const PAGE = 150;
             </button>
             <button class="chipbtn" [class.danger-text]="!!a.held" (click)="openSettings()" [shedTip]="'ai.spend.chipTip' | t">
               {{ spendChip() }}
+            </button>
+            <button class="chipbtn" [class.dim]="!a.fence" (click)="openSettings()" [shedTip]="'ai.fence.chipTip' | t">
+              {{ fenceChip() }}
             </button>
             <button
               class="icon-btn small"
@@ -735,6 +758,9 @@ const PAGE = 150;
       border-radius: 11px;
       cursor: pointer;
     }
+    .chipbtn.dim {
+      color: color-mix(in srgb, var(--text-dim) 70%, transparent);
+    }
     .chipbtn:hover:not(:disabled) {
       background: var(--hover);
       color: var(--text);
@@ -900,6 +926,9 @@ export class AiTab {
   protected readonly firstParts = computed(() => responseStarts(this.entries()));
   protected readonly hidden = computed(() => this.offset());
   protected readonly spendChip = computed(() => spendLabel(this.ai()));
+  /** The fence: its chip, and the grants beyond it in force (their time left counted by the clock). */
+  protected readonly fenceChip = computed(() => fenceLabel(this.ai()));
+  protected readonly fence = computed(() => fenceChoices(this.ai(), this.now(), this.home()));
   /** The background agents the spending stop stopped: a line under the hold, or the strip offering Resume Agents. */
   protected readonly stoppedAgents = computed(() => stoppedAgentsLine(this.ai()));
   protected readonly busy = computed(() => this.status().state === 'working' || this.ai().activity === 'working');
@@ -1179,6 +1208,9 @@ export class AiTab {
       change: (c) => this.settings(c),
       fullAuto: () => this.fullAuto(),
       pickFolder: () => this.actions.pickFolder(this.workspace(), t('ai.folderAddTitle'), this.bench()),
+      grant: (path, write, minutes, session) => void this.grant(path, write, minutes, session),
+      revoke: (path) => this.revoke(path),
+      fenceOff: () => this.fenceOff(),
     };
     void this.dialogs.open<SettingsSheetData, null>(AiSettingsSheet, data, { sheet: true });
   }
@@ -1194,6 +1226,22 @@ export class AiTab {
 
   protected settings(change: Omit<AiSettings, 'tab'>): void {
     void this.call({ type: 'AiSettings', content: { tab: this.tabId(), ...change } });
+  }
+
+  /** Access beyond the fence, for a while. */
+  protected grant(path: string, write: boolean, minutes: number | null, thisSession: boolean): Promise<boolean> {
+    return this.call({ type: 'AiGrantAccess', content: { tab: this.tabId(), path, write, minutes, thisSession } });
+  }
+
+  protected revoke(path: string): void {
+    void this.call({ type: 'AiRevokeAccess', content: { tab: this.tabId(), path } });
+  }
+
+  /** The fence off, asked first. */
+  protected async fenceOff(): Promise<void> {
+    if (!this.ai().fence) return;
+    const ok = await this.dialogs.confirm({ title: t('ai.fence.offTitle'), body: t('ai.fence.offBody'), ok: t('ai.fence.offOk'), danger: true });
+    if (ok) this.settings({ fence: false });
   }
 
   /** Tells Claude to start again the background agents the spending stop stopped, or forgets them. */

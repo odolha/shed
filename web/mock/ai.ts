@@ -650,6 +650,14 @@ export class AiRuntime {
           this.ai.spendOwn = true;
         }
         if (s.resumeAgents != null) this.ai.resumeAgents = s.resumeAgents;
+        // The fence: the tab's own, or back to the (pretend) shed.toml's: fenced.
+        if (s.fenceDefault) {
+          this.ai.fence = true;
+          this.ai.fenceOwn = false;
+        } else if (s.fence != null) {
+          this.ai.fence = s.fence;
+          this.ai.fenceOwn = true;
+        }
         // Any change to the stop lets a (pretend) hold go; the stopped agents start again if the tab says so.
         if (this.ai.held && (s.spend || s.spendDefault)) {
           this.ai.held = null;
@@ -658,6 +666,24 @@ export class AiRuntime {
         if (s.model != null) this.status.model = s.model === '' ? 'claude-opus-5-5' : `claude-${s.model}`;
         this.changed();
         this.emitFrom(this.entries.length);
+        return { type: 'Done' };
+      }
+      case 'AiGrantAccess': {
+        const g = call.content;
+        if (!this.ai.fence) throw new Fail('invalid', 'this tab is not fenced: Claude can already go anywhere');
+        const path = g.path === '~' ? HOME : g.path.startsWith('~/') ? `${HOME}/${g.path.slice(2)}` : g.path;
+        const until = g.minutes != null ? Math.floor(Date.now() / 1000) + g.minutes * 60 : null;
+        const grants = (this.ai.grants ?? []).filter((x) => x.path !== path);
+        if (grants.length >= 8) throw new Fail('invalid', 'at most 8 grants at a time: take one back first');
+        this.ai.grants = [...grants, { path, write: g.write, until, thisSession: g.minutes == null && g.thisSession }];
+        this.push({ type: 'Notice', content: { text: `Access granted: Claude may ${g.write ? 'read and change' : 'read'} ${path}`, error: false } });
+        this.changed();
+        return { type: 'Done' };
+      }
+      case 'AiRevokeAccess': {
+        this.ai.grants = (this.ai.grants ?? []).filter((x) => x.path !== call.content.path);
+        this.push({ type: 'Notice', content: { text: `Access taken back: ${call.content.path}`, error: false } });
+        this.changed();
         return { type: 'Done' };
       }
       case 'AiResumeAgents': {

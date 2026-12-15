@@ -18,6 +18,13 @@ import dev.shed.ui.ai.spendChoices
 import dev.shed.ui.ai.pickResumeAgents
 import dev.shed.ui.ai.shortened
 import dev.shed.ui.ai.stoppedAgents
+import dev.shed.ui.ai.fenceChoices
+import dev.shed.ui.ai.grantCall
+import dev.shed.ui.ai.grantMinutesLeft
+import dev.shed.ui.ai.revokeCall
+import dev.shed.api.AiGrant
+import dev.shed.api.AiGrantAccess
+import dev.shed.api.AiRevokeAccess
 import dev.shed.api.AiStoppedAgent
 import dev.shed.api.AiSend
 import dev.shed.api.AiSpend
@@ -170,5 +177,30 @@ class AiSettingsTest {
         assertEquals("Review every parser in the workspace for the cases the new…", short)
         // No space near the end: cut where it is.
         assertEquals("a".repeat(60) + "…", shortened("a".repeat(80)))
+    }
+
+    @Test
+    fun theFenceAndGrantsBeyondIt() {
+        val now = 1_800_000_000L
+        val grants = listOf(
+            AiGrant("/home/you/other", write = false, until = (now + 1805).toUInt()),
+            AiGrant("/home/you/old", write = true, until = (now - 1).toUInt()),
+            AiGrant("/home/you/more", write = true, thisSession = true),
+        )
+        // Fenced: the grants in force (one whose time is up is not shown).
+        val on = fenceChoices(tab().copy(fence = true, sandbox = true, grants = grants), now)
+        assertTrue(on.on && on.sandboxed && !on.own)
+        assertEquals(listOf("/home/you/other", "/home/you/more"), on.grants.map { it.path })
+        assertEquals(30L, grantMinutesLeft(grants[0], now))
+        assertNull(grantMinutesLeft(grants[2], now))
+        // Not fenced (the tab's own setting): nothing to show.
+        val off = fenceChoices(tab().copy(fence = false, fenceOwn = true, grants = grants), now)
+        assertFalse(off.on)
+        assertTrue(off.own && off.grants.isEmpty())
+        // Granting: read and write for 4 hours; read only for the conversation; until taken back.
+        assertEquals(Call.AiGrantAccess(AiGrantAccess("t", "~/other", true, 240u, null)), grantCall("t", " ~/other ", true, 2))
+        assertEquals(Call.AiGrantAccess(AiGrantAccess("t", "~", false, null, true)), grantCall("t", "~", false, 3))
+        assertEquals(Call.AiGrantAccess(AiGrantAccess("t", "/x", false, null, false)), grantCall("t", "/x", false, 4))
+        assertEquals(Call.AiRevokeAccess(AiRevokeAccess("t", "/x")), revokeCall("t", "/x"))
     }
 }

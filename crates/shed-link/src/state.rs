@@ -137,6 +137,14 @@ pub(crate) fn tab(t: &Tab, held: &HashSet<PaneId>) -> api::Tab {
             held: a.held.clone(),
             stopped_agents: a.stopped_agents.iter().map(|s| api::AiStoppedAgent { description: s.description.clone(), agent: s.agent.clone() }).collect(),
             resume_agents: a.resumes_agents(),
+            fence: a.fenced(),
+            fence_own: a.fence.is_some(),
+            sandbox: a.sandbox,
+            grants: a
+                .grants
+                .iter()
+                .map(|g| api::AiGrant { path: g.path.to_string_lossy().into_owned(), write: g.write, until: g.until.map(|u| u.min(u64::from(u32::MAX)) as u32), this_session: g.this_session })
+                .collect(),
         }),
         TabKind::Remote(r) => api::TabKind::Remote(api::RemoteTab { host: r.host.clone(), id: r.id.clone() }),
     };
@@ -296,6 +304,34 @@ mod tests {
         assert!(matches!(&b.tabs[2].kind, api::TabKind::Ai(a) if a.activity == api::AiActivity::Waiting && a.folder == "/srv/api"));
         assert_eq!(state.closed[0].saved, unix_time("2026-11-01T12:00:00Z"));
         assert!(matches!(&state.closed[0].tabs[0].kind, api::TabKind::Project(p) if p.root == "/srv/old"));
+    }
+
+    /// An AI tab's fence and grants, as the apps see them.
+    #[test]
+    fn the_fence_and_its_grants() {
+        let mut t = Tab::ai("/srv/api".into());
+        if let TabKind::Ai(a) = &mut t.kind {
+            a.fence_default = true;
+            a.sandbox = true;
+            a.grants = vec![
+                shed_model::AccessGrant { path: "/srv/other".into(), write: false, until: Some(1_800_000_000), this_session: false, at: 1 },
+                shed_model::AccessGrant { path: "/srv/more".into(), write: true, until: None, this_session: true, at: 1 },
+            ];
+        }
+        let api::TabKind::Ai(a) = tab(&t, &HashSet::new()).kind else { panic!() };
+        assert!(a.fence && !a.fence_own && a.sandbox);
+        assert_eq!(
+            a.grants,
+            [
+                api::AiGrant { path: "/srv/other".into(), write: false, until: Some(1_800_000_000), this_session: false },
+                api::AiGrant { path: "/srv/more".into(), write: true, until: None, this_session: true },
+            ]
+        );
+        if let TabKind::Ai(a) = &mut t.kind {
+            a.fence = Some(false);
+        }
+        let api::TabKind::Ai(a) = tab(&t, &HashSet::new()).kind else { panic!() };
+        assert!(!a.fence && a.fence_own, "the tab's own setting: off");
     }
 
     #[test]

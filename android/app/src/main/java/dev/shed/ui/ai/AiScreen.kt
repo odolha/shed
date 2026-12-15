@@ -975,6 +975,25 @@ private fun Prompt(data: AiTabData, on: AiTabActions, full: Boolean, modifier: M
             )
         }
         stopped?.takeIf { it.strip }?.let { StoppedAgentsStrip(it, resume = { call(resumeAgentsCall(tabId, true)) }, dismiss = { call(resumeAgentsCall(tabId, false)) }) }
+        // Access beyond the fence in force, each with Take Back; or that the tab is not fenced.
+        val fence = fenceChoices(ai, System.currentTimeMillis() / 1000)
+        for (g in fence.grants) {
+            Row(
+                Modifier.fillMaxWidth().background(shed.accent.copy(alpha = 0.08f)).padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(grantText(g, data.home), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = { call(revokeCall(tabId, g.path)) }) { Text(stringResource(R.string.ai_fence_take_back)) }
+            }
+        }
+        if (!fence.on) {
+            Text(
+                stringResource(R.string.ai_fence_chip_off),
+                color = shed.textDim.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+            )
+        }
         overAsk?.let { c ->
             ConfirmDialog(
                 title = stringResource(R.string.ai_spend_ask_title),
@@ -1163,7 +1182,7 @@ private fun Prompt(data: AiTabData, on: AiTabActions, full: Boolean, modifier: M
     }
 
     if (settings) {
-        AiSettingsSheet(data.ws, tabId, ai, data.info, data.home, set = { call(Call.AiSettings(it)) }) { settings = false }
+        AiSettingsSheet(data.ws, tabId, ai, data.info, data.home, set = { call(Call.AiSettings(it)) }, call = { call(it) }) { settings = false }
     }
     editQueued?.let { i ->
         TextDialog(

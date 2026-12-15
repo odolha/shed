@@ -131,6 +131,12 @@ pub enum Call {
     /// free; refused with `OverLimit` while the stop holds), else they are
     /// forgotten. → `Done`
     AiResumeAgents(AiResumeAgents),
+    /// Gives a fenced AI tab access to a folder beyond its fence for a
+    /// while (`AiTab::grants`); refused for a tab not fenced, a folder not
+    /// there, or past the most at a time. → `Done`
+    AiGrantAccess(AiGrantAccess),
+    /// Takes back access given beyond the fence. → `Done`
+    AiRevokeAccess(AiRevokeAccess),
 
     // ---- projects (paths relative to the tab's root)
     /// A folder's entries. → `Folder`
@@ -850,6 +856,39 @@ pub struct AiSettings {
     /// themselves when it lets go (the tab's own setting from then on).
     #[serde(default)]
     pub resume_agents: Option<bool>,
+    /// The tab's own fence setting: fenced, or not.
+    #[serde(default)]
+    pub fence: Option<bool>,
+    /// `Some(true)`: back to shed.toml's fence setting.
+    #[serde(default)]
+    pub fence_default: Option<bool>,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiGrantAccess {
+    pub tab: String,
+    /// The folder (or file): absolute, or `~` and `~/…` for the home folder.
+    pub path: String,
+    /// Read and write; else read only.
+    #[serde(default)]
+    pub write: bool,
+    /// For this many minutes (at most a day); none: for the conversation
+    /// shown (`this_session`), else until taken back.
+    #[serde(default)]
+    pub minutes: Option<u32>,
+    #[serde(default)]
+    pub this_session: bool,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRevokeAccess {
+    pub tab: String,
+    /// As the grant has it (`AiGrant::path`).
+    pub path: String,
 }
 
 #[typeshare]
