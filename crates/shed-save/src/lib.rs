@@ -252,6 +252,10 @@ pub struct SavedAi {
     /// taken).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snapshots: Vec<shed_model::TurnSnapshot>,
+    /// Its own fence setting (none: shed.toml's). Grants beyond the fence
+    /// are never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fence: Option<bool>,
 }
 
 impl SavedAi {
@@ -279,6 +283,7 @@ impl SavedAi {
             resume_agents: a.resume_agents,
             review_closed: a.review_closed.clone(),
             snapshots: a.snapshots.iter().filter(|s| !s.pending).cloned().collect(),
+            fence: a.fence,
         }
     }
 
@@ -324,6 +329,12 @@ impl SavedAi {
             resume_agents_default: false,
             review_closed: self.review_closed.clone(),
             snapshots: self.snapshots.iter().filter(|s| !s.pending).cloned().collect(),
+            fence: self.fence,
+            // (Set by the keeper, from shed.toml and this computer.)
+            fence_default: false,
+            sandbox: false,
+            // Access beyond the fence is given by hand, and never outlives the keeper.
+            grants: Vec::new(),
         }
     }
 }
@@ -685,7 +696,7 @@ impl SavedBench {
         let id = self.add_project_tab(folder);
         let tab = self.tab_mut(id).unwrap();
         tab.project = None;
-        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false, spend: None, stopped_agents: Vec::new(), resume_agents: None, review_closed: Vec::new(), snapshots: Vec::new() });
+        tab.ai = Some(SavedAi { folder: home_relative(folder), add_dirs: Vec::new(), session: None, fork_of: None, model: None, mode: String::new(), effort: None, follow: false, drafts: Vec::new(), session_drafts: Vec::new(), draft_session: None, queued: Vec::new(), unsent: String::new(), viewed: Vec::new(), explained: Vec::new(), asked: Vec::new(), browser: false, spend: None, stopped_agents: Vec::new(), resume_agents: None, review_closed: Vec::new(), snapshots: Vec::new(), fence: None });
         id
     }
 
@@ -1352,6 +1363,28 @@ mod tests {
         let (back, _) = SavedBench::from_toml(&old).unwrap().to_bench().unwrap();
         let a = back.tabs.last().and_then(|t| t.ai_info()).unwrap();
         assert!(!a.browser && a.browser_until.is_none());
+    }
+
+    #[test]
+    fn the_fence_setting_is_saved_and_grants_never_are() {
+        let mut bench = sample();
+        let mut ai = Tab::ai("/tmp".into());
+        if let TabKind::Ai(a) = &mut ai.kind {
+            a.fence = Some(false);
+            a.fence_default = true;
+            a.sandbox = true;
+            a.grants = vec![shed_model::AccessGrant { path: "/srv/other".into(), write: true, until: None, this_session: false, at: 1 }];
+        }
+        bench.tabs.push(ai);
+        let text = SavedBench::from_bench(&bench, |_| PaneExtras::default()).to_toml();
+        assert!(text.contains("fence = false") && !text.contains("/srv/other") && !text.contains("grants"), "{text}");
+        let (back, _) = SavedBench::from_toml(&text).unwrap().to_bench().unwrap();
+        let a = back.tabs.last().and_then(|t| t.ai_info()).unwrap();
+        assert_eq!((a.fence, a.grants.len(), a.sandbox), (Some(false), 0, false));
+        // Older files say nothing: shed.toml's setting (fenced by default).
+        let old = text.replace("fence = false\n", "");
+        let (back, _) = SavedBench::from_toml(&old).unwrap().to_bench().unwrap();
+        assert_eq!(back.tabs.last().and_then(|t| t.ai_info()).unwrap().fence, None);
     }
 
     #[test]

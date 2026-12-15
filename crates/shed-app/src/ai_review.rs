@@ -1113,6 +1113,9 @@ impl AiView {
         let Some(r) = &self.review else { return Vec::new() };
         let h = px(24.0 * z);
         let (grey, blue, amber, red, green) = (ui.text_dim, Rgb::hex(0x539BF5), Rgb::hex(0xC69026), ui.danger, Rgb::hex(0x57AB5A));
+        // Changes outside the tab's folders, when fenced: through a grant,
+        // or past the fence.
+        let fenced = self.ai.fenced();
         // What is under a repository's row starts past its arrow.
         let inset = 16.0;
         let mut out = Vec::new();
@@ -1128,7 +1131,9 @@ impl AiView {
                     let all = counts.changes > 0 && counts.viewed == counts.changes;
                     let path = shed_save::home_relative(&repo.repo.root);
                     let mut tip = path.clone();
-                    if repo.outside {
+                    if repo.outside && fenced {
+                        tip.push_str("\nOutside the fence: the session changed files there, through access you granted, or something got past the fence");
+                    } else if repo.outside {
                         tip.push_str("\nOutside this tab's folders: the session changed files there");
                     }
                     if !repo.git {
@@ -1164,7 +1169,8 @@ impl AiView {
                         .child(div().flex_none().w(px(10.0)).text_color(hsla(ui.text_dim)).child(if open { "▾" } else { "▸" }))
                         .child(svg().path(icon(if repo.git { "branch" } else { "folder" })).size(px(12.0)).flex_none().text_color(hsla(ui.text_dim)))
                         .child(div().flex_none().max_w(px(150.0)).truncate().font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(ui.text)).child(repo.name.clone()))
-                        .when(repo.outside, |d| d.child(tag("outside", amber)))
+                        .when(repo.outside && fenced, |d| d.child(tag("outside the fence", red)))
+                        .when(repo.outside && !fenced, |d| d.child(tag("outside", amber)))
                         .when(!repo.git, |d| d.child(tag("not in Git", grey)))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(11.0 * z)).text_color(hsla(ui.text_dim)).child(path))
                         .when(counts.added > 0, |d| d.child(small(format!("+{}", counts.added), ui.ink(green))))
@@ -1421,7 +1427,8 @@ impl AiView {
                         .gap_1p5()
                         .child(svg().path(icon(if repo.git { "branch" } else { "folder" })).size(px(14.0)).flex_none().text_color(hsla(ui.text_dim)))
                         .child(div().text_size(px(15.0 * z)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(ui.text)).child(repo.name.clone()))
-                        .when(repo.outside, |d| d.child(tag("outside this tab's folders", Rgb::hex(0xC69026))))
+                        .when(repo.outside && self.ai.fenced(), |d| d.child(tag("outside the fence: through access you granted, or past the fence", ui.danger)))
+                        .when(repo.outside && !self.ai.fenced(), |d| d.child(tag("outside this tab's folders", Rgb::hex(0xC69026))))
                         .when(!repo.git, |d| d.child(tag("not in a Git repository", ui.text_dim))),
                 )
                 .child(div().text_color(hsla(ui.text_dim)).child(shed_save::home_relative(&repo.repo.root)))

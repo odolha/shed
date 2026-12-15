@@ -867,7 +867,8 @@ terminal of the bench.
   session, the group is **Changed meanwhile, maybe by a command** instead: what
   a command changes cannot be told from its text.
   Repositories elsewhere are in the review only where the session edited
-  files, each under its name marked **outside this tab's folders**; a
+  files, each under its name marked **outside this tab's folders** (**outside
+  the fence** when the tab is fenced); a
   repository it only went into (`cd`, `git -C`) is not listed. Where there is
   no snapshot from the start (a repository it first edited during the turn),
   only the files it edited are listed there. Files it changed outside any Git
@@ -1008,6 +1009,82 @@ terminal of the bench.
   past the limit. The web and Android apps have the same in the tab's
   settings (**Stop when**), the strip, and **Send Anyway** when sending while
   it holds.
+- **The fence**: AI tabs are **fenced** unless you say otherwise (shed.toml's
+  `[ai] fence = true`). Fenced, Claude Code reads and changes files only in
+  the tab's folder and its **Also works in** folders, plus what builds and
+  tools need; the rest of your home folder, your other projects included, is
+  hidden from it, both from its own file tools (Read, Write, Edit, …) and from
+  its shell commands. In detail:
+  - **Read and write**: the tab's folders; temporary folders (`/tmp`, and
+    `$TMPDIR` on macOS); caches and toolchains: `~/.cache`, `~/.cargo`,
+    `~/.rustup`, `~/.npm`, `~/.nvm`, `~/.yarn`, `~/.pnpm-store`,
+    `~/.local/share/pnpm`, `~/.bun`, `~/.deno`, `~/.gradle`, `~/.m2`,
+    `~/.ivy2`, `~/.sbt`, `~/.android`, `~/.nuget`, `~/.pub-cache`,
+    `~/go/pkg`, `~/Library/Caches` (macOS); and more with `[ai]
+    fence_write_also = ["~/.stack", …]`.
+  - **Read only**: `~/.local/bin`, `~/.local/lib`, `~/bin`, `~/go/bin`,
+    `~/.pyenv`, `~/.rbenv`, `~/.sdkman`, `~/.jdks`, `~/.dotnet`,
+    `~/.gitconfig`, `~/.config/git`, and more with `[ai] fence_read_also`;
+    everything outside your home folder (`/usr`, `/etc`, `/opt`, …) can be
+    read, not changed. Of Claude Code's own folder (`~/.claude`) its file tools
+    see only this project's session folder (its memory, long tool outputs),
+    plans, to-do lists, skills, plugins, agents, commands and your
+    `CLAUDE.md`, never other projects' sessions nor your login.
+  - **Shell commands** run in Claude Code's sandbox (bubblewrap on Linux,
+    which also needs `socat`: `sudo apt install bubblewrap socat`;
+    `sandbox-exec` on macOS, built in), with the same folders; a command
+    cannot leave the sandbox, and sandboxed commands run without asking, so
+    **Auto** keeps going. Where the sandbox cannot run, the chip says
+    **Fenced · files** (amber): Claude's file tools are still fenced, and
+    Shed refuses commands that name folders outside it (`cat ~/other/x`,
+    `cd ../other`), but cannot see everything a command does: install
+    bubblewrap and socat to fence commands too.
+  - **Network**: unchanged for Claude's own web tools. Sandboxed commands
+    reach package registries and code hosts without asking (crates.io,
+    npm, PyPI, Maven, Gradle, Go, RubyGems, NuGet, GitHub, GitLab,
+    Bitbucket; more with `[ai] fence_domains = ["*.example.com"]`); another
+    host goes through Claude Code's permission flow (in **Auto** its safety
+    check decides; otherwise you are asked). Keys in `~/.ssh` stay hidden,
+    so `git push` over ssh from a fenced tab fails: push yourself.
+  - Changing Claude Code's own settings in a project (`.claude/settings.json`,
+    `settings.local.json`, `.mcp.json`) asks you first, since it could widen
+    the fence.
+  - Claude is told it is fenced, and where, when it starts, and to ask you
+    for access when it needs more.
+
+  **Grant Access…** (the fence chip's menu below the prompt, or the **⋯**
+  menu) opens a form above the prompt: **Choose Folders…** (or **Whole Home
+  Folder**), **Read only** or **Read & write**, and for how long: **15 min**,
+  **1 hour**, **4 hours**, **This conversation** (until the tab shows
+  another conversation, or closes), or **Until I take it back**. **Grant**
+  gives it: Claude's file tools may use it at once; its shell commands once
+  Claude Code starts again with it, which Shed does between turns (at once
+  when Claude is idle; nothing is lost, the conversation goes on). A notice
+  in the conversation says so ("Access granted: Claude may read
+  ~/Work/other until 15:30"), and Claude is told with your next message. A
+  strip above the prompt lists what is granted, with the time left and
+  **Take Back**. When the time is up, or you take it back, the file tools
+  lose it at once and Claude Code starts again without it at the end of the
+  turn; taking back **write** access while Claude works stops the turn (as
+  Stop does), since its commands could still change files there until then
+  ("Stopped: write access was taken back…"). Up to 8 grants at a time.
+  Grants are never saved: a restart of Shed (or of its keeper) takes them all
+  back.
+  **Turn the Fence Off…** in the chip's menu (it asks first) lets Claude go
+  anywhere you can again; the chip then says **Not fenced**, dim, and **Fence
+  It** (or **As shed.toml Says**) puts it back. The setting is saved with the
+  bench; **Full Auto** is a separate thing (no permission prompts at all) and
+  keeps its own warning. In the review, a repository changed outside the
+  tab's folders while it is fenced is marked **outside the fence** (in red):
+  through access you granted, or something got past the fence.
+  The web and Android apps have the fence in the tab's settings (**Fence**:
+  the switch, the grants with **Take Back**, and **Grant Access…** with a
+  folder typed or picked), the grants above the prompt, and the review's
+  mark; `shed tui` shows the grants and turns the fence on and off
+  (**Fence…** in the tab menu). On macOS the sandbox is Apple's
+  `sandbox-exec`, always there.
+  To check the fence against the Claude Code you have, see
+  `tools/fence-check.sh` (in [Development](development.md)).
 
 Claude Code runs in the keeper, like a terminal's programs: hiding the bench or
 closing its window does not stop it. Closing the tab or the bench does; the
@@ -2261,6 +2338,10 @@ stop_5h = 80                   # AI tabs' spending stop, unless a tab has its ow
 stop_week = 90                 # … % of the week's window (unset: none)
 stop_pace = "off"              # … ahead of a steady pace: "off", "5h", "week", "both" (true: both)
 stop_resume_agents = true      # background agents the stop stopped start again (Shed tells Claude) when it lets go
+fence = true                   # AI tabs keep to their folders unless a tab says otherwise (see "The fence")
+fence_write_also = []          # more folders a fenced Claude may read and write ("~/.stack"), besides caches and toolchains
+fence_read_also = []           # more folders or files it may read
+fence_domains = []             # more hosts its sandboxed commands reach without asking ("*.example.com")
 
 [git]                          # Git in project tabs
 fetch_minutes = 5              # fetch this often while a project tab is open; 0: never

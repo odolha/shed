@@ -454,6 +454,22 @@ pub fn ago(secs: u64) -> String {
     shed_logbook::age(now().saturating_sub(secs) as i64 * 1000)
 }
 
+/// A grant beyond the fence, in a line: what, where, for how long.
+fn grant_line(g: &shed_model::AccessGrant) -> String {
+    let what = if g.write { "read and change" } else { "read" };
+    let left = match g.until {
+        Some(u) => format!("{} min left", u.saturating_sub(now()).div_ceil(60)),
+        None if g.this_session => "for this conversation".into(),
+        None => "until taken back".into(),
+    };
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let path = match g.path.strip_prefix(&home) {
+        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => g.path.display().to_string(),
+    };
+    format!("Claude may {what} {} · {left}", path.trim_end_matches('/'))
+}
+
 /// What the tab menu offers in an AI tab.
 pub fn menu_items() -> Vec<crate::overlay::TabAction> {
     vec![
@@ -463,6 +479,7 @@ pub fn menu_items() -> Vec<crate::overlay::TabAction> {
         (Item::new("Model…").hint("Alt+M"), |app, tab| app.ai_model_menu(tab)),
         (Item::new("Mode…").hint("Alt+O"), |app, tab| app.ai_mode_menu(tab)),
         (Item::new("Effort…").hint("Alt+E"), |app, tab| app.ai_effort_menu(tab)),
+        (Item::new("Fence…"), |app, tab| app.ai_fence_menu(tab)),
         (Item::new("Save Prompt as Draft").hint("Alt+D"), |app, tab| app.ai_save_draft(tab)),
         (Item::new("Drafts…").hint("Alt+P"), |app, tab| app.ai_drafts(tab)),
         (Item::new("Queued Messages…").hint("Alt+Q"), |app, tab| app.ai_queued(tab)),
@@ -726,6 +743,31 @@ impl App {
         });
     }
 
+    /// The fence on or off (grants beyond it are given in a window or the
+    /// apps, which can pick a folder; those in force can be taken back here).
+    pub(crate) fn ai_fence_menu(&mut self, tab: TabId) {
+        let Some(ai) = self.ai_tab(tab) else { return };
+        let fenced = ai.fenced();
+        let grants: Vec<shed_model::AccessGrant> = ai.active_grants(now()).cloned().collect();
+        let mut items = vec![Item::new("Fenced").hint(if fenced { "✓" } else { "" }), Item::new("Not Fenced…").hint(if fenced { "" } else { "✓" }).danger()];
+        items.extend(grants.iter().map(|g| Item::new(format!("Take Back: {}", grant_line(g)))));
+        self.menu("Fence", items, move |app, i| match i {
+            0 => app.send(ClientMsg::AiChange { tab, change: AiChange::Fence(Some(true)) }),
+            1 => app.confirm(
+                "Not fenced",
+                "Without the fence, Claude Code in this tab may read your other projects and files, and change them where its mode or your answers let it.",
+                "Turn It Off",
+                true,
+                move |app| app.send(ClientMsg::AiChange { tab, change: AiChange::Fence(Some(false)) }),
+            ),
+            i => {
+                if let Some(g) = grants.get(i - 2) {
+                    app.send(ClientMsg::AiChange { tab, change: AiChange::Revoke { path: g.path.clone() } });
+                }
+            }
+        });
+    }
+
     pub(crate) fn ai_effort_menu(&mut self, tab: TabId) {
         let Some(view) = self.ais.get(&tab) else { return };
         let ai = self.ai_tab(tab).unwrap_or_default();
@@ -896,6 +938,14 @@ impl App {
             let names: Vec<&str> = ai.stopped_agents.iter().map(|a| a.description.as_str()).collect();
             let then = if ai.resumes_agents() { "start again when it lets go" } else { "not started again by themselves" };
             extra.push(Line::from(vec![Span::styled(format!("■ stopped agents ({then}): "), c.dim()), Span::raw(fit(&shed_ai::resume::names(&names), w.saturating_sub(50)))]));
+        }
+        // The fence: access granted beyond it, or that it is off.
+        if ai.fenced() {
+            for g in ai.active_grants(now()) {
+                extra.push(Line::from(vec![Span::styled("▣ ", c.accent()), Span::raw(fit(&grant_line(g), w.saturating_sub(4)))]));
+            }
+        } else {
+            extra.push(Line::from(Span::styled("not fenced: Claude may read and change files anywhere you can", c.dim())));
         }
         for q in &ai.queued {
             extra.push(Line::from(vec![Span::styled("⏳ queued ", c.dim()), Span::raw(fit(&q.text.replace('\n', " "), w.saturating_sub(10)))]));

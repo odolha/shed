@@ -940,6 +940,114 @@ dismisses them), and clears the list. A turn allowed over the stop
 the interrupt, as before. API: `AiTab.stoppedAgents`/`resumeAgents`,
 `AiSettings.resumeAgents`, `Call::AiResumeAgents`, `AiNoteKind::Shed`.
 
+**The fence.** A fenced AI tab (`AiTab::fenced`: its `fence`, else
+shed.toml's `[ai] fence`, copied by the keeper into `fence_default`, true by
+default) keeps Claude Code to its folders. `shed_ai::fence` is the whole
+policy, with no processes: `Fence::of` makes a list of roots, each a path
+(resolved, links followed: `fence::lenient`) with a `Level` (hidden, read,
+write) and a `RootKind`: the home folder hidden; temporary folders, the
+tab's folder and `add_dirs`, caches and toolchains (`WRITE_ALSO` plus `[ai]
+fence_write_also`) writable; `READ_ALSO` (plus `fence_read_also`) readable;
+Claude Code's folder hidden but for this folder's sessions folder, plans and
+to-dos (write) and `CLAUDE.md`, settings, skills, plugins, agents, commands
+(read); the fence's own folder and Shed's runtime folder hidden; grants in
+force (`AiTab::grants`) read or write. A path's level is the deepest root's
+holding it (at equal depth the most open), so a carve-out works either way;
+a path no root holds is outside the home folder: readable, not writable.
+
+Two mechanisms of Claude Code's hold it, both from the same roots, both
+checked against Claude Code 2.1.339 (`fence::CHECKED_WITH`; its bundled
+settings schema and docs for the keys, and `tools/fence-check.sh`, which
+runs the real binary offline against a stand-in API, for what they do).
+`ai_spawn` writes `state_dir/ai-fence/<tab>-settings.json`
+(`fence::settings`) and passes it with `--settings` (a `--settings` file is
+read once per process):
+- `sandbox`, only where it can run (`fence::sandbox_available`: `bwrap` and
+  `socat` on the keeper's PATH on Linux, `/usr/bin/sandbox-exec` on macOS):
+  `enabled`, `failIfUnavailable` (a sandbox that breaks later refuses
+  rather than running commands unconfined), `autoAllowBashIfSandboxed`
+  (sandboxed commands need no prompt, so `auto` mode keeps going),
+  `allowUnsandboxedCommands: false` (the `dangerouslyDisableSandbox` retry
+  stays sandboxed), `filesystem.denyRead` the hidden roots (the home folder:
+  bubblewrap mounts an empty folder there), `allowRead` the readable ones
+  (it wins inside `denyRead`), `allowWrite` the writable ones, `denyWrite`
+  the hidden ones and, in the tab's and granted writable folders,
+  `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`
+  (which could widen the fence at the next start); `network.allowedDomains`
+  `fence::DOMAINS` plus `[ai] fence_domains` (a bare `*` is not taken
+  there; other hosts come as `can_use_tool` requests for
+  `SandboxNetworkAccess`, input `{host}`, which the window shows like any).
+  Claude Code's own roots are left out of the sandbox: they are for its
+  file tools.
+- a `PreToolUse` hook for `fence::HOOK_TOOLS` (file tools, Bash, Workflow,
+  MCP tools), `type: command`, `timeout: 10`, `onFailure: "block"` (a hook
+  that cannot run refuses the call): `shed hook fence --state
+  state_dir/ai-fence/<tab>.json --inside <folder> …` (`fence::hook_command`;
+  the `shed` next to `shedd`, else on the PATH). It reads the call
+  (`tool_name`, `tool_input`, `cwd`) on stdin, the fence from the state
+  file (`Fence` as JSON, its roots resolved again), and `fence::judge`
+  takes each path the tool names (`file_path`, `notebook_path`, a search's
+  `path` or a glob's root; MCP tools' path-like keys), relative to `cwd`,
+  `~` expanded, links and `..` followed, against it: outside, it prints
+  `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
+  "permissionDecision": "deny", "permissionDecisionReason": …}}` (Claude
+  sees the reason; it holds in every mode, Full Auto too); a write to
+  Claude Code's settings or `.mcp.json` is `ask`; otherwise it prints
+  nothing, so Claude Code's own permissions decide as before. A search
+  rooted above the hidden home folder is refused. Without a sandbox it
+  also looks at a shell command's words for paths into the home folder or
+  above the working one (a rough look). An unreadable state file leaves
+  the `--inside` folders open and hides the rest of the home folder;
+  unreadable input is refused.
+- `permissions.allow` `Read(//<path>/**)` for each folder granted for
+  reading, so reading it does not ask; a folder granted for writing is
+  also an `--add-dir`.
+Claude is told with `--append-system-prompt` (`fence::note`: its folders,
+what is hidden, the grants and until when, and to ask the user for Grant
+Access). The fence's files live in the state folder, not the runtime
+folder (on macOS that is under `$TMPDIR`, which sandboxed commands may
+write), are hidden by the fence itself, and are deleted as the keeper
+starts. Built in, Claude Code also has
+`permissions.blockReadsOutsideWorkingDirectories` (and
+`blockFileToolReadsOutsideWorkingDirectories`,
+`blockWritesOutsideWorkingDirectories`); Shed does not use them: they would
+hide system folders and caches too, and could not be narrowed in the middle
+of a session as the hook's file is.
+
+**Grants.** `AiChange::Grant { path, write, duration: GrantFor }`
+(`Minutes`, `Session`, `UntilRevoked`) goes to `Keeper::ai_grant`, which
+resolves the path (`~` too), refuses a missing one, an unfenced tab, or a
+ninth (`AiTab::GRANTS_MAX`), and keeps an `AccessGrant` (path, write,
+`until`, `this_session`, `at`; set by the keeper only, never saved, so a
+restart of the keeper drops them all). `AiChange::Revoke { path }` and
+`AiChange::Fence` change the rest. Every change goes through
+`ai_edit_tab`, which writes the hook's state file at once (file tools
+follow from the next call), adds notices to the conversation
+(`fence_changes`: "Access granted: Claude may read … until 15:30", "Access
+taken back: …", "Access over: …", "Fence on/off"), and starts Claude Code
+again when what it runs with changed: `AiRt::started_with` (`StartKey`: the
+extra folders, the effort, and `fence_key`, the settings and grants) is
+compared by `ai_restart_if_due` after every change, when a turn ends and
+before a message is sent; it stops the process only between turns
+(`rt.stop()`; the next message starts it with `--resume`), and while
+background work goes on only when the fence got narrower
+(`AiRt::narrowed`: access taken back or over, the fence turned on) or the
+folders or effort changed. Write access taken back mid-turn interrupts the
+turn (a `control_request` `interrupt`, with a notice), since sandboxed
+commands could write there until the restart; read access waits for the
+turn's end (the hook already refuses its file tools). `browser_loop`
+drops grants whose time is up every 5 s (the hook holds `until` to the
+second by itself); `ai_open_session` drops `this_session` ones. The keeper
+keeps `fence_default` and `sandbox` (whether the sandbox can run) in every
+AI tab every 5 s for clients to show. API: `AiTab.fence`/`fenceOwn`/
+`sandbox`/`grants` (`AiGrant`), `AiSettings.fence`/`fenceDefault`,
+`Call::AiGrantAccess` (`minutes`, `thisSession`), `Call::AiRevokeAccess`;
+the link checks what it can before passing a grant on (the keeper's
+refusals would not come back). The window draws it in `ai_fence.rs` (a
+child module of the AI view: the chip and its menu, the Grant Access form,
+the strip of grants); the review marks a repository outside the tab's
+folders **outside the fence** while fenced.
+
 `list_sessions` links each session to the one it came from: the one Shed
 noted it was started from (`shed-lineage.json`), else the session holding
 the message its first message follows (the earliest such), else an older one

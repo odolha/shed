@@ -216,6 +216,18 @@ pub struct AiConfig {
     /// Background agents the spending stop stopped are started again (Shed
     /// tells Claude which) once it lets go, unless a tab says otherwise.
     pub stop_resume_agents: bool,
+    /// AI tabs are fenced unless a tab says otherwise: Claude Code reads
+    /// and changes only the tab's folders (and what builds need), the rest
+    /// of the home folder hidden (`shed_ai::fence`).
+    pub fence: bool,
+    /// More folders a fenced Claude Code may read and write, besides the
+    /// built-in caches and toolchains (`~` allowed).
+    pub fence_write_also: Vec<String>,
+    /// More folders or files a fenced Claude Code may read.
+    pub fence_read_also: Vec<String>,
+    /// More hosts sandboxed commands reach without asking, besides the
+    /// built-in package registries (`*.example.com` allowed).
+    pub fence_domains: Vec<String>,
 }
 
 impl Default for AiConfig {
@@ -229,6 +241,10 @@ impl Default for AiConfig {
             stop_week: None,
             stop_pace: crate::PaceStop::Off,
             stop_resume_agents: true,
+            fence: true,
+            fence_write_also: Vec::new(),
+            fence_read_also: Vec::new(),
+            fence_domains: Vec::new(),
         }
     }
 }
@@ -829,6 +845,17 @@ mod tests {
         let resume = |t: &str| toml::from_str::<Config>(t).map(|c| c.ai.stop_resume_agents).unwrap();
         assert!(resume(""), "stopped agents start again unless told not to");
         assert!(!resume("[ai]\nstop_resume_agents = false\n"));
+    }
+
+    #[test]
+    fn ai_fence_defaults() {
+        let read = |t: &str| toml::from_str::<Config>(t).map(|c| c.ai).unwrap();
+        let ai = read("");
+        assert!(ai.fence, "fenced unless told not to");
+        assert!(ai.fence_write_also.is_empty() && ai.fence_read_also.is_empty() && ai.fence_domains.is_empty());
+        let ai = read("[ai]\nfence = false\nfence_write_also = [\"~/.stack\"]\nfence_read_also = [\"~/notes\"]\nfence_domains = [\"*.example.com\"]\n");
+        assert!(!ai.fence);
+        assert_eq!((ai.fence_write_also, ai.fence_read_also, ai.fence_domains), (vec!["~/.stack".to_string()], vec!["~/notes".to_string()], vec!["*.example.com".to_string()]));
     }
 
     #[test]

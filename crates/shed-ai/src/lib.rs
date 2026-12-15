@@ -5,6 +5,7 @@
 
 pub mod aside;
 pub mod background;
+pub mod fence;
 pub mod listing;
 pub mod notes;
 pub mod resume;

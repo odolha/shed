@@ -398,6 +398,96 @@ enum HookAction {
         #[arg(long, default_value = "")]
         prefix: String,
     },
+    /// Claude Code's `PreToolUse` hook for a fenced AI tab: reads the tool
+    /// call on stdin, judges it against the fence in `--state` (the tab's
+    /// folders, `--inside`, if that cannot be read), and prints a refusal
+    /// when it goes outside.
+    Fence {
+        #[arg(long)]
+        state: std::path::PathBuf,
+        #[arg(long)]
+        inside: Vec<std::path::PathBuf>,
+    },
+    /// Prints, as JSON (`settings`, `note`), what a fenced AI tab working
+    /// in FOLDER would start Claude Code with, and writes its fence to
+    /// `--state` for the hook (for `tools/fence-check.sh`).
+    FenceSettings {
+        folder: std::path::PathBuf,
+        #[arg(long)]
+        state: std::path::PathBuf,
+        #[arg(long)]
+        add_dir: Vec<std::path::PathBuf>,
+        /// Granted for reading.
+        #[arg(long)]
+        read: Vec<std::path::PathBuf>,
+        /// Granted for reading and writing.
+        #[arg(long)]
+        write: Vec<std::path::PathBuf>,
+    },
+}
+
+/// `shed hook fence`: one tool call judged against an AI tab's fence
+/// (`shed_ai::fence`). Unreadable input is refused; an unreadable fence
+/// leaves the tab's folders open and hides the rest of the home folder.
+fn fence_hook(state: &std::path::Path, inside: &[std::path::PathBuf]) -> anyhow::Result<()> {
+    use shed_ai::fence::{Fence, Verdict, judge};
+    use std::io::Read;
+    let mut text = String::new();
+    let input = std::io::stdin().read_to_string(&mut text).ok().and_then(|_| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let verdict = match input {
+        Some(input) => {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+            let fence = std::fs::read(state).ok().and_then(|b| serde_json::from_slice::<Fence>(&b).ok()).map(Fence::resolved).unwrap_or_else(|| Fence::fallback(&home, inside));
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            judge(&fence, &input, now)
+        }
+        None => Verdict::Deny("Shed's fence could not read this tool call, so it is refused".into()),
+    };
+    if let Some(out) = verdict.output() {
+        println!("{out}");
+    }
+    Ok(())
+}
+
+/// `shed hook fence-settings`: a fenced tab's start, as the keeper makes
+/// it (shed.toml's `[ai]` lists included), for checking it by hand.
+fn fence_settings(folder: std::path::PathBuf, state: std::path::PathBuf, add_dirs: Vec<std::path::PathBuf>, read: Vec<std::path::PathBuf>, write: Vec<std::path::PathBuf>) -> anyhow::Result<()> {
+    use shed_ai::fence::{Fence, Inputs};
+    let abs = |p: std::path::PathBuf| std::path::absolute(p).map(|p| shed_ai::fence::lenient(&p));
+    let folder = abs(folder)?;
+    let state = abs(state)?;
+    let add_dirs = add_dirs.into_iter().map(abs).collect::<Result<Vec<_>, _>>()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut grants = Vec::new();
+    for (paths, w) in [(read, false), (write, true)] {
+        for p in paths {
+            grants.push(shed_model::AccessGrant { path: abs(p)?, write: w, until: Some(now + 3600), this_session: false, at: now });
+        }
+    }
+    let config = shed_model::config::Config::load_from(&shed_model::config::Config::path()).unwrap_or_default().ai;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let hidden = [state.parent().map(std::path::Path::to_path_buf).unwrap_or_default()];
+    let fence = Fence::of(&Inputs {
+        folder: &folder,
+        add_dirs: &add_dirs,
+        grants: &grants,
+        write_also: &config.fence_write_also,
+        read_also: &config.fence_read_also,
+        home: &home,
+        claude_dir: &shed_ai::sessions::claude_dir(),
+        hidden: &hidden,
+        temp: &shed_ai::fence::temp_dirs(),
+        sandboxed: shed_ai::fence::sandbox_available(),
+        now,
+    });
+    let mut inside = vec![folder.clone()];
+    inside.extend(add_dirs);
+    let shed = std::env::current_exe()?;
+    let settings = shed_ai::fence::settings(&fence, &shed_ai::fence::hook_command(&shed, &state, &inside), &config.fence_domains, now);
+    let note = shed_ai::fence::note(&fence, now, |t| format!("{t} (Unix time)"));
+    std::fs::write(&state, serde_json::to_string_pretty(&fence)?)?;
+    println!("{}", serde_json::json!({"settings": settings, "note": note, "sandboxed": fence.sandboxed, "checked_with": shed_ai::fence::CHECKED_WITH}));
+    Ok(())
 }
 
 fn main() -> anyhow::Result<()> {
@@ -518,6 +608,8 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Log { scope, count, tag, query }) => logbook::print_log(&scope, count, tag.as_deref(), query.as_deref()),
         #[cfg(feature = "tui")]
         Some(Command::Tui { bench }) => shed_tui::run(bench.map_or(ShowTarget::Shed, |name| ShowTarget::Load { name })),
+        Some(Command::Hook { action: HookAction::Fence { state, inside } }) => fence_hook(&state, &inside),
+        Some(Command::Hook { action: HookAction::FenceSettings { folder, state, add_dir, read, write } }) => fence_settings(folder, state, add_dir, read, write),
         Some(Command::Hook { action: HookAction::Walk { scope, pos, prefix } }) => {
             // The hook treats any failure as "nothing to show".
             match logbook::hook_walk(&scope, pos, &prefix) {

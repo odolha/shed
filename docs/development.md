@@ -111,7 +111,40 @@ cargo clippy --workspace --all-targets
 - Some window code is tested headless with GPUI's test platform
   (`#[gpui::test]`): text layout and selection, scrollbars, the usage bars, a
   bench window drawing the limits when they arrive. `KeeperConn::detached()`
-  stands in for the keeper there.
+  stands in for the keeper there (`KeeperConn::with_closer` with a channel
+  when a test reads what the view sent, as `ai_fence.rs` does).
+- The AI tabs' fence (`shed_ai::fence`): unit tests for the policy (inside,
+  outside, links and `..`, grants and their end, the hook's input and
+  output, the settings' shape); `crates/shed-app/tests/ai_fence.rs` runs the
+  keeper with a stand-in `claude` and runs the hook command from the
+  settings it was started with, as Claude Code would.
+
+### The fence against the real Claude Code
+
+The fence's settings keys, the hook's input and output and the sandbox's
+behaviour were checked against Claude Code 2.1.339
+(`shed_ai::fence::CHECKED_WITH`). To check them against the Claude Code
+installed now (after it updates, say):
+
+```sh
+tools/fence-check.sh            # offline: a made-up home folder in /tmp, a stand-in API on localhost
+tools/fence-check.sh --real     # the real Claude, your account (a few small requests; CLAUDE_MODEL, haiku by default)
+SHED=target/agent/debug/shed CLAUDE=~/.local/share/claude/versions/X tools/fence-check.sh --keep
+```
+
+It makes a project and a sibling holding a secret, asks `shed hook
+fence-settings` (hidden) for what a fenced tab would start Claude Code with,
+runs `claude -p` with it, has it try to read and write the sibling (Read and
+Write tools, `cat`, a search of the home folder, `dangerouslyDisableSandbox`)
+and to work in its project and a cache, then again with the sibling granted
+for reading, and prints `ok`/`FAIL` for each with what came back. Offline,
+`tools/fence-check/fake_api.py` plays the Anthropic API on localhost and makes
+exactly those tool calls (no account, nothing leaves the computer; auto
+mode's classifier needs the real API, so it runs in `acceptEdits`); `--real`
+asks the real Claude to make them, in a folder it makes in your home folder
+and deletes after. Shell commands are sandboxed only where the sandbox can
+run (on Linux: `bwrap` and `socat` on the PATH); without it the script says
+so and checks the hook's look at commands instead.
 
 ### API types
 

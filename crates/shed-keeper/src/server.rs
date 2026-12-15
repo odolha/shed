@@ -428,6 +428,8 @@ impl Keeper {
         let autosave = tokio::spawn(self.clone().autosave_loop());
         let ai_flush = tokio::spawn(self.clone().ai_flush_loop());
         let link = tokio::spawn(self.clone().link_loop());
+        // Grants beyond AI tabs' fences never outlive the keeper.
+        let _ = std::fs::remove_dir_all(self.fence_dir());
         let browser = tokio::spawn(self.clone().browser_loop());
         let spend = tokio::spawn(self.clone().spend_loop());
         loop {
@@ -854,6 +856,7 @@ impl Keeper {
             ClientMsg::AiQueued { tab, index, text, send } => self.ai_queued(client, tab, index as usize, text, send),
             ClientMsg::AiEdit { tab, entry, text, images } => self.ai_edit(client, tab, entry as usize, text, images),
             ClientMsg::AiRevert { tab, entry, files } => self.ai_revert(client, tab, entry as usize, files),
+            ClientMsg::AiChange { tab, change: shed_proto::AiChange::Grant { path, write, duration } } => self.ai_grant(client, tab, path, write, duration),
             ClientMsg::AiChange { tab, change } => {
                 let spend = matches!(change, shed_proto::AiChange::Spend(_) | shed_proto::AiChange::ResumeAgents(_));
                 self.ai_change(tab, change);

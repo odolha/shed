@@ -180,6 +180,8 @@ mod review;
 mod ask;
 #[path = "ai_remote.rs"]
 mod remote;
+#[path = "ai_fence.rs"]
+mod fence;
 
 /// After a model's name, Claude Code's choice of its 1M-token context.
 const LARGE_CONTEXT: &str = "[1m]";
@@ -286,6 +288,8 @@ pub struct AiView {
     uploading: usize,
     /// Why attaching did not work, above the prompt.
     attach_problem: Option<String>,
+    /// The Grant Access form, while open (`ai_fence.rs`).
+    grant: Option<fence::GrantForm>,
     filter: Entity<LineEditor>,
     sessions_scroll: UniformListScrollHandle,
     /// The conversation's and the sessions' scrollbars.
@@ -528,6 +532,7 @@ impl AiView {
             remote_pictures: HashMap::new(),
             uploading: 0,
             attach_problem: None,
+            grant: None,
             conversation_bar: Default::default(),
             sessions_bar: Default::default(),
             completion: None,
@@ -968,6 +973,11 @@ impl AiView {
             } else {
                 menu::item("Connect to the Browser", |this: &mut Self, _, _| this.set_browser(true)).icon("globe")
             },
+            if self.ai.fenced() {
+                menu::item("Grant Access…", |this: &mut Self, _, cx| this.open_grant(cx)).icon("folder")
+            } else {
+                menu::item("Fence It", |this: &mut Self, _, _| this.set_fence(Some(true))).icon("private")
+            },
             menu::item("Attach Files…", |this: &mut Self, _, cx| this.attach(false, cx)).icon("paperclip"),
             menu::item("Attach a Folder…", |this: &mut Self, _, cx| this.attach(true, cx)).icon("folder"),
             menu::item("Insert a File's Text…", |this: &mut Self, _, cx| this.insert_file(cx)).icon("file"),
@@ -1007,8 +1017,10 @@ impl AiView {
             return Some(Duration::from_secs(5));
         }
         // In minutes, the rest: runs going on for long (a server in the
-        // background), timers further off. Nothing to count: no drawing.
-        (self.running || self.status.timers.iter().any(|t| counted(&t))).then_some(Duration::from_secs(30))
+        // background), timers further off, grants beyond the fence counting
+        // down. Nothing to count: no drawing.
+        let grants = self.ai.fenced() && self.ai.grants.iter().any(|g| g.until.is_some_and(|u| u > now));
+        (self.running || grants || self.status.timers.iter().any(|t| counted(&t))).then_some(Duration::from_secs(30))
     }
 
     /// The mark of something running: turning while Claude works, still
@@ -3947,6 +3959,18 @@ impl AiView {
                 let entries = this.mode_menu();
                 this.open_menu(e.position, entries, cx);
             })))
+            // The fence: "Fenced", or a dim "Not fenced"; its menu grants access.
+            .child(
+                chip("ai-fence", self.fence_label().into())
+                    .debug_selector(|| "ai-fence".into())
+                    .when(!self.ai.fenced(), |d| d.text_color(hsla_alpha(ui.text_dim, 0.6)))
+                    .when(self.ai.fenced() && !self.ai.sandbox, |d| d.text_color(hsla(ui.ink(Rgb::hex(0xC69026)))))
+                    .tooltip(menu::tooltip_text(self.fence_tip()))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        let entries = this.fence_menu();
+                        this.open_menu(e.position, entries, cx);
+                    })),
+            )
             .child(
                 div()
                     .id("ai-more")
@@ -4827,6 +4851,8 @@ impl Render for AiView {
                         d.children(self.render_held(&ui, cx))
                             .children(self.render_stopped_agents(&ui, cx))
                             .children(self.render_browser(&ui, cx))
+                            .children(self.render_grants(&ui, cx))
+                            .children(self.render_grant_form(&ui, cx))
                             .children(self.render_extras(&ui, cx))
                             .children(self.render_completion(&ui, cx))
                             .children(self.render_attachments(&ui, cx))

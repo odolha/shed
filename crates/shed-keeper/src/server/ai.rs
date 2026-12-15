@@ -62,8 +62,13 @@ pub(super) struct AiRt {
     pending: HashMap<String, Value>,
     /// Dropping this stops the process.
     _kill: Option<oneshot::Sender<()>>,
-    /// The folders and effort the process was started with: a change needs a new one.
-    started_with: (Vec<PathBuf>, Option<String>),
+    /// The folders, effort and fence the process was started with: a
+    /// change needs a new one.
+    started_with: StartKey,
+    /// The fence got narrower since it started (access taken back, the
+    /// fence turned on): it starts again as soon as Claude is idle, even
+    /// with work going on in the background.
+    narrowed: bool,
     next_request: u64,
     /// The end of what it wrote to stderr, to show if it fails.
     stderr: Arc<std::sync::Mutex<String>>,
@@ -175,7 +180,8 @@ impl AiRt {
             models: Vec::new(),
             pending: HashMap::new(),
             _kill: None,
-            started_with: (Vec::new(), None),
+            started_with: StartKey::default(),
+            narrowed: false,
             next_request: 0,
             stderr: Arc::default(),
             resume_at: None,
@@ -223,6 +229,106 @@ impl AiRt {
         self.pending.clear();
         self.transcript.stopped();
     }
+}
+
+/// What Claude Code is started with that it cannot change while it runs:
+/// the extra folders, the effort, and the fence (its settings and what
+/// Claude is told of it).
+type StartKey = (Vec<PathBuf>, Option<String>, String);
+
+/// A fenced tab's start: the fence (as the hook reads it), Claude Code's
+/// settings for it, and what Claude is told.
+struct FenceStart {
+    fence: shed_ai::fence::Fence,
+    settings: Value,
+    note: String,
+}
+
+/// A time as the clock here reads it: `15:30`, or `12 Nov 15:30` another day.
+pub(super) fn clock(secs: u64) -> String {
+    let local = |t: u64| {
+        let t = t as libc::time_t;
+        // SAFETY: localtime_r fills the struct from `t` and touches nothing else.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::localtime_r(&t, &mut tm) };
+        tm
+    };
+    let (tm, today) = (local(secs), local(unix_now()));
+    let time = format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
+    if (tm.tm_year, tm.tm_yday) == (today.tm_year, today.tm_yday) {
+        return time;
+    }
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!("{} {} {time}", tm.tm_mday, MONTHS[tm.tm_mon.clamp(0, 11) as usize])
+}
+
+/// How long a grant lasts, as notices say it.
+fn grant_span(g: &shed_model::AccessGrant) -> String {
+    match g.until {
+        Some(u) => format!("until {}", clock(u)),
+        None if g.this_session => "for this conversation".into(),
+        None => "until you take it back".into(),
+    }
+}
+
+/// What changed in a tab's fence, for the conversation's notices: the
+/// notices, whether the fence got narrower, and whether write access was
+/// taken back (a turn under way stops for it).
+fn fence_changes(old: &AiTab, new: &AiTab, default: bool, now: u64) -> (Vec<String>, bool, bool) {
+    let (was, is) = (old.fence.unwrap_or(default), new.fence.unwrap_or(default));
+    let mut notices = Vec::new();
+    let mut narrowed = false;
+    let mut write_gone = false;
+    if was != is {
+        if is {
+            notices.push("Fence on: Claude Code starts again kept to this tab's folders, once this turn is over".to_string());
+            narrowed = true;
+        } else {
+            notices.push("Fence off: Claude may read and change files anywhere you can, from its next start".to_string());
+        }
+    }
+    for g in &new.grants {
+        if !old.grants.iter().any(|o| o == g) {
+            let what = if g.write { "read and change" } else { "read" };
+            notices.push(format!("Access granted: Claude may {what} {} {}", g.path.display(), grant_span(g)));
+        }
+    }
+    for g in &old.grants {
+        if new.grants.iter().any(|n| n.path == g.path) {
+            continue;
+        }
+        narrowed = true;
+        write_gone |= g.write;
+        if g.until.is_some_and(|u| u <= now) {
+            notices.push(format!("Access over: {} (it was {})", g.path.display(), grant_span(g)));
+        } else {
+            notices.push(format!("Access taken back: {}", g.path.display()));
+        }
+    }
+    (notices, narrowed, write_gone)
+}
+
+/// Puts shed.toml's `[ai] fence` and whether the sandbox can run here in
+/// every AI tab (`fence_default`, `sandbox`), for clients to show; whether
+/// any changed.
+fn fence_defaults(st: &mut State) -> bool {
+    let (default, sandbox) = (st.config.ai.fence, shed_ai::fence::sandbox_available());
+    let mut changed = false;
+    for t in st.tree.benches.iter_mut().flat_map(|b| &mut b.tabs) {
+        if let TabKind::Ai(ai) = &mut t.kind
+            && (ai.fence_default, ai.sandbox) != (default, sandbox)
+        {
+            (ai.fence_default, ai.sandbox) = (default, sandbox);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The tab's extra folders or effort changed: Claude Code starts again
+/// between turns even with work going on in the background, as before.
+fn rt_folders_changed(old: &AiTab, new: &AiTab) -> bool {
+    (&old.add_dirs, &old.effort) != (&new.add_dirs, &new.effort)
 }
 
 /// Steps of a running agent sent with each change of it: its latest only
@@ -458,6 +564,143 @@ impl Keeper {
         self.cfg.state_dir.join("ai-pictures")
     }
 
+    /// Where fenced tabs' files are: the fence each one's hook reads, and
+    /// Claude Code's settings. Under the state folder, hidden from Claude
+    /// (in the home folder, and denied by the fence itself), never in the
+    /// runtime folder, which may be a temporary one Claude can write in.
+    /// Emptied as the keeper starts: grants never outlive it.
+    pub(super) fn fence_dir(&self) -> PathBuf {
+        self.cfg.state_dir.join("ai-fence")
+    }
+
+    /// A fenced tab's fence as it is now, with Claude Code's settings for
+    /// it and what Claude is told; `None` when the tab is not fenced.
+    fn fence_start(&self, st: &State, tab: TabId, ai: &AiTab, now: u64) -> Option<FenceStart> {
+        if !ai.fence.unwrap_or(st.config.ai.fence) {
+            return None;
+        }
+        use shed_ai::fence::{Fence, Inputs};
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| self.cfg.home.clone());
+        let mut hidden = vec![self.fence_dir()];
+        // Shed's runtime folder: the keeper's socket, the shells' files.
+        hidden.extend(self.cfg.socket.parent().map(PathBuf::from));
+        let cfg = &st.config.ai;
+        let fence = Fence::of(&Inputs {
+            folder: &ai.folder,
+            add_dirs: &ai.add_dirs,
+            grants: &ai.grants,
+            write_also: &cfg.fence_write_also,
+            read_also: &cfg.fence_read_also,
+            home: &home,
+            claude_dir: &shed_ai::sessions::claude_dir(),
+            hidden: &hidden,
+            temp: &shed_ai::fence::temp_dirs(),
+            sandboxed: shed_ai::fence::sandbox_available(),
+            now,
+        });
+        let state = self.fence_dir().join(format!("{tab}.json"));
+        let mut inside = vec![ai.folder.clone()];
+        inside.extend(ai.add_dirs.iter().cloned());
+        // (No `shed` next to the keeper: the one on the PATH. Not there at
+        // all, the hook fails, and Claude Code then refuses the call.)
+        let shed = self.cfg.shed_bin.clone().unwrap_or_else(|| PathBuf::from("shed"));
+        let hook = shed_ai::fence::hook_command(&shed, &state, &inside);
+        let settings = shed_ai::fence::settings(&fence, &hook, &cfg.fence_domains, now);
+        let note = shed_ai::fence::note(&fence, now, clock);
+        Some(FenceStart { fence, settings, note })
+    }
+
+    /// The part of a start key the fence makes: Claude Code's settings and
+    /// the grants Claude is told of (not the note's words, whose times read
+    /// differently from one day to the next).
+    fn fence_key(fence: &Option<FenceStart>) -> String {
+        let Some(f) = fence else { return String::new() };
+        let grants: Vec<_> = f.fence.roots.iter().filter(|r| r.kind == shed_ai::fence::RootKind::Grant).map(|r| (&r.path, r.level, r.until)).collect();
+        format!("{}\n{grants:?}", f.settings)
+    }
+
+    /// What Claude Code would be started with for the tab now.
+    fn start_key(&self, st: &State, tab: TabId) -> Option<StartKey> {
+        let ai = ai_tab(st, tab)?;
+        let fence = self.fence_start(st, tab, &ai, unix_now());
+        Some((ai.add_dirs.clone(), ai.effort.clone(), Self::fence_key(&fence)))
+    }
+
+    /// Writes a tab's fence for its hook (at once: a grant given or taken
+    /// back holds for the file tools from now on) and, as it starts,
+    /// Claude Code's settings; the settings' file.
+    fn write_fence(&self, tab: TabId, fence: &shed_ai::fence::Fence, settings: Option<&Value>) -> std::io::Result<PathBuf> {
+        let dir = self.fence_dir();
+        std::fs::create_dir_all(&dir)?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let text = serde_json::to_string_pretty(fence).map_err(std::io::Error::other)?;
+        shed_model::paths::write_whole(&dir.join(format!("{tab}.json")), text)?;
+        let file = dir.join(format!("{tab}-settings.json"));
+        if let Some(settings) = settings {
+            let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
+            shed_model::paths::write_whole(&file, text)?;
+        }
+        Ok(file)
+    }
+
+    /// Claude Code starts again (with the next message) when what it runs
+    /// with changed: between turns only, and while work goes on in the
+    /// background only when the fence got narrower or `force` (folders,
+    /// effort). Whether it was stopped.
+    fn ai_restart_if_due(&self, st: &mut State, tab: TabId, force: bool) -> bool {
+        // (Cheap things first: this runs on every change of a tab.)
+        let due = |rt: &AiRt| rt.input.is_some() && rt.transcript.status.state == AiState::Idle && (rt.narrowed || force || !rt.transcript.has_work());
+        if !st.ai.get(&tab).is_some_and(due) {
+            return false;
+        }
+        let Some(wanted) = self.start_key(st, tab) else { return false };
+        let Some(rt) = st.ai.get_mut(&tab) else { return false };
+        if rt.started_with == wanted {
+            return false;
+        }
+        info!(%tab, narrowed = rt.narrowed, "Claude Code starts again with its new folders, effort or fence");
+        rt.stop();
+        true
+    }
+
+    /// Gives a fenced tab access to `path` beyond its fence, for a while
+    /// (`AiChange::Grant`): the path made absolute and resolved, at most
+    /// `AiTab::GRANTS_MAX` at a time, the same path's grant replaced.
+    pub(super) fn ai_grant(&self, client: ClientId, tab: TabId, path: PathBuf, write: bool, duration: shed_model::GrantFor) {
+        let path = shed_save::expand_home(&path.to_string_lossy());
+        let err = |e: String| self.lock().send(client, KeeperMsg::Error(e));
+        if !path.is_absolute() || !path.exists() {
+            return err(format!("{} is not there", path.display()));
+        }
+        let path = shed_ai::fence::lenient(&path);
+        let now = unix_now();
+        {
+            let st = self.lock();
+            let Some(ai) = ai_tab(&st, tab) else { return };
+            if !ai.fence.unwrap_or(st.config.ai.fence) {
+                return st.send(client, KeeperMsg::Error("This tab is not fenced: Claude can already go anywhere you can".into()));
+            }
+            if !ai.grants.iter().any(|g| g.path == path) && ai.active_grants(now).count() >= AiTab::GRANTS_MAX {
+                return st.send(client, KeeperMsg::Error(format!("At most {} grants at a time: take one back first", AiTab::GRANTS_MAX)));
+            }
+        }
+        let (until, this_session) = match duration {
+            // (A day at most: longer is "until you take it back".)
+            shed_model::GrantFor::Minutes(m) => (Some(now + u64::from(m.clamp(1, 24 * 60)) * 60), false),
+            shed_model::GrantFor::Session => (None, true),
+            shed_model::GrantFor::UntilRevoked => (None, false),
+        };
+        info!(%tab, path = %path.display(), write, ?until, this_session, "access granted beyond the fence");
+        let grant = shed_model::AccessGrant { path, write, until, this_session, at: now };
+        self.ai_edit_tab(tab, |ai| {
+            ai.grants.retain(|g| g.path != grant.path && g.active(now));
+            ai.grants.push(grant);
+        });
+    }
+
     /// A tab's conversation as its saved session has it (a new one if none).
     /// A fork not started yet reads the session it copies, as no session of
     /// its own.
@@ -654,6 +897,9 @@ impl Keeper {
         if self.ai_rt(st, tab).is_none() {
             return;
         }
+        // A message starts a turn: Claude Code first starts again if what it
+        // runs with changed (and nothing in the background holds it).
+        self.ai_restart_if_due(st, tab, false);
         if st.ai[&tab].input.is_none()
             && let Err(e) = self.ai_spawn(st, tab)
         {
@@ -860,9 +1106,22 @@ impl Keeper {
         // Claude in Chrome only as Shed adds it (`browser_servers`), for the
         // one tab connected to the browser, even where it is on by default.
         cmd.arg("--no-chrome");
+        // Fenced: Claude Code's settings for it (the sandbox, the hook) and
+        // what Claude is told; folders granted for writing work as added
+        // ones, so Claude Code's own permissions let it change them.
+        let now = unix_now();
+        let fence = self.fence_start(st, tab, &ai, now);
+        if let Some(f) = &fence {
+            let settings = self.write_fence(tab, &f.fence, Some(&f.settings))?;
+            cmd.arg("--settings").arg(settings);
+            cmd.arg("--append-system-prompt").arg(&f.note);
+            for g in ai.active_grants(now).filter(|g| g.write && g.path.is_dir()) {
+                cmd.arg("--add-dir").arg(&g.path);
+            }
+        }
         cmd.current_dir(&ai.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut child = cmd.spawn()?;
-        info!(?tab, folder = %ai.folder.display(), "Claude Code started");
+        info!(?tab, folder = %ai.folder.display(), fenced = fence.is_some(), "Claude Code started");
         let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
@@ -874,7 +1133,8 @@ impl Keeper {
         let generation = rt.generation;
         rt.input = Some(tx);
         rt._kill = Some(kill_tx);
-        rt.started_with = (ai.add_dirs.clone(), ai.effort.clone());
+        rt.started_with = (ai.add_dirs.clone(), ai.effort.clone(), Self::fence_key(&fence));
+        rt.narrowed = false;
         // A fork (or an edit of one not started yet) is noted as one.
         let fork_kept = rt.fork_kept.take();
         rt.copy_of = copy_from.map(|from| CopyOf { from, fork: fork.cloned().or(fork_kept) });
@@ -1010,6 +1270,9 @@ impl Keeper {
             if let Some(rt) = st.ai.get_mut(&tab) {
                 rt.allow_over = false;
             }
+            // Between turns: what changed meanwhile (a grant, the fence,
+            // folders) takes effect with a new start.
+            self.ai_restart_if_due(&mut st, tab, false);
             if !held(&st, tab) {
                 self.send_next_waiting(&mut st, tab);
             }
@@ -1063,7 +1326,7 @@ impl Keeper {
         let limits = st.ai_limits;
         let default = st.config.ai.spend();
         let resume_default = st.config.ai.stop_resume_agents;
-        let mut tree_changed = false;
+        let mut tree_changed = fence_defaults(st);
         let mut holds = Vec::new();
         let mut freed = Vec::new();
         let mut waiting = Vec::new();
@@ -1251,6 +1514,9 @@ impl Keeper {
             }
             if n.is_multiple_of(4) {
                 self.ai_check_spend(&mut st);
+            } else if fence_defaults(&mut st) {
+                // (A tab opened or loaded since shows its fence soon.)
+                st.broadcast_tree();
             }
             n = n.wrapping_add(1);
         }
@@ -1357,7 +1623,18 @@ impl Keeper {
             other => (other, None, None),
         };
         ai.activity = AiActivity::Idle;
+        // Access given for the conversation shown goes with it.
+        let session_grants = ai.grants.iter().any(|g| g.this_session);
+        ai.grants.retain(|g| !g.this_session);
         let ai = ai.clone();
+        if session_grants {
+            info!(?tab, "access given for the conversation taken back: another one is shown");
+            if let Some(f) = self.fence_start(&st, tab, &ai, unix_now())
+                && let Err(e) = self.write_fence(tab, &f.fence, None)
+            {
+                warn!(%tab, "cannot write the fence for the hook: {e}");
+            }
+        }
         if let Some(mut rt) = st.ai.remove(&tab) {
             if rt.has_work() {
                 info!(?tab, session = ?rt.transcript.status.session, "Claude Code goes on in the background");
@@ -1503,12 +1780,22 @@ impl Keeper {
     }
 
     /// Lets go of the browser for AI tabs connected longer than `[ai]
-    /// browser_minutes` (checked every few seconds).
+    /// browser_minutes`, and takes back grants beyond the fence whose time
+    /// is up (checked every few seconds; the hook holds a grant's end to
+    /// the second by itself).
     pub(crate) async fn browser_loop(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tick.tick().await;
             let now = unix_now();
+            let over: Vec<TabId> = {
+                let st = self.lock();
+                st.tree.benches.iter().flat_map(|b| &b.tabs).filter(|t| t.ai_info().is_some_and(|a| a.grants.iter().any(|g| !g.active(now)))).map(|t| t.id).collect()
+            };
+            for tab in over {
+                info!(%tab, "access beyond the fence is over");
+                self.ai_edit_tab(tab, |ai| ai.grants.retain(|g| g.active(now)));
+            }
             let expired: Vec<TabId> = {
                 let st = self.lock();
                 st.tree
@@ -1544,6 +1831,7 @@ impl Keeper {
             ai.asked = new.asked;
             ai.review_closed = new.review_closed;
             ai.browser = new.browser;
+            ai.fence = new.fence;
         });
     }
 
@@ -1638,6 +1926,10 @@ impl Keeper {
                 }
                 ai.review_closed = keys;
             }
+            AiChange::Fence(on) => ai.fence = on,
+            // (Given through `ai_grant`, which checks the path first.)
+            AiChange::Grant { .. } => {}
+            AiChange::Revoke { path } => ai.grants.retain(|g| g.path != path),
         });
     }
 
@@ -1699,12 +1991,41 @@ impl Keeper {
             if ai.browser != old.browser {
                 rt.control(browser_servers(ai.browser));
             }
-            // Folders and effort are fixed when it starts: the next prompt starts it again.
-            if rt.started_with != (ai.add_dirs.clone(), ai.effort.clone()) && rt.transcript.status.state == AiState::Idle {
-                rt.stop();
+        }
+        // The fence: its file for the hook at once (file tools follow it
+        // from now on), notices in the conversation, and Claude Code started
+        // again for the rest (its sandbox, what Claude is told).
+        let now = unix_now();
+        let default = st.config.ai.fence;
+        let (notices, narrowed, write_gone) = fence_changes(&old, &ai, default, now);
+        if (old.grants != ai.grants || old.fence != ai.fence)
+            && let Some(f) = self.fence_start(&st, tab, &ai, now)
+            && let Err(e) = self.write_fence(tab, &f.fence, None)
+        {
+            warn!(%tab, "cannot write the fence for the hook: {e}");
+        }
+        if let Some(rt) = st.ai.get_mut(&tab) {
+            rt.narrowed |= narrowed;
+            let busy = rt.input.is_some() && rt.transcript.status.state != AiState::Idle;
+            for n in &notices {
+                rt.transcript.notice(n.clone(), false);
+            }
+            // Write access taken back mid-turn: commands could still change
+            // files there until Claude Code starts again, so the turn stops
+            // (as Stop does); read access waits for the turn's end.
+            if write_gone && busy && ai.fence.unwrap_or(default) {
+                rt.control(json!({"subtype": "interrupt"}));
+                rt.transcript.notice("Stopped: write access was taken back while Claude worked; send a message to go on", false);
             }
         }
+        // Folders, effort and the fence are fixed when it starts: it starts
+        // again with the next prompt.
+        let force = rt_folders_changed(&old, &ai);
+        self.ai_restart_if_due(&mut st, tab, force);
         drop(st);
+        if !notices.is_empty() {
+            self.ai_dirty.notify_one();
+        }
         self.save_soon.notify_one();
     }
 
@@ -1850,6 +2171,32 @@ impl Keeper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the conversation is told as the fence changes, and what the
+    /// keeper does about it.
+    #[test]
+    fn fence_changes_are_noticed() {
+        let grant = |path: &str, write: bool, until: Option<u64>| shed_model::AccessGrant { path: path.into(), write, until, this_session: false, at: 1 };
+        let tab = |grants: Vec<shed_model::AccessGrant>, fence: Option<bool>| AiTab { grants, fence, ..Default::default() };
+        // Given for reading until a time.
+        let (n, narrowed, write_gone) = fence_changes(&tab(vec![], None), &tab(vec![grant("/w/other", false, Some(100))], None), true, 50);
+        assert_eq!(n.len(), 1);
+        assert!(n[0].starts_with("Access granted: Claude may read /w/other until "), "{n:?}");
+        assert!(!narrowed && !write_gone);
+        // Its time up: over; taken back before: taken back. Write access gone stops a turn.
+        let (n, narrowed, write_gone) = fence_changes(&tab(vec![grant("/w/other", true, Some(100))], None), &tab(vec![], None), true, 100);
+        assert!(n[0].starts_with("Access over: /w/other (it was until "), "{n:?}");
+        assert!(narrowed && write_gone);
+        let (n, _, write_gone) = fence_changes(&tab(vec![grant("/w/other", false, None)], None), &tab(vec![], None), true, 100);
+        assert_eq!(n, ["Access taken back: /w/other"]);
+        assert!(!write_gone, "read access waits for the turn's end");
+        // The fence turned on narrows; off does not.
+        let (n, narrowed, _) = fence_changes(&tab(vec![], Some(false)), &tab(vec![], None), true, 0);
+        assert!(n[0].starts_with("Fence on") && narrowed);
+        let (n, narrowed, _) = fence_changes(&tab(vec![], None), &tab(vec![], Some(false)), true, 0);
+        assert!(n[0].starts_with("Fence off") && !narrowed);
+        assert!(fence_changes(&tab(vec![], None), &tab(vec![], Some(true)), true, 0).0.is_empty(), "the same as shed.toml's: nothing changes");
+    }
 
     /// A running agent goes out with its latest steps; the keeper keeps all.
     #[test]

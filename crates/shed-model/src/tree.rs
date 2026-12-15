@@ -417,6 +417,70 @@ pub struct AiTab {
     /// saved with the bench, the session's first turns and the last
     /// `SNAPSHOTS_KEPT`.
     pub snapshots: Vec<TurnSnapshot>,
+    /// The fence: Claude Code reads and changes only the tab's folders
+    /// (and what builds need), the rest of the home folder hidden
+    /// (`shed_ai::fence`); `None`: as shed.toml says (`[ai] fence`).
+    pub fence: Option<bool>,
+    /// shed.toml's `[ai] fence`, which `fence: None` follows. Set by the
+    /// keeper only, never saved.
+    pub fence_default: bool,
+    /// Claude Code's sandbox can run here (on Linux it needs bubblewrap
+    /// and socat), so the fence holds for shell commands too. Set by the
+    /// keeper only, never saved.
+    pub sandbox: bool,
+    /// Access given beyond the fence for a while, oldest first. Set by the
+    /// keeper only (asked with `AiChange::Grant`), never saved: a restart
+    /// of Shed takes them back.
+    pub grants: Vec<AccessGrant>,
+}
+
+/// Access to a folder beyond an AI tab's fence, given by hand for a while.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AccessGrant {
+    /// The folder (or file), as the keeper resolved it.
+    pub path: PathBuf,
+    /// Read and write; else read only.
+    pub write: bool,
+    /// Until when (Unix seconds); `None`: until the conversation changes
+    /// (`this_session`) or the user takes it back.
+    pub until: Option<u64>,
+    /// Until the tab shows another conversation, or closes.
+    pub this_session: bool,
+    /// When it was given (Unix seconds).
+    pub at: u64,
+}
+
+impl AccessGrant {
+    /// Still in force at `now`.
+    pub fn active(&self, now: u64) -> bool {
+        self.until.is_none_or(|u| u > now)
+    }
+}
+
+/// How long access beyond the fence lasts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GrantFor {
+    Minutes(u32),
+    /// Until the tab shows another conversation, or closes.
+    Session,
+    /// Until taken back by hand (or Shed restarts).
+    UntilRevoked,
+}
+
+impl AiTab {
+    /// At most this many grants beyond the fence at a time.
+    pub const GRANTS_MAX: usize = 8;
+
+    /// The tab is fenced: its own setting, else shed.toml's.
+    pub fn fenced(&self) -> bool {
+        self.fence.unwrap_or(self.fence_default)
+    }
+
+    /// The grants still in force at `now`.
+    pub fn active_grants(&self, now: u64) -> impl Iterator<Item = &AccessGrant> {
+        self.grants.iter().filter(move |g| g.active(now))
+    }
 }
 
 impl AiTab {
@@ -845,6 +909,10 @@ impl Tab {
                 spend: a.spend,
                 resume_agents: a.resume_agents,
                 resume_agents_default: a.resume_agents_default,
+                // The fence as it was set; grants beyond it are the tab's own.
+                fence: a.fence,
+                fence_default: a.fence_default,
+                sandbox: a.sandbox,
                 // An unstarted fork's copy forks the same session.
                 fork_of: a.session.clone().or_else(|| a.fork_of.clone()),
                 // Its turns, copied with it, are reviewed from the same places.

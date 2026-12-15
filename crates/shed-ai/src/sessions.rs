@@ -193,8 +193,9 @@ struct Record {
     timestamp: Option<String>,
 }
 
-/// Where Claude Code keeps its settings and sessions.
-fn claude_dir() -> PathBuf {
+/// Where Claude Code keeps its settings and sessions: `CLAUDE_CONFIG_DIR`,
+/// else `~/.claude`.
+pub fn claude_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         return dir.into();
     }
