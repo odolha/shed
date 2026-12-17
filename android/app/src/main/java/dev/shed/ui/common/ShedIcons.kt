@@ -19,6 +19,15 @@ object ShedIcons {
     /** The parking sign struck through (`park-off.svg`): Unpark, "Hide parked benches". */
     val ParkOff: ImageVector by lazy { stroked("ParkOff", "$SIGN M3,3L21,21") }
 
+    private const val SUITE_BACK = "M8,9V6a2,2 0,0 1,2 -2h9a2,2 0,0 1,2 2v7a2,2 0,0 1,-2 2h-3"
+    private const val SUITE_FRONT = "M5,9H14A2,2 0,0 1,16 11V18A2,2 0,0 1,14 20H5A2,2 0,0 1,3 18V11A2,2 0,0 1,5 9Z"
+
+    /** Two benches, one behind the other (`suite.svg`): a suite. */
+    val Suite: ImageVector by lazy { stroked("Suite", "$SUITE_FRONT M3,12.5H16 $SUITE_BACK") }
+
+    /** A suite with a tick (`suite-only.svg`): "This suite only". */
+    val SuiteOnly: ImageVector by lazy { stroked("SuiteOnly", "$SUITE_FRONT M6.5,14.75l2,2 4,-4 $SUITE_BACK") }
+
     private fun stroked(name: String, path: String): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
             .addPath(

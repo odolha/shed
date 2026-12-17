@@ -2196,7 +2196,12 @@ still work.
   Bench… and Park or Unpark (also in a bench's own menu). A parked bench is
   drawn quieter, with a **Parked** mark. The parking-sign button at the top is
   **Hide parked benches**: closed parked benches are left out (the workspace
-  says how many), running ones stay; the app keeps your choice. Pull the list
+  says how many), running ones stay; the app keeps your choice. A workspace
+  with [suites](#suites) has a row of chips for them: **All Benches** and
+  each suite, the current one ticked; tap one to switch to it (when that
+  closes running benches, the app names them and asks first). While a suite
+  is current, **This suite only**, left of **Hide parked benches**, leaves
+  out the closed benches not in it (kept by the app too). Pull the list
   down to connect again and see everything afresh.
 - **A bench**: its tabs in order, with tags; **New Tab** opens a terminal,
   project, AI or remote tab in a folder you pick (its full path shown, **..**

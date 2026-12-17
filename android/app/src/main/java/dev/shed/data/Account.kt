@@ -274,4 +274,9 @@ class Settings(private val prefs: SharedPreferences) {
     var hideParked: Boolean
         get() = prefs.getBoolean("hideParked", false)
         set(value) = prefs.edit { putBoolean("hideParked", value) }
+
+    /** "This suite only": while a workspace has a current suite, its list leaves out the benches outside it, unless they run. */
+    var suiteOnly: Boolean
+        get() = prefs.getBoolean("suiteOnly", false)
+        set(value) = prefs.edit { putBoolean("suiteOnly", value) }
 }

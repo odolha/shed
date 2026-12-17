@@ -79,6 +79,22 @@
         <item quantity="other">%1$d parked benches hidden</item>
     </plurals>
     <string name="workspaces_hide_parked">Hide parked benches</string>
+    <plurals name="workspace_outside_suite_hidden">
+        <item quantity="one">%1$d bench outside the suite hidden</item>
+        <item quantity="other">%1$d benches outside the suite hidden</item>
+    </plurals>
+    <string name="workspaces_suite_only">This suite only</string>
+    <string name="suite">Suite</string>
+    <string name="suite_all">All Benches</string>
+    <plurals name="suite_switch_title">
+        <item quantity="one">Close %1$d bench: %2$s?</item>
+        <item quantity="other">Close %1$d benches: %2$s?</item>
+    </plurals>
+    <string name="suite_switch_text">Each is saved, then what runs in it stops and its teardown runs; the suite’s closed benches open.</string>
+    <plurals name="suite_switch_confirm">
+        <item quantity="one">Close %1$d Bench and Switch</item>
+        <item quantity="other">Close %1$d Benches and Switch</item>
+    </plurals>
     <string name="limit_five_hour">5-hour limit</string>
     <string name="limit_week">Weekly limit</string>
     <string name="limit_resets">Resets %1$s · %2$s left</string>
