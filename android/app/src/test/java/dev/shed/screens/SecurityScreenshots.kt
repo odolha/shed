@@ -8,6 +8,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.navigation.compose.rememberNavController
 import com.github.takahirom.roborazzi.captureScreenRoboImage
@@ -97,7 +99,19 @@ class SecurityScreenshots {
                 ShedTheme(ThemeChoice.Dark) { DevicesScreen(rememberNavController()) }
             }
         }
-        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Old phone")).fetchSemanticsNodes().isNotEmpty() }
+        // The list comes over a real local HTTP server. This wait has failed
+        // now and then; when it does, say what the screen showed instead.
+        try {
+            // The answer comes on OkHttp's thread and goes on on the main
+            // looper, which Robolectric runs only when told: run it between looks.
+            compose.waitUntil(30_000) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                compose.onAllNodes(hasText("Old phone")).fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            val shown = runCatching { compose.onAllNodes(androidx.compose.ui.test.isRoot()).onFirst().printToString() }.getOrElse { "?" }
+            throw AssertionError("the devices never showed; the screen had: $shown; the fake nexus was asked: ${fake.asked}", e)
+        }
         compose.waitForIdle()
         captureScreenRoboImage(screenshot("devices-dark"))
     }

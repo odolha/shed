@@ -47,11 +47,15 @@ class FakeNexus(
     private val client = OkHttpClient()
     val session: Session
 
+    /** The HTTP paths asked for, in order (for a test's failure message). */
+    val asked: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+
     init {
         // Every connection (and a pull to refresh's next one) is welcomed alike.
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty().substringBefore('?')
+                asked.add(path)
                 if (path == "/api") return MockResponse().withWebSocketUpgrade(Listener())
                 val body = http(path.removePrefix("/api/v1")) ?: return MockResponse().setResponseCode(404).setBody("""{"code":"notFound","message":"no such route"}""")
                 return MockResponse().setHeader("Content-Type", "application/json").setBody(body)
