@@ -42,8 +42,15 @@ actions!(
         TabMenu,
         SearchEverywhere,
         LocateFile,
+        SwitchSuite,
     ]
 );
+
+/// Switches to the suite at this position (0-based), asking first as the
+/// switcher does.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = shed, no_json)]
+pub struct SwitchSuiteAt(pub usize);
 
 /// Activates the tab at this position (0-based).
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -97,6 +104,7 @@ pub const DEFAULT_KEYS: &[(&str, &str)] = &[
     ("ctrl-shift-m", "bookmarks"),
     ("super-space", "shed"),
     ("ctrl-shift-space", "shed"),
+    ("ctrl-alt-s", "switch_suite"),
     ("ctrl-1", "activate_tab_1"),
     ("ctrl-2", "activate_tab_2"),
     ("ctrl-3", "activate_tab_3"),
@@ -155,6 +163,7 @@ pub const MAC_KEYS: &[(&str, &str)] = &[
     ("cmd-shift-s", "setup"),
     ("cmd-shift-m", "bookmarks"),
     ("cmd-shift-space", "shed"),
+    ("cmd-alt-s", "switch_suite"),
     ("cmd-q", "quit"),
     ("cmd-1", "activate_tab_1"),
     ("cmd-2", "activate_tab_2"),
@@ -236,11 +245,16 @@ pub fn binding(key: &str, action: &str) -> Result<Option<KeyBinding>, String> {
         "shed" | "pegboard" => KeyBinding::new(key, ShowShed, w),
         // Closes Shed, as closing its window does (asking first).
         "quit" => KeyBinding::new(key, Quit, None),
+        // In any of Shed's windows: the Shed window comes forward with the
+        // suite switcher open, or switches (suite_1…9, unbound by default).
+        "switch_suite" => KeyBinding::new(key, SwitchSuite, None),
         _ => {
             if let Some(i) = numbered("activate_tab_") {
                 KeyBinding::new(key, ActivateTab(i), w)
             } else if let Some(i) = numbered("focus_bench_") {
                 KeyBinding::new(key, FocusBench(i), w)
+            } else if let Some(i) = numbered("suite_") {
+                KeyBinding::new(key, SwitchSuiteAt(i), None)
             } else {
                 return Err(format!("key {key:?}: unknown action {action:?}"));
             }
@@ -280,6 +294,8 @@ mod tests {
             assert!(matches!(binding(key, action), Ok(b) if b.is_some() == expected), "{key} = {action}");
         }
         assert!(matches!(binding("ctrl-alt-s", "search_everywhere"), Ok(Some(_))));
+        assert!(matches!(binding("ctrl-alt-1", "suite_1"), Ok(Some(_))));
+        assert!(binding("ctrl-alt-0", "suite_0").is_err());
     }
 
     #[test]

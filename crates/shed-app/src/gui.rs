@@ -88,6 +88,10 @@ pub fn run_app(target: ShowTarget) -> anyhow::Result<()> {
         .detach();
         let quitting = state.clone();
         cx.on_action(move |_: &actions::Quit, cx| quitting.update(cx, |state, cx| state.request_quit(cx)));
+        let suites = state.clone();
+        cx.on_action(move |_: &actions::SwitchSuite, cx| suites.update(cx, |state, cx| state.open_suite_switcher(cx)));
+        let suites = state.clone();
+        cx.on_action(move |a: &actions::SwitchSuiteAt, cx| suites.update(cx, |state, cx| state.switch_suite_at(a.0, cx)));
         #[cfg(target_os = "macos")]
         macos::install(state.clone(), cx);
         let receiving = state.clone();

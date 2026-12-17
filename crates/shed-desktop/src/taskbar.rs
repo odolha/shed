@@ -20,7 +20,9 @@
 //! "Sync pinned benches" (`[desktop] sync_pinned_benches`): Shed keeps the
 //! panel's bench launchers itself, as the shown workspace's active benches
 //! (and parked ones that run) in the Shed window's order (`wanted_pins`,
-//! `synced`, `Taskbar::sync`). Other pins are left as they are here too.
+//! `synced`, `Taskbar::sync`); with a suite current, the suite's benches in
+//! its order and then the other benches that run (`wanted_suite_pins`).
+//! Other pins are left as they are here too.
 //!
 //! Before the first change, the panel's settings are copied to
 //! `panel-backup/` in Shed's state folder (once; see `docs/user-guide.md` for
@@ -135,6 +137,15 @@ pub struct BenchPin {
 pub fn wanted_pins(benches: &[BenchPin]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     benches.iter().filter(|b| (!b.parked || b.running) && is_bench_pin(&b.pin) && seen.insert(b.pin.as_str())).map(|b| b.pin.clone()).collect()
+}
+
+/// The bench pins Shed keeps while a suite is current: the suite's benches
+/// in its order (parked ones too: they are in it on purpose), then each
+/// other bench that runs (`others`, in the Shed window's order); once each.
+pub fn wanted_suite_pins(suite: &[BenchPin], others: &[BenchPin]) -> Vec<String> {
+    let suite = suite.iter().map(|b| BenchPin { parked: false, ..b.clone() });
+    let running = others.iter().filter(|b| b.running).cloned();
+    wanted_pins(&suite.chain(running).collect::<Vec<_>>())
 }
 
 /// The panel's pins with Shed's bench pins made exactly `wanted`: they go
@@ -553,6 +564,26 @@ mod tests {
         assert!(wanted_pins(&[bp("old", true, false)]).is_empty());
         // Not a bench launcher: never.
         assert!(wanted_pins(&[BenchPin { pin: "firefox.desktop".into(), parked: false, running: true }]).is_empty());
+    }
+
+    #[test]
+    fn suite_pins_are_its_benches_in_its_order_then_others_running() {
+        // The suite: web, then a parked bench, then api (also running).
+        let suite = [bp("web", false, false), bp("old", true, false), bp("api", false, true)];
+        // The rest, in the window's order: one closed, two running (one parked).
+        let others = [bp("docs", false, false), bp("infra", true, true), bp("db", false, true), bp("web", false, true)];
+        assert_eq!(
+            wanted_suite_pins(&suite, &others),
+            s(&[
+                "dev.shed.bench.web.desktop",
+                "dev.shed.bench.old.desktop",
+                "dev.shed.bench.api.desktop",
+                "dev.shed.bench.infra.desktop",
+                "dev.shed.bench.db.desktop",
+            ]),
+            "the suite's order, parked ones included; then running others; once each; closed others left out"
+        );
+        assert!(wanted_suite_pins(&[], &[bp("docs", false, false)]).is_empty(), "an empty suite pins only what runs");
     }
 
     #[test]

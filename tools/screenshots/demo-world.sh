@@ -309,4 +309,7 @@ open(bench, "w").write(text[:at] + marks + text[at:])
 PY
 rm "$root/marks.toml"
 printf '\n[[links]]\nname = "local"\nurl = "http://localhost:5173"\n' >> "$root/xdg/data/shed/benches/board.toml"
+# Suites: the product's benches (current, so the Shed window names it) and ops.
+printf '[[suites]]\nname = "product"\nbenches = ["board", "api", "docs"]\n\n[[suites]]\nname = "ops"\nbenches = ["infra", "api"]\n' > "$root/xdg/data/shed/suites.toml"
+printf 'suite = "product"\nbenches = []\nopen = []\n' > "$root/xdg/data/shed/session.toml"
 echo "$root"

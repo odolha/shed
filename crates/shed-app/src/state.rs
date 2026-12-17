@@ -619,33 +619,38 @@ impl AppState {
         }
     }
 
-    /// The bench pins wanted now (`shed_desktop::taskbar::wanted_pins`),
-    /// with the identities of their benches, for their launchers.
+    /// The bench pins wanted now (`shed_desktop::taskbar::wanted_pins`, or
+    /// `wanted_suite_pins` with a suite current), with the identities of
+    /// their benches, for their launchers.
     fn pins_plan(&self, cx: &Context<Self>) -> (Vec<String>, Vec<Identity>) {
         let Some(data) = cx.try_global::<PegboardData>() else { return Default::default() };
         let listed = shed_client::pegboard::list(&self.tree, |_| true, &data.0.stored, &data.0.order, "");
-        let pins: Vec<shed_desktop::taskbar::BenchPin> = listed
-            .iter()
-            .map(|e| shed_desktop::taskbar::BenchPin {
-                pin: format!("{}.desktop", self.app_id(&e.bench.launcher)),
-                parked: e.bench.parked,
-                running: e.status != shed_client::pegboard::BenchStatus::Closed,
-            })
-            .collect();
-        let wanted = shed_desktop::taskbar::wanted_pins(&pins);
+        let pin_of = |e: &shed_client::pegboard::ListedBench| shed_desktop::taskbar::BenchPin {
+            pin: format!("{}.desktop", self.app_id(&e.bench.launcher)),
+            parked: e.bench.parked,
+            running: e.status != shed_client::pegboard::BenchStatus::Closed,
+        };
+        let wanted = match self.tree.current_suite() {
+            Some(suite) => {
+                let own: Vec<_> = suite.benches.iter().filter_map(|n| listed.iter().find(|e| &e.bench.name == n)).map(pin_of).collect();
+                let others: Vec<_> = listed.iter().filter(|e| !suite.has(&e.bench.name)).map(pin_of).collect();
+                shed_desktop::taskbar::wanted_suite_pins(&own, &others)
+            }
+            None => shed_desktop::taskbar::wanted_pins(&listed.iter().map(pin_of).collect::<Vec<_>>()),
+        };
         let badges = self.settings.icon_badges;
         let identities = listed
             .iter()
-            .zip(&pins)
-            .filter(|(_, p)| wanted.contains(&p.pin))
-            .map(|(e, _)| Identity::of(&e.bench, badges, self.launcher_marks.get(&e.bench.id).map(|m| m.0).unwrap_or_default()))
+            .filter(|e| wanted.contains(&pin_of(e).pin))
+            .map(|e| Identity::of(&e.bench, badges, self.launcher_marks.get(&e.bench.id).map(|m| m.0).unwrap_or_default()))
             .collect();
         (wanted, identities)
     }
 
     /// With `[desktop] sync_pinned_benches`, makes the panel's bench pins
     /// the shown workspace's active benches (and parked ones running), in
-    /// the Shed window's order, once what they come from has settled for a
+    /// the Shed window's order (with a suite current: its benches in its
+    /// order, then the others running), once what they come from has settled for a
     /// moment. Only a change to them writes, unless `force` (Sync Now).
     /// Another workspace's only with `taskbar_follows_workspace`; without,
     /// the panel keeps this PC's meanwhile.
@@ -1673,6 +1678,29 @@ impl AppState {
                 handle.update(cx, |shed, window, cx| shed.request_quit(window, cx)).ok();
             }
             None => self.quit_shed(cx),
+        }
+    }
+
+    /// Brings the Shed window forward with the suite switcher's menu open
+    /// (`switch_suite`).
+    pub fn open_suite_switcher(&mut self, cx: &mut Context<Self>) {
+        self.show_shed(cx);
+        // After this update: the board reads this state.
+        if let Some(handle) = self.shed_window {
+            cx.defer(move |cx| {
+                handle.update(cx, |shed, _, cx| shed.board().update(cx, |board, cx| board.open_suite_menu_by_key(cx))).ok();
+            });
+        }
+    }
+
+    /// Switches to the suite at `index` (`suite_1`…`suite_9`), in the Shed
+    /// window, which asks there first when that closes benches.
+    pub fn switch_suite_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.show_shed(cx);
+        if let Some(handle) = self.shed_window {
+            cx.defer(move |cx| {
+                handle.update(cx, |shed, window, cx| shed.board().update(cx, |board, cx| board.switch_suite_at(index, window, cx))).ok();
+            });
         }
     }
 

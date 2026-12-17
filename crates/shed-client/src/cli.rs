@@ -1,10 +1,11 @@
 //! Blocking requests to the keeper, and the CLI commands that only talk to it
-//! (`shed status`, `list`, `stop`, `hide`, `save`, `remote new`).
+//! (`shed status`, `list`, `stop`, `hide`, `save`, `suite`, `remote new`).
 
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
-use shed_model::{BenchId, Shed, TabId};
+use shed_model::suites::{self, SuiteEdit};
+use shed_model::{BenchId, Shed, Suite, TabId};
 use shed_proto::{ClientKind, ClientMsg, Frame, KeeperMsg, KeeperStatus};
 
 use crate::keeper_conn;
@@ -23,8 +24,18 @@ pub fn recv_timeout(rx: &async_channel::Receiver<Frame>, timeout: Duration) -> O
 }
 
 /// Sends one message and waits for the first reply `pick` accepts.
-pub fn request<T>(msg: ClientMsg, mut pick: impl FnMut(KeeperMsg) -> Option<T>) -> anyhow::Result<T> {
+pub fn request<T>(msg: ClientMsg, pick: impl FnMut(KeeperMsg) -> Option<T>) -> anyhow::Result<T> {
     let (conn, rx) = keeper_conn::connect(ClientKind::Cli, false)?;
+    request_on(&conn, &rx, msg, pick)
+}
+
+/// [`request`] on a connection already made.
+pub fn request_on<T>(
+    conn: &keeper_conn::KeeperConn,
+    rx: &async_channel::Receiver<Frame>,
+    msg: ClientMsg,
+    mut pick: impl FnMut(KeeperMsg) -> Option<T>,
+) -> anyhow::Result<T> {
     conn.send_msg(msg);
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
@@ -149,7 +160,9 @@ pub fn status() -> anyhow::Result<()> {
 /// `shed list`: running benches from the keeper, closed ones from their files.
 pub fn list() -> anyhow::Result<()> {
     let status = status_info().ok();
-    let saved = shed_save::Store::default().list();
+    let store = shed_save::Store::default();
+    let saved = store.list();
+    let suites = status.as_ref().map(|s| s.tree.suites.clone()).unwrap_or_else(|| store.suites());
     let mut rows: Vec<(String, String, String)> = Vec::new();
     let parked = |p: bool| if p { ", parked" } else { "" };
     if let Some(s) = &status {
@@ -166,9 +179,110 @@ pub fn list() -> anyhow::Result<()> {
     if rows.is_empty() {
         println!("No benches.");
     }
-    for (name, state, detail) in rows {
+    for (name, state, mut detail) in rows {
+        let of: Vec<&str> = suites::of_bench(&suites, &name).map(|s| s.name.as_str()).collect();
+        if !of.is_empty() {
+            detail.push_str(&format!(", suite{} {}", if of.len() == 1 { "" } else { "s" }, of.join(", ")));
+        }
         println!("{name:<20} {state:<9} {detail}");
     }
+    Ok(())
+}
+
+/// The suites and the current one: the keeper's, or from the files when
+/// it does not run.
+fn suites_now() -> (Vec<Suite>, Option<String>) {
+    match tree() {
+        Ok(t) => (t.suites, t.suite),
+        Err(_) => {
+            let store = shed_save::Store::default();
+            (store.suites(), store.session_suite())
+        }
+    }
+}
+
+/// `shed suite list`.
+pub fn suite_list() -> anyhow::Result<()> {
+    let (suites, current) = suites_now();
+    if suites.is_empty() {
+        println!("No suites. Make one with `shed suite new NAME [BENCH…]`.");
+        return Ok(());
+    }
+    for s in &suites {
+        let mark = if current.as_deref() == Some(s.name.as_str()) { "*" } else { " " };
+        let benches = if s.benches.is_empty() { "(no benches)".to_string() } else { s.benches.join(", ") };
+        println!("{mark} {:<20} {benches}", s.name);
+    }
+    if current.is_none() {
+        println!("(no suite switched to: all benches)");
+    }
+    Ok(())
+}
+
+/// `shed suite new|add|remove|delete`: through the keeper, or in
+/// `suites.toml` when it does not run.
+pub fn suite_edit(edit: SuiteEdit) -> anyhow::Result<()> {
+    if keeper_conn::connect(ClientKind::Cli, false).is_ok() {
+        println!("{}", request_done(ClientMsg::EditSuite(edit))?);
+        return Ok(());
+    }
+    let store = shed_save::Store::default();
+    if let SuiteEdit::New { benches, .. } | SuiteEdit::Add { benches, .. } = &edit
+        && let Some(missing) = benches.iter().find(|b| !store.exists(b))
+    {
+        bail!("no bench named {missing:?}");
+    }
+    let (mut list, mut current) = (store.suites(), store.session_suite());
+    let was = current.clone();
+    let done = suites::apply(&mut list, &mut current, edit).map_err(|e| anyhow::anyhow!(e))?;
+    store.save_suites(&list)?;
+    if current != was {
+        store.save_session(&store.session(), current.as_deref())?;
+    }
+    println!("{done}");
+    Ok(())
+}
+
+/// `shed suite switch NAME` (`None`: all benches): running benches outside
+/// the suite close, its closed ones open. Asks first when that closes any
+/// (unless `yes`, or `[pegboard] confirm_suite_switch = false`); without
+/// a terminal to ask on, it needs `--yes`. Starts the keeper if needed.
+pub fn suite_switch(name: Option<String>, yes: bool) -> anyhow::Result<()> {
+    let (conn, rx) = keeper_conn::connect(ClientKind::Cli, true)?;
+    let tree = request_on(&conn, &rx, ClientMsg::Status, |m| match m {
+        KeeperMsg::Status(s) => Some(s.tree),
+        _ => None,
+    })?;
+    let suite = match &name {
+        Some(n) => Some(suites::find(&tree.suites, n).ok_or_else(|| anyhow::anyhow!("no suite named {n:?}"))?),
+        None => None,
+    };
+    let closes: Vec<&str> = tree.closed_by_switch(suite).iter().map(|b| b.name.as_str()).collect();
+    let confirm = shed_model::config::Config::load_from(&shed_model::config::Config::path()).unwrap_or_default().pegboard.confirm_suite_switch;
+    if !closes.is_empty() && !yes && confirm {
+        let what = format!(
+            "Switching to {} closes {} bench{}: {}",
+            name.as_deref().unwrap_or_default(),
+            closes.len(),
+            if closes.len() == 1 { "" } else { "es" },
+            suites::names_list(&closes)
+        );
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            bail!("{what}; pass --yes to go on");
+        }
+        eprint!("{what}. Each is saved, then what runs in it stops and its teardown runs. Go on? [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !answer.trim().eq_ignore_ascii_case("y") {
+            return Ok(());
+        }
+    }
+    let done = request_on(&conn, &rx, ClientMsg::SwitchSuite { suite: name }, |m| match m {
+        KeeperMsg::Done(text) => Some(text),
+        _ => None,
+    })?;
+    println!("{done}");
     Ok(())
 }
 

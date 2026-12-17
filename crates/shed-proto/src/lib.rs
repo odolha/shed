@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use shed_model::{AiTab, Aliases, Bench, BenchColor, BenchId, PaneId, PaneNode, PaneSetup, Project, Shed, SplitDir, TabId, Tag, WindowPlace};
 
 /// Bumped on any incompatible change; a window refuses a keeper with another version.
-pub const PROTOCOL_VERSION: u32 = 70;
+pub const PROTOCOL_VERSION: u32 = 71;
 
 /// Frames larger than this are a protocol error, not a reason to allocate.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -265,6 +265,15 @@ pub enum ClientMsg {
     /// still needed (Resume Agents: now, or once the turn under way ends);
     /// else they are forgotten (Dismiss).
     AiResumeAgents { tab: TabId, send: bool },
+    /// Makes, renames, reorders or deletes a suite, or changes its benches
+    /// (saved in `suites.toml`). Answered with `Done` or `Error`.
+    EditSuite(shed_model::SuiteEdit),
+    /// Switches to a suite: running benches outside it close (as
+    /// `CloseBench`), its closed ones open (quietly unless `start_on_open`),
+    /// hidden ones get windows; it becomes the current suite (kept in
+    /// `session.toml`). `None`: all benches, closing nothing. Asking first
+    /// is the client's. Answered with `Done` or `Error`.
+    SwitchSuite { suite: Option<String> },
 }
 
 /// A kind of tab to open, and where it works.

@@ -18,7 +18,7 @@ use shed_api::calls::*;
 use shed_api::http::{PairApproved, PairState, PushPrefs, SignedIn};
 use shed_api::state::{
     AiActivity, AiDraft, AiGrant, AiSpend, AiStoppedAgent, AiTab, Bench, ClosedBench, Divider, Layout, LimitWindow, Limits, Link,
-    Pane, ProjectTab, RemoteTab, Split, SplitDir, Tab, TabKind, Tag, WorkspaceState,
+    Pane, ProjectTab, RemoteTab, Split, SplitDir, Suite, Tab, TabKind, Tag, WorkspaceState,
 };
 use shed_api::topics::{
     AiAssistant, AiEntriesChanged, AiEntry, AiEntryAt, AiNote, AiNoteKind, AiNotice, AiOption,
@@ -134,6 +134,8 @@ fn state() -> WorkspaceState {
             seen: 1_763_500_000,
         }),
         home: "/home/you".into(),
+        suites: vec![Suite { name: "work".into(), benches: vec!["shed".into(), "notes".into()] }],
+        suite: Some("work".into()),
     }
 }
 
@@ -447,6 +449,8 @@ fn samples() -> Vec<(&'static str, Value)> {
             to_json(&request(11, Call::AiGrantAccess(AiGrantAccess { tab: "t3".into(), path: "~/other".into(), write: true, minutes: Some(60), this_session: false }))),
         ),
         ("ClientFrame", to_json(&request(12, Call::AiRevokeAccess(AiRevokeAccess { tab: "t3".into(), path: "/home/you/other".into() })))),
+        ("ClientFrame", to_json(&request(13, Call::SwitchSuite(SwitchSuite { suite: Some("work".into()) })))),
+        ("ClientFrame", to_json(&request(14, Call::SwitchSuite(SwitchSuite { suite: None })))),
         (
             "ClientFrame",
             to_json(&request(

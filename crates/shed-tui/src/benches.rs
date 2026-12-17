@@ -26,6 +26,12 @@ pub struct BenchesState {
     /// Parked benches are left out unless they run (`H`; from
     /// `[pegboard] hide_parked` at start).
     pub hide_parked: bool,
+    /// With a suite current, only its benches (and those running) are
+    /// listed (in `S`'s menu; from `[pegboard] suite_only` at start).
+    pub suite_only: bool,
+    /// Switching to a suite that closes benches asks first
+    /// (`[pegboard] confirm_suite_switch`).
+    pub confirm_suite_switch: bool,
 }
 
 impl BenchesState {
@@ -38,7 +44,8 @@ impl BenchesState {
 impl App {
     pub(crate) fn listed(&self) -> Vec<ListedBench> {
         let mut list = shed_client::pegboard::list(&self.tree, |_| false, &self.pegboard.stored, &self.pegboard.order, &self.benches.filter.text);
-        list.retain(|b| shed_client::pegboard::keep(b, false, self.benches.hide_parked));
+        let suite = if self.benches.suite_only { self.tree.current_suite() } else { None };
+        list.retain(|b| shed_client::pegboard::keep(b, false, self.benches.hide_parked, suite));
         list
     }
 
@@ -89,6 +96,7 @@ impl App {
                     self.send(ClientMsg::Pegboard);
                 }
             }
+            KeyCode::Char('S') => self.suite_menu(),
             KeyCode::Char('H') => {
                 self.benches.hide_parked = !self.benches.hide_parked;
                 self.benches.sel = 0;
@@ -138,6 +146,54 @@ impl App {
         }
     }
 
+    /// `S`: switch to a suite or to all benches, and "This suite only".
+    fn suite_menu(&mut self) {
+        let suites = self.tree.suites.clone();
+        let current = self.tree.suite.clone();
+        let mut items: Vec<crate::overlay::Item> = suites
+            .iter()
+            .map(|s| {
+                let mark = if current.as_deref() == Some(s.name.as_str()) { "current · " } else { "" };
+                crate::overlay::Item::new(s.name.clone()).hint(format!("{mark}{}", if s.benches.is_empty() { "no benches".to_string() } else { s.benches.join(", ") }))
+            })
+            .collect();
+        items.push(crate::overlay::Item::new("All Benches").hint(if current.is_none() { "current · nothing closes" } else { "nothing closes" }));
+        let only = self.benches.suite_only;
+        items.push(crate::overlay::Item::new(if only { "List every bench" } else { "List this suite's benches only" }).hint("and those running"));
+        let count = suites.len();
+        self.menu("Switch Suite", items, move |app, i| {
+            if i < count {
+                app.switch_suite(Some(suites[i].name.clone()));
+            } else if i == count {
+                app.switch_suite(None);
+            } else {
+                app.benches.suite_only = !only;
+                app.benches.sel = 0;
+                app.note(if only { "Every bench listed" } else { "Only the current suite's benches listed, and those running" });
+            }
+        });
+    }
+
+    /// Switches to a suite (`None`: all benches), asking first when that
+    /// closes running benches.
+    pub(crate) fn switch_suite(&mut self, name: Option<String>) {
+        let suite = name.as_deref().and_then(|n| shed_model::suites::find(&self.tree.suites, n));
+        let closes: Vec<&str> = self.tree.closed_by_switch(suite).iter().map(|b| b.name.as_str()).collect();
+        let msg = ClientMsg::SwitchSuite { suite: name.clone() };
+        if closes.is_empty() || !self.benches.confirm_suite_switch {
+            self.send(msg);
+            return;
+        }
+        let n = closes.len();
+        let es = if n == 1 { "" } else { "es" };
+        let text = format!(
+            "Switch to {}? Close {n} bench{es}: {}.\nEach is saved, then what runs in it stops and its teardown runs; the suite's closed benches open.",
+            name.unwrap_or_default(),
+            shed_model::suites::names_list(&closes)
+        );
+        self.confirm("Switch Suite", text, format!("Close {n} and Switch"), true, move |app| app.send(msg));
+    }
+
     fn new_bench(&mut self) {
         self.ask_with_hint("New Bench", "its name (empty: the next free one)", "", |app, name| {
             let name = Some(name.trim().to_string()).filter(|n| !n.is_empty());
@@ -177,8 +233,9 @@ impl App {
             Span::raw("  "),
             Span::styled(
                 format!(
-                    "Enter open · n new · r rename · c colour · p park · x close · D delete · / filter · L load and start · H {} parked",
-                    if self.benches.hide_parked { "show" } else { "hide" }
+                    "Enter open · n new · r rename · c colour · p park · x close · D delete · / filter · L load and start · H {} parked · S suites{}",
+                    if self.benches.hide_parked { "show" } else { "hide" },
+                    self.tree.suite.as_deref().map(|s| format!(" ({s})")).unwrap_or_default()
                 ),
                 c.dim(),
             ),
@@ -193,8 +250,10 @@ impl App {
             }
         }
         if list.is_empty() {
+            let suite_only = self.benches.suite_only && self.tree.current_suite().is_some();
             let text = match (self.benches.filter.text.is_empty(), self.benches.hide_parked) {
                 (false, _) => "No bench matches.",
+                (true, _) if suite_only => "No benches in this suite: S lists every bench.",
                 (true, true) => "No active benches: H lists parked ones.",
                 (true, false) => "No benches yet: n makes one.",
             };

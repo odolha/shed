@@ -54,7 +54,7 @@ pub struct Config {
 }
 
 /// The Shed window's list of benches (its toolbar switches these).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PegboardConfig {
     /// Only open benches (with a window or hidden) are listed: closed
@@ -62,6 +62,17 @@ pub struct PegboardConfig {
     pub open_only: bool,
     /// Parked benches are left out, unless they run (open or hidden).
     pub hide_parked: bool,
+    /// With a suite current, only its benches are listed, and those that
+    /// run outside it.
+    pub suite_only: bool,
+    /// Switching to a suite asks first when it closes benches.
+    pub confirm_suite_switch: bool,
+}
+
+impl Default for PegboardConfig {
+    fn default() -> Self {
+        Self { open_only: false, hide_parked: false, suite_only: false, confirm_suite_switch: true }
+    }
 }
 
 /// How Shed fits the desktop's panel (Linux: Cinnamon and GNOME).
@@ -1044,6 +1055,10 @@ mod tests {
         Config::set_value(&path, Some("pegboard"), "open_only", true.into()).unwrap();
         let config = Config::load_from(&path).unwrap();
         assert!(config.pegboard.open_only && config.theme.as_deref() == Some("shed-dark"));
+        // Files from before suites: "This suite only" off, switching asks.
+        assert!(!config.pegboard.suite_only && config.pegboard.confirm_suite_switch);
+        Config::set_value(&path, Some("pegboard"), "confirm_suite_switch", false.into()).unwrap();
+        assert!(!Config::load_from(&path).unwrap().pegboard.confirm_suite_switch);
     }
 
     #[test]

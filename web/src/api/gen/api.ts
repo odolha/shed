@@ -1865,7 +1865,16 @@ export type Call =
 	 */
 	| { type: "AiAsk", content: AiAsk }
 	/** Clears a thread of questions asked aside (`about` as `AiAsk`'s). → `Done` */
-	| { type: "AiForgetAsked", content: AiAskAbout };
+	| { type: "AiForgetAsked", content: AiAskAbout }
+	/**
+	 * Switches to a suite (`WorkspaceState::suites`; `None`: all benches,
+	 * closing nothing): running benches outside it close (saved, their
+	 * programs stopped, teardowns run); its closed benches open (quietly,
+	 * unless the workspace starts benches as they open), and get windows
+	 * where the workspace's desktop runs Shed. Asking first is the app's:
+	 * the benches it closes are the running ones not in the suite. → `Done`
+	 */
+	| { type: "SwitchSuite", content: SwitchSuite };
 
 /** A call on a workspace. Answered by one `Response` with the same id. */
 export interface Request {
@@ -2193,6 +2202,16 @@ export interface SplitPane {
 	folder?: string | null;
 }
 
+/**
+ * A named list of benches (running or closed, by name) that work
+ * together. Switching to one (`Call::SwitchSuite`) closes the running
+ * benches outside it and opens its own.
+ */
+export interface Suite {
+	name: string;
+	benches?: string[];
+}
+
 export interface WorkspaceState {
 	/** The machine's host name. */
 	host: string;
@@ -2204,6 +2223,10 @@ export interface WorkspaceState {
 	limits?: Limits | null;
 	/** The user's home folder, to show paths as `~/…`. */
 	home?: string;
+	/** Suites: benches that work together, by name, in the user's order. */
+	suites?: Suite[];
+	/** The suite switched to last; none: all benches. */
+	suite?: string | null;
 }
 
 export interface StateFrame {
@@ -2236,6 +2259,11 @@ export interface Subscribe {
 	id: number;
 	workspace?: string;
 	topic: Topic;
+}
+
+export interface SwitchSuite {
+	/** The suite's name; none: all benches. */
+	suite?: string | null;
 }
 
 export interface TabOnly {

@@ -1,7 +1,7 @@
 //! The pegboard's list: every bench, running or closed, in the order the
 //! user arranged, with the tabs a typed filter lets through.
 
-use shed_model::{Bench, BenchId, Shed, Tab, TabId};
+use shed_model::{Bench, BenchId, Shed, Suite, Tab, TabId};
 use shed_proto::{BenchRef, StoredBench};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,11 +68,14 @@ pub fn list(tree: &Shed, has_window: impl Fn(BenchId) -> bool, stored: &[StoredB
 }
 
 /// Whether the pegboard's switches let a bench through: `open_only` leaves
-/// closed benches out, `hide_parked` parked ones, except those running
-/// (open or hidden), which stay listed.
-pub fn keep(entry: &ListedBench, open_only: bool, hide_parked: bool) -> bool {
+/// closed benches out, `hide_parked` parked ones, `suite` (This suite only)
+/// those not in it, except those running (open or hidden), which stay
+/// listed.
+pub fn keep(entry: &ListedBench, open_only: bool, hide_parked: bool, suite: Option<&Suite>) -> bool {
     let running = entry.status != BenchStatus::Closed;
-    (running || !open_only) && (running || !hide_parked || !entry.bench.parked)
+    let parked_out = hide_parked && entry.bench.parked;
+    let outside = suite.is_some_and(|s| !s.has(&entry.bench.name));
+    running || !(open_only || parked_out || outside)
 }
 
 /// Every listed tab in order, as (index of its bench in `listed`, tab).
@@ -158,11 +161,25 @@ mod tests {
         let tree = Shed { benches: vec![api.clone(), web.clone()], ..Default::default() };
         let stored = [old, new].map(|bench| StoredBench { bench, saved: "2026-11-01T12:00:00Z".into() });
         let all = list(&tree, |b| b == api.id, &stored, &[], "");
-        let names = |open_only, hide_parked| all.iter().filter(|e| keep(e, open_only, hide_parked)).map(|e| e.bench.name.as_str()).collect::<Vec<_>>();
+        let names = |open_only, hide_parked| all.iter().filter(|e| keep(e, open_only, hide_parked, None)).map(|e| e.bench.name.as_str()).collect::<Vec<_>>();
         assert_eq!(names(false, false), ["api", "new", "old", "web"]);
         // Parked and open (api) or hidden (web): still listed; parked and closed (old): not.
         assert_eq!(names(false, true), ["api", "new", "web"]);
         assert_eq!(names(true, false), ["api", "web"]);
         assert_eq!(names(true, true), ["api", "web"]);
+    }
+
+    #[test]
+    fn this_suite_only_keeps_its_benches_and_those_running() {
+        let (api, web, old, new) = (bench("api", &["/srv/api"]), bench("web", &["/srv/web"]), bench("old", &["/srv/old"]), bench("new", &["/srv/new"]));
+        // "web" runs outside the suite; "new" is closed outside it.
+        let tree = Shed { benches: vec![api.clone(), web.clone()], ..Default::default() };
+        let stored = [old, new].map(|bench| StoredBench { bench, saved: "2026-11-01T12:00:00Z".into() });
+        let all = list(&tree, |_| true, &stored, &[], "");
+        let suite = Suite { name: "work".into(), benches: vec!["api".into(), "old".into()] };
+        let names = |suite: Option<&Suite>, open_only| all.iter().filter(|e| keep(e, open_only, false, suite)).map(|e| e.bench.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names(None, false), ["api", "new", "old", "web"]);
+        assert_eq!(names(Some(&suite), false), ["api", "old", "web"]);
+        assert_eq!(names(Some(&suite), true), ["api", "web"]);
     }
 }

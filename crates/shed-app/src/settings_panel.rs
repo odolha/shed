@@ -247,6 +247,7 @@ impl Render for SettingsPanel {
         });
         let start = toggle("start-on-open", &ui, config.start_on_open, cx, |this, on, cx| this.set(None, "start_on_open", on.into(), cx));
         let restore = toggle("auto-restore", &ui, config.auto_restore, cx, |this, on, cx| this.set(None, "auto_restore", on.into(), cx));
+        let confirm_suite = toggle("confirm-suite-switch", &ui, config.pegboard.confirm_suite_switch, cx, |this, on, cx| this.set(Some("pegboard"), "confirm_suite_switch", on.into(), cx));
         let badges = toggle("icon-badges", &ui, config.window.icon_badges, cx, |this, on, cx| this.set(Some("window"), "icon_badges", on.into(), cx));
         let marks = toggle("icon-marks", &ui, config.desktop.icon_marks, cx, |this, on, cx| this.set(Some("desktop"), "icon_marks", on.into(), cx));
         let marks_launchers = toggle("icon-marks-launchers", &ui, config.desktop.icon_marks_launchers, cx, |this, on, cx| this.set(Some("desktop"), "icon_marks_launchers", on.into(), cx));
@@ -358,6 +359,7 @@ impl Render for SettingsPanel {
             .child(row(&ui, "Reopen at start", "Benches open when Shed last closed come back", restore))
             .child(row(&ui, "Run startup when a bench opens", "Off: benches open quietly; Run Startup starts them", start))
             .child(row(&ui, "New tabs and panes open in", "", new_panes))
+            .child(row(&ui, "Ask before switching suites", "When switching to a suite closes benches, name them and ask first", confirm_suite))
             .child(row(&ui, "Badges on taskbar icons", "Each bench's badge, or its initials", badges))
             // (A Mac app has one Dock icon.)
             .when(!cfg!(target_os = "macos"), |d| {
@@ -367,7 +369,7 @@ impl Render for SettingsPanel {
                     })
             })
             .when(!cfg!(target_os = "macos"), |d| {
-                d.child(row(&ui, "Sync pinned benches", "The panel's bench pins: active benches, and parked ones while they run, in Shed's order", sync_pins))
+                d.child(row(&ui, "Sync pinned benches", "The panel's bench pins: active benches, and parked ones while they run, in Shed's order; with a suite current, its benches first", sync_pins))
                     .child(row(&ui, "Taskbar follows workspace", "Each workspace shown here has its own pinned benches", follows))
             })
             .child(heading("Tags"))

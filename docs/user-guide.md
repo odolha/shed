@@ -14,6 +14,7 @@ settings file. Screenshots come from a demo setup (`tools/screenshots/`).
 - [Remote tabs](#remote-tabs)
 - [Opening, hiding, closing](#opening-hiding-closing)
   - [Pinned benches kept by Shed](#pinned-benches-kept-by-shed)
+- [Suites](#suites)
 - [Setup: startup, teardown and aliases](#setup-startup-teardown-and-aliases)
 - [History and the logbook](#history-and-the-logbook)
 - [Asking for a command](#asking-for-a-command)
@@ -138,7 +139,8 @@ over the bench. Shed remembers the choice (`compact_pegboard` in `shed.toml`).
   for every name and tag you type, in Shed and in bench windows).
 - Click the **colour dot** to pick another colour.
 - **⋯**, or a right-click anywhere on the bench, has everything else: new tab,
-  rename, badge, colours, **Park** (or **Unpark**), hide, close, delete.
+  rename, badge, colours, **Park** (or **Unpark**), **Suites ▸** (see
+  [Suites](#suites)), hide, close, delete.
 - A **parked** bench is drawn quieter: its name and colour dot dimmed, its
   previews dimmer, and a **Parked** mark (a parking sign) beside its state.
 - **New bench**, top right, makes a bench and opens it.
@@ -166,6 +168,10 @@ rename, tag, reorder or remove their tabs; change their setup and aliases. Each
 change goes into the bench's saved file, and the bench opens with it next time.
 Going to one of its tabs opens the bench.
 
+Left of the filter, the **suite switcher** names the current
+[suite](#suites), or **All Benches** when there is none; click it to switch
+to another, or to make and edit suites.
+
 Type in the field at the top to filter: by bench, tab, tag, folder or the program
 running. Up and Down move through the tabs shown; Enter goes to the selected one;
 Escape clears the filter. The toggle beside the field, **Open benches only**,
@@ -174,8 +180,11 @@ filter and the keys then work on what is left. The toggle after it, **Hide
 parked benches** (the parking sign struck through), leaves parked benches out,
 except those running (open or hidden), which stay listed with their mark: open
 a parked bench (`shed load NAME`, or its pinned launcher) and it shows up
-until it closes again. Shed remembers both (`open_only` and `hide_parked` under
-`[pegboard]` in `shed.toml`).
+until it closes again. While a suite is current a third toggle shows, **This
+suite only**, which leaves out the benches not in it, except those running
+(open or hidden), listed as the exception. Shed remembers all three
+(`open_only`, `hide_parked` and `suite_only` under `[pegboard]` in
+`shed.toml`).
 
 **Order**: drag a bench by its grip (the dots left of its colour) onto another
 bench to put it there, or use **Move Up** and **Move Down** in its menu. The order
@@ -1257,6 +1266,11 @@ unpin them by hand. While it is on, the panel's pinned benches are exactly:
 - and each **parked** bench while it runs (open or hidden), in its place among
   them; it goes again once it closes.
 
+While a [suite](#suites) is current, the pins follow it instead: the suite's
+benches in the suite's order (parked ones too: they are in it on purpose),
+then every other bench that runs, in the Shed window's order. With **All
+Benches**, it is as above.
+
 No other bench of Shed's stays pinned. Your other pins, and Shed's own
 launcher, keep their places: Shed's bench pins go where the first of them was
 (with none pinned yet, right after Shed's own launcher, else at the end). Shed
@@ -1276,6 +1290,71 @@ follows the workspace](#other-workspaces-in-this-window) to put them back).
 Turning the option off leaves the pins as they are, for you to change again.
 On other desktops the item is greyed out; macOS does not offer it (a Mac app
 has one Dock icon).
+
+## Suites
+
+A **suite** is a named list of benches that work together: the benches of a
+product, of a client, of what you do on Fridays. A bench can be in several
+suites, open or closed. **Switching** to a suite sets your desk up for it in
+one go:
+
+- benches running now that are **not in the suite close**, as closing a
+  bench does: each is saved, the programs running in it stop and its
+  teardown runs;
+- the suite's **closed benches open**, as opening a closed bench does
+  (quietly, unless **Run startup when a bench opens** is on), parked ones
+  too: you put them in the suite on purpose;
+- its **hidden** benches get their windows;
+- benches in the suite that run already **stay as they are**: nothing in
+  them stops or starts again.
+
+The Shed window then comes forward, its switcher naming the suite. When the
+switch closes benches, Shed asks first and names them ("Close 3 benches:
+api, web and docs"); **Ask before switching suites** in Settings
+(`confirm_suite_switch = false` under `[pegboard]`) turns that off.
+**All Benches**, in the same menu, leaves the suite without closing anything.
+
+**The switcher**, left of the Shed window's filter (Ctrl+Alt+S brings Shed
+forward with it open), lists the suites, the current one checked, then **All
+Benches**, **New Suite…** and **Edit Suites…**. Its benches are listed in the
+tooltip of each.
+
+**A bench's menu** (**⋯** or right-click) has **Suites ▸**: a line per suite,
+checked for those the bench is in; choose one to add the bench to it or take
+it out. **New Suite with This Bench…** makes a suite with it.
+
+**Edit Suites…** opens a panel on the right: **+ new suite**; per suite its
+name (click to rename), **current** on the current one, arrows to move it up
+or down, and the bin to delete it (it asks; its benches stay); under it its
+benches with their state, arrows to put them in order (the order pins
+follow) and × to take one out, and **+ add bench**.
+
+**This suite only**, the toggle beside the list's other filters while a suite
+is current, lists only the suite's benches and those running outside it.
+
+Renaming a bench renames it in its suites; deleting a bench takes it out of
+them. The current suite is remembered (with `auto_restore`, Shed reopens
+what was running and keeps the suite current), and with **Sync Pinned
+Benches** the panel's pins follow it (see
+[Pinned benches kept by Shed](#pinned-benches-kept-by-shed)).
+
+From a terminal:
+
+```sh
+shed suite list                       # the suites, the current one marked *
+shed suite new web api frontend docs  # a suite with these benches, in this order
+shed suite add web infra              # more benches, at its end
+shed suite remove web docs            # out of it (the bench stays)
+shed suite switch web                 # asks before closing benches; --yes does not
+shed suite switch --all               # no suite: nothing closes
+shed suite rename web product
+shed suite delete product
+```
+
+`shed list` shows each bench's suites. Suites are kept in `suites.toml` in
+Shed's data folder, the current one in `session.toml`. `shed tui` switches
+with **S** in its bench list, the web app and the Android app from their
+workspace screen.
 
 ## Setup: startup, teardown and aliases
 
@@ -1479,6 +1558,7 @@ and switches with it. The switch at the top right of the Shed window sets **Auto
 | Super+Space, Ctrl+Shift+Space | Bring Shed forward |
 | Super+1 … Super+9 | Raise bench window 1 … 9 |
 | Ctrl+Shift+N (in Shed) | New bench |
+| Ctrl+Alt+S | Bring Shed forward with the [suite](#suites) switcher open |
 | Ctrl+Shift+C / Ctrl+Shift+V, Shift+Insert | Copy / paste |
 | Ctrl+Shift+F | Find in scrollback |
 | Ctrl+R (at a prompt) | Search the logbook |
@@ -1495,7 +1575,9 @@ cut, copy and paste files and folders; and the
 editor's own keys are listed under [Project tabs](#project-tabs).
 In an **AI tab**: Ctrl+Shift+R opens the review (and closes it again), Ctrl+Enter sends (or queues while Claude works), Enter breaks the line, Ctrl+Up and Ctrl+Down
 go through earlier prompts, Escape stops a turn, Ctrl+F finds in the conversation.
-`new_project_tab` can be bound to a key in `[keys]`. On macOS, Cmd takes Ctrl's
+`new_project_tab` can be bound to a key in `[keys]`, and so can `suite_1` …
+`suite_9` (switch to the first … ninth suite, asking first as the switcher
+does). On macOS, Cmd takes Ctrl's
 place in these.
 
 **On macOS** Cmd does what Ctrl+Shift does above, as in other Mac terminals:
@@ -1511,6 +1593,7 @@ place in these.
 | Cmd+Shift+H | Hide bench |
 | Cmd+Shift+Space, Cmd+Option+1 … 9 | Bring Shed forward / raise bench window 1 … 9 |
 | Cmd+N (in Shed) | New bench |
+| Cmd+Option+S | The [suite](#suites) switcher |
 | Cmd+C / Cmd+V, Cmd+F | Copy / paste, find in scrollback |
 | Cmd+= / Cmd+- / Cmd+0 | Zoom |
 | Cmd+↑ / ↓ | Previous / next command or message |
@@ -1549,7 +1632,11 @@ with its startup, `n` makes one (a name, then a folder), `r` renames, `c`
 colours, `p` parks or unparks, `x` closes (saved; asks), `D` deletes (asks),
 `/` filters, Esc goes back to the bench you were in. A parked bench says
 "parked" beside its state; `H` hides parked benches that do not run, or lists
-them again (it starts as `hide_parked` in `shed.toml` says).
+them again (it starts as `hide_parked` in `shed.toml` says). `S` opens the
+[suites](#suites): choose one to switch to it (asking first, naming the
+benches it closes), **All Benches**, or **List this suite's benches only**
+(and back), which starts as `suite_only` says; the list's title line names
+the current suite.
 
 **A bench** has a tab bar on top (its name in its colour, then each tab: `▤`
 project, `✻` AI, `⇄` remote; `●` an AI tab at work, `!` one waiting for you)
@@ -1924,7 +2011,12 @@ What the web app shows:
   **Unpark**): a parked bench is drawn quieter, with a **Parked** mark. The
   parking-sign button beside the filter is **Hide parked benches**: closed
   parked benches are left out (running ones stay listed); this browser keeps
-  your choice. A workspace that is offline still
+  your choice. A workspace with [suites](#suites) has a row of them under its
+  name: **All Benches** and each suite, the current one checked; choose one
+  to switch to it (when that closes running benches, the app names them and
+  asks first: "Close 3 benches: …?"). While a suite is current, **This suite
+  only**, beside **Hide parked benches**, leaves out the closed benches not
+  in it (kept by this browser too). A workspace that is offline still
   shows, read only, as it was when it was last seen. A workspace set to allow
   viewing only says **View only**, and nothing there can be changed.
 - **A bench**: its tabs on a bar in its colour; **+** makes a terminal,
@@ -2243,7 +2335,8 @@ same keeper, so they show up there as benches of their own.
 | `shed load NAME [--start\|--quiet]` | Opens a bench: raises it, shows it, or loads it if closed (quietly, unless `--start` or `start_on_open`) |
 | `shed load --workspace WS NAME` | Opens another workspace's bench: Shed's window switches to WS (its name or id at the nexus) first; what that workspace's launchers run |
 | `shed hide NAME` | Hides a running bench: closes its window, keeps it running |
-| `shed list` | Lists benches: open, hidden and closed, and which are parked |
+| `shed list` | Lists benches: open, hidden and closed, which are parked, and their suites |
+| `shed suite list`, `switch NAME [--yes]`, `switch --all`, `new NAME [BENCH…]`, `add NAME BENCH…`, `remove NAME BENCH…`, `rename NAME NEW`, `delete NAME` | [Suites](#suites): lists them, switches (asking before closing benches, unless `--yes`), makes and changes them |
 | `shed park NAME`, `shed unpark NAME` | Parks a bench, running or closed (put aside: see [the Shed window](#the-shed-window)), or makes it active again |
 | `shed save NAME [--as COPY]` | Saves a bench now; `--as` saves a copy, handy as a template |
 | `shed delete NAME [--yes]` | Deletes a bench (after asking, unless `--yes`) |
@@ -2316,6 +2409,8 @@ option_as_alt = false          # Option sends Alt to the shell instead of typing
 [pegboard]
 open_only = false              # the Shed window lists open benches only (the toggle beside its filter)
 hide_parked = false            # and leaves out parked benches that do not run (the toggle after it)
+suite_only = false             # with a suite current, only its benches and those running (This suite only)
+confirm_suite_switch = true    # switching suites asks first when it closes benches
 
 [desktop]
 taskbar_follows_workspace = false  # Cinnamon, GNOME: each workspace keeps its own pinned benches
@@ -2402,7 +2497,7 @@ change in Shed are in `~/.config/shed/shell-aliases.sh`.
 | --- | --- |
 | Settings, themes, global aliases | `~/.config/shed/` |
 | Saved benches (`<name>.toml`, plain TOML you can edit) and their scrollback | `~/.local/share/shed/benches/` |
-| What ran when Shed last closed; the order of benches | `~/.local/share/shed/session.toml`, `order.toml` |
+| What ran when Shed last closed (and the current suite); the order of benches; the suites | `~/.local/share/shed/session.toml`, `order.toml`, `suites.toml` |
 | The logbook (SQLite), per-tab shell history, the keeper's log | `~/.local/state/shed/` |
 | Pictures from AI prompts and screenshots Claude read (60 days unseen); the last usage limits | `~/.local/state/shed/ai-pictures/`, `ai-limits.json` |
 | Claude Code's own sessions (Claude Code keeps them; AI tabs read them) | `~/.claude/projects/` |

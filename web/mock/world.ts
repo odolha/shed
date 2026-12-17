@@ -202,7 +202,12 @@ function makeDevbox(): WorkspaceState {
       parked: true,
     },
   ];
-  return { host: 'devbox', benches, closed, limits, home: HOME };
+  // Suites: "work" is current; switching to "home" closes shed and opens old-blog.
+  const suites = [
+    { name: 'work', benches: ['shed', 'notes', 'website'] },
+    { name: 'home', benches: ['notes', 'old-blog'] },
+  ];
+  return { host: 'devbox', benches, closed, limits, home: HOME, suites, suite: 'work' };
 }
 
 function makeLaptop(): WorkspaceState {
@@ -490,6 +495,11 @@ async function dispatch(call: Call): Promise<Reply> {
     case 'DeleteBench':
       closedByName(call.content.name);
       devbox.closed = devbox.closed.filter((b) => b.name !== call.content.name);
+      // No suite lists it any more.
+      for (const s of devbox.suites ?? []) s.benches = (s.benches ?? []).filter((n) => n !== call.content.name);
+      return DONE;
+    case 'SwitchSuite':
+      switchSuite(call.content.suite ?? null);
       return DONE;
     case 'SaveBench':
     case 'RunTeardown':
@@ -501,7 +511,10 @@ async function dispatch(call: Call): Promise<Reply> {
     case 'RenameBench': {
       const name = call.content.name.trim();
       if (!name) throw new Fail('invalid', 'a bench needs a name');
-      benchRef(call.content.bench).name = name;
+      const bench = benchRef(call.content.bench);
+      // Its suites follow.
+      for (const s of devbox.suites ?? []) s.benches = (s.benches ?? []).map((n) => (n === bench.name ? name : n));
+      bench.name = name;
       return DONE;
     }
     case 'SetBenchColor':
@@ -831,6 +844,46 @@ async function dispatch(call: Call): Promise<Reply> {
       return aiFor(tab).call(call);
     }
   }
+}
+
+/**
+ * Switches to a suite (null: all benches, which closes nothing): the running
+ * benches outside it close (a moment later, as a keeper's do), its closed
+ * ones open, and those of it that run without a window get one.
+ */
+function switchSuite(name: string | null): void {
+  if (name === null) {
+    devbox.suite = null;
+    return;
+  }
+  const suite = (devbox.suites ?? []).find((s) => s.name === name);
+  if (!suite) throw new Fail('notFound', `no suite named ${name}`);
+  const members = suite.benches ?? [];
+  devbox.suite = name;
+  const closing = devbox.benches.filter((b) => !members.includes(b.name) && !b.closing);
+  for (const b of closing) b.closing = true;
+  for (const member of members) {
+    const running = devbox.benches.find((b) => b.name === member);
+    if (running) {
+      if (!running.closing) running.shown = true;
+      continue;
+    }
+    const closed = devbox.closed.find((b) => b.name === member);
+    if (!closed) continue;
+    devbox.closed = devbox.closed.filter((b) => b !== closed);
+    const bench: Bench = { id: uid('b'), name: closed.name, color: closed.color, badge: closed.badge, cwd: closed.cwd, tabs: closed.tabs, activeTab: closed.tabs[0]?.id ?? '', shown: true, closing: false, started: false, links: closed.links, parked: closed.parked };
+    devbox.benches.push(bench);
+    for (const t of bench.tabs) startTab(t);
+  }
+  setTimeout(() => {
+    for (const bench of closing) {
+      if (!devbox.benches.includes(bench)) continue;
+      devbox.benches = devbox.benches.filter((b) => b !== bench);
+      for (const t of bench.tabs) stopTab(t);
+      devbox.closed.push({ name: bench.name, color: bench.color, badge: bench.badge, cwd: bench.cwd, tabs: bench.tabs, saved: now(), links: bench.links, parked: bench.parked });
+    }
+    changed(DEVBOX);
+  }, 1200);
 }
 
 // ------------------------------------------------------------------ topics

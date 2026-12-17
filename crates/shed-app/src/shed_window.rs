@@ -166,6 +166,11 @@ impl ShedWindow {
         }
     }
 
+    /// The pegboard it shows.
+    pub fn board(&self) -> Entity<Pegboard> {
+        self.board.clone()
+    }
+
     /// Lists the nexus's workspaces in the background; the switcher's menu,
     /// if open, is made again with them.
     fn list_workspaces(&mut self, cx: &mut Context<Self>) {

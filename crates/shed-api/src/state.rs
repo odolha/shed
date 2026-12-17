@@ -25,6 +25,24 @@ pub struct WorkspaceState {
     /// The user's home folder, to show paths as `~/…`.
     #[serde(default)]
     pub home: String,
+    /// Suites: benches that work together, by name, in the user's order.
+    #[serde(default)]
+    pub suites: Vec<Suite>,
+    /// The suite switched to last; none: all benches.
+    #[serde(default)]
+    pub suite: Option<String>,
+}
+
+/// A named list of benches (running or closed, by name) that work
+/// together. Switching to one (`Call::SwitchSuite`) closes the running
+/// benches outside it and opens its own.
+#[typeshare]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Suite {
+    pub name: String,
+    #[serde(default)]
+    pub benches: Vec<String>,
 }
 
 #[typeshare]

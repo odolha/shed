@@ -545,3 +545,123 @@ fn project_tabs_live_without_panes() {
     c.msg(ClientMsg::CloseTab { tab: b });
     tree_until(&mut c, "bench gone", |t| t.bench(bench).is_none());
 }
+
+/// Waits for the keeper's answer: `Done`'s text, or a panic on `Error`.
+fn answer(c: &mut Client, what: &str) -> String {
+    c.until(what, |f, _| match f {
+        Frame::Keeper(KeeperMsg::Done(text)) => Some(text.clone()),
+        Frame::Keeper(KeeperMsg::Error(e)) => panic!("{what}: {e}"),
+        _ => None,
+    })
+}
+
+fn names(benches: &[&str]) -> Vec<String> {
+    benches.iter().map(|b| b.to_string()).collect()
+}
+
+#[test]
+fn switching_suites_closes_the_benches_outside_and_opens_its_own() {
+    use shed_model::SuiteEdit;
+    let dir = tempfile::tempdir().unwrap();
+    let env = start_in(dir.path(), "shedd.sock");
+    let mut c = Client::connect(&env.socket);
+    // "solo" has a window; "shared" runs hidden; "later" and "aside" (parked) are closed.
+    let solo = show_and_attach(&mut c, ShowTarget::NewBench { name: Some("solo".into()), cwd: None });
+    c.msg(ClientMsg::Show(ShowTarget::NewBench { name: Some("shared".into()), cwd: None }));
+    let shared = c.until("shared", |f, _| match f {
+        Frame::Keeper(KeeperMsg::Show { bench }) if *bench != solo => Some(*bench),
+        _ => None,
+    });
+    let later = show_and_attach(&mut c, ShowTarget::NewBench { name: Some("later".into()), cwd: None });
+    let aside = show_and_attach(&mut c, ShowTarget::NewBench { name: Some("aside".into()), cwd: None });
+    let tree = tree_until(&mut c, "four", |t| [solo, shared, later, aside].iter().all(|b| t.bench(*b).is_some()));
+    let shared_pane = tree.bench(shared).unwrap().tabs[0].active_pane;
+    c.msg(ClientMsg::SetParked { bench: aside, parked: true });
+    answer(&mut c, "parked");
+    c.msg(ClientMsg::CloseBench { bench: later });
+    c.msg(ClientMsg::CloseBench { bench: aside });
+    tree_until(&mut c, "closed", |t| t.bench(later).is_none() && t.bench(aside).is_none());
+
+    // Suites name benches, running or closed; unknown ones are refused.
+    c.msg(ClientMsg::EditSuite(SuiteEdit::New { name: "work".into(), benches: names(&["shared", "later", "aside"]) }));
+    answer(&mut c, "work made");
+    c.msg(ClientMsg::EditSuite(SuiteEdit::New { name: "typo".into(), benches: names(&["nope"]) }));
+    c.until("refused", |f, _| matches!(f, Frame::Keeper(KeeperMsg::Error(_))).then_some(()));
+    c.msg(ClientMsg::EditSuite(SuiteEdit::New { name: "home".into(), benches: names(&["solo"]) }));
+    answer(&mut c, "home made");
+    tree_until(&mut c, "suites in the tree", |t| t.suites.len() == 2);
+    let saved = std::fs::read_to_string(dir.path().join("suites.toml")).unwrap();
+    assert!(saved.contains("name = \"work\"") && saved.contains("\"later\""), "{saved}");
+
+    // Switching: "solo" closes, "later" and "aside" (parked, but in it on
+    // purpose) open, "shared" stays as it is and gets a window.
+    c.msg(ClientMsg::SwitchSuite { suite: Some("work".into()) });
+    let mut shown = Vec::new();
+    let done = c.until("switched", |f, _| match f {
+        Frame::Keeper(KeeperMsg::Show { bench }) => {
+            shown.push(*bench);
+            None
+        }
+        Frame::Keeper(KeeperMsg::Done(text)) => Some(text.clone()),
+        Frame::Keeper(KeeperMsg::Error(e)) => panic!("{e}"),
+        _ => None,
+    });
+    assert!(done.starts_with("switched to work; closing solo; opened later and aside"), "{done}");
+    let tree = tree_until(&mut c, "the suite runs", |t| t.bench(solo).is_none() && [shared, later, aside].iter().all(|b| t.bench(*b).is_some()));
+    assert_eq!(tree.suite.as_deref(), Some("work"));
+    assert!(shown.contains(&shared) && shown.contains(&later) && shown.contains(&aside), "{shown:?}");
+    assert_eq!(tree.bench(shared).unwrap().tabs[0].active_pane, shared_pane, "a bench in both stays as it was");
+    assert!(dir.path().join("benches/solo.toml").exists(), "a closed bench is saved");
+    let session = std::fs::read_to_string(dir.path().join("session.toml")).unwrap();
+    assert!(session.contains("suite = \"work\""), "{session}");
+
+    // Renaming a bench renames it in its suites; deleting one drops it.
+    c.msg(ClientMsg::RenameBench { bench: shared, name: "common".into() });
+    tree_until(&mut c, "renamed in the suite", |t| t.suites[0].benches == names(&["common", "later", "aside"]));
+    c.msg(ClientMsg::EditSaved { name: "solo".into(), edit: shed_proto::SavedEdit::Rename("alone".into()) });
+    answer(&mut c, "closed renamed");
+    tree_until(&mut c, "closed renamed in the suite", |t| t.suites[1].benches == names(&["alone"]));
+    c.msg(ClientMsg::DeleteBench { name: "aside".into() });
+    answer(&mut c, "deleted");
+    tree_until(&mut c, "dropped from the suite", |t| t.suites[0].benches == names(&["common", "later"]));
+
+    // All benches: nothing closes, no suite is current.
+    c.msg(ClientMsg::SwitchSuite { suite: None });
+    answer(&mut c, "all benches");
+    let tree = tree_until(&mut c, "no suite", |t| t.suite.is_none());
+    assert!(tree.bench(shared).is_some() && tree.bench(later).is_some());
+    c.msg(ClientMsg::SwitchSuite { suite: Some("nope".into()) });
+    c.until("no such suite", |f, _| matches!(f, Frame::Keeper(KeeperMsg::Error(_))).then_some(()));
+}
+
+#[test]
+fn the_current_suite_comes_back_with_auto_restore() {
+    use shed_model::SuiteEdit;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("shed.toml"), "auto_restore = true\n").unwrap();
+    let first = start_in(dir.path(), "first.sock");
+    let mut c = Client::connect(&first.socket);
+    let api = show_and_attach(&mut c, ShowTarget::NewBench { name: Some("api".into()), cwd: None });
+    let web = show_and_attach(&mut c, ShowTarget::NewBench { name: Some("web".into()), cwd: None });
+    tree_until(&mut c, "both", |t| t.bench(api).is_some() && t.bench(web).is_some());
+    c.msg(ClientMsg::EditSuite(SuiteEdit::New { name: "backend".into(), benches: names(&["api"]) }));
+    answer(&mut c, "made");
+    c.msg(ClientMsg::SwitchSuite { suite: Some("backend".into()) });
+    answer(&mut c, "switched");
+    tree_until(&mut c, "web closed", |t| t.bench(web).is_none() && t.suite.as_deref() == Some("backend"));
+    c.msg(ClientMsg::QuitShed);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(dir.path().join("session.toml")).is_ok_and(|s| s.contains("suite = \"backend\"")) {
+        assert!(Instant::now() < deadline, "the session was not saved with its suite");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(c);
+
+    let second = start_in(dir.path(), "second.sock");
+    let mut c = Client::connect(&second.socket);
+    c.msg(ClientMsg::Show(ShowTarget::Shed));
+    let tree = tree_until(&mut c, "back", |t| t.bench(api).is_some());
+    assert_eq!(tree.suite.as_deref(), Some("backend"));
+    assert_eq!(tree.suites.len(), 1);
+    assert!(tree.bench(web).is_none(), "only what ran comes back");
+}

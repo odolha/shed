@@ -230,3 +230,27 @@ async fn a_goodbye_stops_the_link() {
     let status = std::fs::read_to_string(dir.path().join("link.json")).unwrap();
     assert!(status.contains("refused"), "{status}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn suites_show_and_switch_through_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("suites.toml"), "[[suites]]\nname = \"solo\"\nbenches = [\"play\"]\n").unwrap();
+    let env = keeper(dir.path());
+    let (listener, url) = listen().await;
+    let _link = link(&env, url, "token", Policy::Full);
+    let (mut nexus, _) = accept(&listener).await;
+    for name in ["work", "play"] {
+        nexus.call(Call::NewBench(NewBench { name: Some(name.into()), cwd: Some(env.home.display().to_string()) })).await.unwrap();
+    }
+    let state = nexus.state_where("both benches", |s| s.benches.len() == 2).await;
+    assert_eq!(state.suites, vec![shed_api::state::Suite { name: "solo".into(), benches: vec!["play".into()] }]);
+    assert_eq!(state.suite, None);
+
+    // Switching closes the bench outside the suite.
+    assert_eq!(nexus.call(Call::SwitchSuite(SwitchSuite { suite: Some("solo".into()) })).await.unwrap(), Reply::Done);
+    let state = nexus.state_where("work closed", |s| s.benches.len() == 1 && s.closed.iter().any(|c| c.name == "work")).await;
+    assert_eq!((state.benches[0].name.as_str(), state.suite.as_deref()), ("play", Some("solo")));
+    assert_eq!(nexus.call(Call::SwitchSuite(SwitchSuite { suite: Some("nope".into()) })).await.unwrap_err().code, ErrorCode::Failed);
+    nexus.call(Call::SwitchSuite(SwitchSuite { suite: None })).await.unwrap();
+    nexus.state_where("no suite", |s| s.suite.is_none()).await;
+}

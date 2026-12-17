@@ -60,6 +60,8 @@ mod settings_panel;
 #[cfg(feature = "gui")]
 mod setup_panel;
 #[cfg(feature = "gui")]
+mod suites_panel;
+#[cfg(feature = "gui")]
 mod shed_window;
 #[cfg(feature = "gui")]
 mod state;
@@ -197,8 +199,14 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// List benches: open, hidden and closed.
+    /// List benches: open, hidden and closed (with their suites).
     List,
+    /// Suites: benches that work together. Switching to one closes the
+    /// running benches outside it and opens its own.
+    Suite {
+        #[command(subcommand)]
+        action: SuiteAction,
+    },
     /// Open a folder as a project tab in this bench (run inside Shed). The
     /// folder defaults to the Git repository you are in, else this folder.
     Project {
@@ -309,6 +317,43 @@ enum Command {
         #[command(subcommand)]
         action: HookAction,
     },
+}
+
+#[derive(Subcommand)]
+enum SuiteAction {
+    /// The suites and their benches; the current one is marked *.
+    List,
+    /// Switch to a suite: running benches outside it close (saved, their
+    /// programs stopped, teardowns run); its closed benches open, its
+    /// hidden ones get windows. Asks first when that closes any.
+    Switch {
+        #[arg(required_unless_present = "all")]
+        name: Option<String>,
+        /// No suite: every bench listed, nothing closed.
+        #[arg(long, conflicts_with = "name")]
+        all: bool,
+        /// Close benches without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Make a suite, with these benches (running or closed) in this order.
+    New { name: String, benches: Vec<String> },
+    /// Add benches to a suite, at its end.
+    Add {
+        name: String,
+        #[arg(required = true)]
+        benches: Vec<String>,
+    },
+    /// Take benches out of a suite (the benches themselves stay).
+    Remove {
+        name: String,
+        #[arg(required = true)]
+        benches: Vec<String>,
+    },
+    /// Rename a suite.
+    Rename { name: String, to: String },
+    /// Delete a suite (its benches stay).
+    Delete { name: String },
 }
 
 #[derive(Subcommand)]
@@ -490,6 +535,20 @@ fn fence_settings(folder: std::path::PathBuf, state: std::path::PathBuf, add_dir
     Ok(())
 }
 
+/// `shed suite …`.
+fn suite(action: SuiteAction) -> anyhow::Result<()> {
+    use shed_model::SuiteEdit;
+    match action {
+        SuiteAction::List => cli::suite_list(),
+        SuiteAction::Switch { name, yes, .. } => cli::suite_switch(name, yes),
+        SuiteAction::New { name, benches } => cli::suite_edit(SuiteEdit::New { name, benches }),
+        SuiteAction::Add { name, benches } => cli::suite_edit(SuiteEdit::Add { name, benches }),
+        SuiteAction::Remove { name, benches } => cli::suite_edit(SuiteEdit::Remove { name, benches }),
+        SuiteAction::Rename { name, to } => cli::suite_edit(SuiteEdit::Rename { name, to }),
+        SuiteAction::Delete { name } => cli::suite_edit(SuiteEdit::Delete { name }),
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let command = Cli::parse().command;
     // The link runs in the background; its log says what it did.
@@ -547,6 +606,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Some(Command::List) => cli::list(),
+        Some(Command::Suite { action }) => suite(action),
         Some(Command::Setup { edit: false }) => setup_cli::show_setup(),
         Some(Command::Setup { edit: true }) => setup_cli::edit_setup(),
         Some(Command::Alias { action: None }) => setup_cli::list_aliases(),

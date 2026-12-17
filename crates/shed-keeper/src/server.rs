@@ -33,6 +33,7 @@ use crate::ask;
 
 mod ai;
 mod snapshots;
+mod suites;
 use crate::pty::{self, SpawnOptions};
 
 /// How long a pane keeps draining output after its shell exits, for
@@ -373,6 +374,9 @@ impl Keeper {
         let zsh_dir = write_zsh_dir(cfg.socket.parent().unwrap_or(Path::new("/tmp")));
         let host = nix::unistd::gethostname().ok().and_then(|h| h.into_string().ok()).unwrap_or_default();
         let shed_window = cfg.store.as_ref().and_then(Store::shed_window);
+        let suites = cfg.store.as_ref().map(Store::suites).unwrap_or_default();
+        // The suite switched to last, while it is still there.
+        let suite = cfg.store.as_ref().and_then(Store::session_suite).filter(|s| suites.iter().any(|x| &x.name == s));
         Arc::new(Self {
             cfg,
             state: Mutex::new(State {
@@ -380,7 +384,7 @@ impl Keeper {
                 config_watch: FileWatch::default(),
                 aliases_watch: FileWatch::default(),
                 alias_files: HashMap::new(),
-                tree: Shed { window: shed_window, ..Shed::default() },
+                tree: Shed { window: shed_window, suites, suite, ..Shed::default() },
                 panes: HashMap::new(),
                 clients: HashMap::new(),
                 next_client: 1,
@@ -946,9 +950,12 @@ impl Keeper {
                 }
                 let removed = self.cfg.store.as_ref().map(|s| (s.exists(&name), s.delete(&name)));
                 if let Some(desktop) = &self.cfg.desktop {
-                    for launcher in running.map(|(_, l)| l).into_iter().chain(saved) {
+                    for launcher in running.clone().map(|(_, l)| l).into_iter().chain(saved) {
                         desktop.remove(&launcher);
                     }
+                }
+                if running.is_some() || matches!(removed, Some((true, Ok(())))) {
+                    self.bench_deleted(&mut st, &name);
                 }
                 match removed {
                     Some((true, Ok(()))) => st.send(client, KeeperMsg::Done(format!("deleted {name}"))),
@@ -1023,6 +1030,7 @@ impl Keeper {
                     st.send(client, KeeperMsg::Error(problem));
                 } else if let Some(b) = st.tree.bench_mut(bench) {
                     let old = std::mem::replace(&mut b.name, name.clone());
+                    self.bench_renamed(&mut st, &old, &name);
                     if let Some(store) = &self.cfg.store {
                         if let Err(e) = store.rename(&old, &name) {
                             warn!("cannot rename the saved bench: {e}");
@@ -1241,9 +1249,18 @@ impl Keeper {
                 }
             }
             ClientMsg::EditSaved { name, edit } => {
-                let st = self.lock();
+                let renamed = match &edit {
+                    SavedEdit::Rename(new) => Some(new.trim().to_string()),
+                    _ => None,
+                };
+                let mut st = self.lock();
                 match self.edit_saved(&st, &name, edit) {
-                    Ok(done) => st.send(client, KeeperMsg::Done(done)),
+                    Ok(done) => {
+                        if let Some(new) = renamed.filter(|n| *n != name) {
+                            self.bench_renamed(&mut st, &name, &new);
+                        }
+                        st.send(client, KeeperMsg::Done(done));
+                    }
                     Err(e) => st.send(client, KeeperMsg::Error(e)),
                 }
             }
@@ -1305,6 +1322,8 @@ impl Keeper {
                 }
                 st.send(client, KeeperMsg::Pegboard(PegboardInfo { stored, previews, order }));
             }
+            ClientMsg::EditSuite(edit) => self.edit_suite(client, edit),
+            ClientMsg::SwitchSuite { suite } => self.switch_suite(client, suite),
             ClientMsg::Shutdown => {
                 info!(client, "shutdown requested");
                 self.shutdown.notify_one();
@@ -2382,7 +2401,7 @@ impl Keeper {
             }
         }
         if !self.quitting.load(Ordering::SeqCst)
-            && let Err(e) = store.save_session(&session_of(st))
+            && let Err(e) = store.save_session(&session_of(st), st.tree.suite.as_deref())
         {
             warn!("cannot save the session: {e}");
         }
@@ -2397,7 +2416,7 @@ impl Keeper {
         let benches: Vec<BenchId> = {
             let st = self.lock();
             if let Some(store) = &self.cfg.store
-                && let Err(e) = store.save_session(&session_of(&st))
+                && let Err(e) = store.save_session(&session_of(&st), st.tree.suite.as_deref())
             {
                 warn!("cannot save the session: {e}");
             }
@@ -2430,7 +2449,7 @@ impl Keeper {
                 let st = self.lock();
                 let Some(store) = self.cfg.store.clone() else { return };
                 let ids: Vec<BenchId> = st.tree.benches.iter().map(|b| b.id).collect();
-                let session = (!self.quitting.load(Ordering::SeqCst)).then(|| session_of(&st));
+                let session = (!self.quitting.load(Ordering::SeqCst)).then(|| (session_of(&st), st.tree.suite.clone()));
                 (store, self.snapshot(&st, &ids, false), session)
             };
             let _ = tokio::task::spawn_blocking(move || {
@@ -2439,8 +2458,8 @@ impl Keeper {
                         warn!("cannot save bench {:?}: {e}", bench.name);
                     }
                 }
-                if let Some(session) = session {
-                    let _ = store.save_session(&session);
+                if let Some((session, suite)) = session {
+                    let _ = store.save_session(&session, suite.as_deref());
                 }
             })
             .await;

@@ -326,3 +326,59 @@ fn benches_park_and_parked_ones_hide_unless_they_run() {
     h.key(KeyCode::Char('H'), KeyModifiers::NONE);
     h.until_screen("parked · closed");
 }
+
+#[test]
+fn s_switches_suites_after_asking_and_lists_the_suite_only() {
+    use shed_model::{Bench, BenchColor, BenchId, Pane, PaneId, Suite, Tab};
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    // A closed bench, alone in the suite "side"; "other" closed outside it.
+    let store = shed_save::Store::new(dir.path().join("benches"));
+    for name in ["side-bench", "other"] {
+        let tab = Tab::with_pane(Pane::new(PaneId::new(), work.clone()));
+        let bench = Bench {
+            id: BenchId::new(),
+            name: name.into(),
+            color: BenchColor::Teal,
+            badge: None,
+            cwd: work.clone(),
+            active_tab: tab.id,
+            tabs: vec![tab],
+            aliases: Default::default(),
+            closing: false,
+            launcher: name.into(),
+            window: None,
+            started: false,
+            links: Vec::new(),
+            bookmarks: Vec::new(),
+            parked: false,
+        };
+        store.save(&shed_save::SavedBench::from_bench(&bench, |_| Default::default()), &[]).unwrap();
+    }
+    store.save_suites(&[Suite { name: "side".into(), benches: vec!["side-bench".into()] }]).unwrap();
+    let mut h = Harness::new(dir.path());
+    h.app.start(ShowTarget::NewBench { name: Some("tui-here".into()), cwd: Some(work) });
+    h.until("the bench", |a| a.screen == Screen::Bench && tabs(a) == 1);
+    h.key(KeyCode::Char('b'), KeyModifiers::CONTROL);
+    h.key(KeyCode::Char('s'), KeyModifiers::NONE);
+    h.until_screen("other");
+
+    // S: the suites, All Benches; choosing "side" asks, naming what closes.
+    h.key(KeyCode::Char('S'), KeyModifiers::NONE);
+    h.until_screen("All Benches");
+    h.key(KeyCode::Enter, KeyModifiers::NONE);
+    h.until_screen("Close 1 bench: tui-here");
+    h.key(KeyCode::Enter, KeyModifiers::NONE);
+    h.until("switched", |a| a.tree.suite.as_deref() == Some("side") && a.tree.benches.iter().any(|b| b.name == "side-bench") && !a.tree.benches.iter().any(|b| b.name == "tui-here"));
+
+    // This suite only: "other" (closed, outside) goes; the suite's bench stays.
+    h.key(KeyCode::Char('S'), KeyModifiers::NONE);
+    h.until_screen("List this suite's benches only");
+    h.key(KeyCode::Down, KeyModifiers::NONE);
+    h.key(KeyCode::Down, KeyModifiers::NONE);
+    h.key(KeyCode::Enter, KeyModifiers::NONE);
+    h.until_screen("Only the current suite's benches listed");
+    let screen = h.screen_text();
+    assert!(screen.contains("side-bench") && !screen.contains(" other "), "{screen}");
+}

@@ -44,7 +44,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use shed_model::config::RackConfig;
-use shed_model::{Aliases, Bench, BenchColor, BenchId, Pane, PaneId, PaneSetup, Rgb, Tab, TabId, TabKind, Tag, WindowPlace, paths, slug, tag_color};
+use shed_model::{Aliases, Bench, BenchColor, BenchId, Pane, PaneId, PaneSetup, Rgb, Suite, Tab, TabId, TabKind, Tag, WindowPlace, paths, slug, tag_color};
 
 pub use layout::{format_layout, parse_layout};
 
@@ -1000,15 +1000,18 @@ impl Store {
         write_atomic(&self.order_file(), toml::to_string(&Order { benches }).unwrap().as_bytes())
     }
 
-    /// Records which benches were running, to bring them back on the next start.
-    /// Records the benches running as Shed stops, and which had a window.
-    pub fn save_session(&self, benches: &[SessionBench]) -> io::Result<()> {
+    /// Records the benches running as Shed stops, which had a window, and
+    /// the suite switched to last.
+    pub fn save_session(&self, benches: &[SessionBench], suite: Option<&str>) -> io::Result<()> {
         #[derive(Serialize)]
         struct Session<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            suite: Option<&'a str>,
             benches: Vec<&'a str>,
             open: Vec<&'a str>,
         }
         let session = Session {
+            suite,
             benches: benches.iter().map(|b| b.name.as_str()).collect(),
             open: benches.iter().filter(|b| b.open).map(|b| b.name.as_str()).collect(),
         };
@@ -1031,6 +1034,44 @@ impl Store {
             .into_iter()
             .map(|name| SessionBench { open: s.open.as_ref().is_none_or(|o| o.contains(&name)), name })
             .collect()
+    }
+
+    /// The suite switched to last (none in files from before suites).
+    pub fn session_suite(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Session {
+            suite: Option<String>,
+        }
+        std::fs::read_to_string(self.session_file()).ok().and_then(|t| toml::from_str::<Session>(&t).ok()).and_then(|s| s.suite)
+    }
+
+    /// Beside the benches' folder (read even before that folder exists).
+    fn suites_file(&self) -> PathBuf {
+        self.dir.parent().map_or_else(|| self.dir.join("../suites.toml"), |data| data.join("suites.toml"))
+    }
+
+    /// The suites, in their order (none without the file, or from a file
+    /// that cannot be read).
+    pub fn suites(&self) -> Vec<Suite> {
+        #[derive(Deserialize)]
+        struct Suites {
+            #[serde(default)]
+            suites: Vec<Suite>,
+        }
+        std::fs::read_to_string(self.suites_file())
+            .ok()
+            .and_then(|t| toml::from_str::<Suites>(&t).ok())
+            .map(|s| s.suites)
+            .unwrap_or_default()
+    }
+
+    pub fn save_suites(&self, suites: &[Suite]) -> io::Result<()> {
+        #[derive(Serialize)]
+        struct Suites<'a> {
+            suites: &'a [Suite],
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        write_atomic(&self.suites_file(), toml::to_string(&Suites { suites }).unwrap().as_bytes())
     }
 }
 
@@ -1454,8 +1495,9 @@ mod tests {
             SessionBench { name: "backend".into(), open: true },
             SessionBench { name: "docs".into(), open: false },
         ];
-        store.save_session(&session).unwrap();
+        store.save_session(&session, Some("work")).unwrap();
         assert_eq!(store.session(), session);
+        assert_eq!(store.session_suite().as_deref(), Some("work"));
         assert_eq!(store.shed_window(), None);
         let place = WindowPlace { x: 10.0, y: 20.0, width: 900.0, height: 600.0, state: WindowState::Fullscreen };
         store.save_shed_window(&place).unwrap();
@@ -1463,6 +1505,7 @@ mod tests {
         // Sessions from before hiding list only names: each had a window.
         std::fs::write(store.session_file(), "benches = [\"old\"]\n").unwrap();
         assert_eq!(store.session(), [SessionBench { name: "old".into(), open: true }]);
+        assert_eq!(store.session_suite(), None);
 
         store.rename("backend", "server").unwrap();
         assert!(store.exists("server") && !store.exists("backend"));
@@ -1534,6 +1577,26 @@ mod tests {
         let order = [BenchId::new(), BenchId::new()];
         store.save_order(&order).unwrap();
         assert_eq!(store.order(), order);
+    }
+
+    #[test]
+    fn suites_are_kept_and_old_data_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("benches"));
+        assert!(store.suites().is_empty(), "no file: no suites");
+        let suites = [
+            Suite { name: "work".into(), benches: vec!["api".into(), "web".into()] },
+            Suite { name: "home".into(), benches: Vec::new() },
+        ];
+        store.save_suites(&suites).unwrap();
+        assert_eq!(store.suites(), suites);
+        let text = std::fs::read_to_string(dir.path().join("suites.toml")).unwrap();
+        assert!(text.contains("[[suites]]") && text.contains("name = \"work\""), "{text}");
+        // A suite written by hand without benches, and fields Shed does not know yet.
+        std::fs::write(dir.path().join("suites.toml"), "[[suites]]\nname = \"bare\"\nicon = \"later\"\n").unwrap();
+        assert_eq!(store.suites(), [Suite { name: "bare".into(), benches: Vec::new() }]);
+        std::fs::write(dir.path().join("suites.toml"), "not toml [").unwrap();
+        assert!(store.suites().is_empty());
     }
 
     #[test]

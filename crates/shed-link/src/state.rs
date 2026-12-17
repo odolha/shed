@@ -61,7 +61,16 @@ pub(crate) fn workspace(i: &Inputs) -> api::WorkspaceState {
             }),
         }
     }
-    api::WorkspaceState { host: i.host.to_string(), benches, closed, limits: i.limits.map(limits), home: i.home.to_string() }
+    let suites = i.tree.suites.iter().map(|s| api::Suite { name: s.name.clone(), benches: s.benches.clone() }).collect();
+    api::WorkspaceState {
+        host: i.host.to_string(),
+        benches,
+        closed,
+        limits: i.limits.map(limits),
+        home: i.home.to_string(),
+        suites,
+        suite: i.tree.current_suite().map(|s| s.name.clone()),
+    }
 }
 
 /// `#rrggbb`.

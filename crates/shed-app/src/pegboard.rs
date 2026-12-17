@@ -22,6 +22,7 @@ use crate::bench_window::{DraggedTab, with_tag};
 use crate::line_editor::{EditorEvent, LineEditor};
 use crate::menu::{self, Menu, MenuEntry, MenuHost, danger, more};
 use crate::setup_panel::{PanelEvent, SetupPanel};
+use crate::suites_panel::{self, SuitesEvent, SuitesPanel};
 use crate::state::AppState;
 use crate::theme::{UiColors, hsla, hsla_alpha};
 
@@ -113,6 +114,14 @@ pub struct Pegboard {
     open_only: bool,
     /// Parked benches that do not run are left out ("Hide parked benches").
     hide_parked: bool,
+    /// The suite switched to (as of the last `sync`), for the switcher.
+    suite: Option<shed_model::Suite>,
+    /// Only the current suite's benches are listed ("This suite only").
+    suite_only: bool,
+    /// The Suites panel, over the right side.
+    suites: Option<(Entity<SuitesPanel>, Subscription)>,
+    /// Where the suite switcher was drawn, for its menu opened by a key.
+    switcher_at: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -283,6 +292,10 @@ impl Pegboard {
             ui,
             open_only: false,
             hide_parked: false,
+            suite: None,
+            suite_only: false,
+            suites: None,
+            switcher_at: Default::default(),
             _subscriptions: subscriptions,
         };
         board.sync(cx);
@@ -363,15 +376,18 @@ impl Pegboard {
             card.update(cx, |_, cx| crate::pulse::animate(cx, working));
         }
         self.cards.retain(|id, _| ids.contains(id));
-        let (ui, open_only, hide_parked) = {
-            let settings = &self.state.read(cx).settings;
-            (settings.ui.clone(), settings.config.pegboard.open_only, settings.config.pegboard.hide_parked)
+        let (ui, open_only, hide_parked, suite, suite_only) = {
+            let state = self.state.read(cx);
+            let pegboard = &state.settings.config.pegboard;
+            (state.settings.ui.clone(), pegboard.open_only, pegboard.hide_parked, state.tree.current_suite().cloned(), pegboard.suite_only)
         };
-        if ids != self.shown || ui != self.ui || open_only != self.open_only || hide_parked != self.hide_parked {
+        if ids != self.shown || ui != self.ui || open_only != self.open_only || hide_parked != self.hide_parked || suite != self.suite || suite_only != self.suite_only {
             self.shown = ids;
             self.ui = ui;
             self.open_only = open_only;
             self.hide_parked = hide_parked;
+            self.suite = suite;
+            self.suite_only = suite_only;
             cx.notify();
         }
     }
@@ -494,13 +510,16 @@ impl Pegboard {
     }
 
     /// Every bench in order, each with the tabs the filter matches; only
-    /// open ones while "Open benches only" is on, and no parked ones that
-    /// do not run while "Hide parked benches" is.
+    /// open ones while "Open benches only" is on, no parked ones that do
+    /// not run while "Hide parked benches" is, and only the current suite's
+    /// (and those running) while "This suite only" is.
     fn entries(&self, cx: &Context<Self>) -> Vec<Entry> {
-        let pegboard = &self.state.read(cx).settings.config.pegboard;
+        let state = self.state.read(cx);
+        let pegboard = &state.settings.config.pegboard;
         let (open_only, hide_parked) = (pegboard.open_only, pegboard.hide_parked);
+        let suite = if pegboard.suite_only { state.tree.current_suite() } else { None };
         let mut entries = self.list(&self.query, cx);
-        entries.retain(|e| shed_client::pegboard::keep(e, open_only, hide_parked));
+        entries.retain(|e| shed_client::pegboard::keep(e, open_only, hide_parked, suite));
         entries
     }
 
@@ -528,6 +547,130 @@ impl Pegboard {
     fn set_hide_parked(&mut self, on: bool, cx: &mut Context<Self>) {
         self.selected = 0;
         self.state.update(cx, |state, cx| state.set_config_value(Some("pegboard"), "hide_parked", toml_edit::Value::from(on), cx));
+    }
+
+    /// Lists only the current suite's benches (and those running), or every one.
+    fn set_suite_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.selected = 0;
+        self.state.update(cx, |state, cx| state.set_config_value(Some("pegboard"), "suite_only", toml_edit::Value::from(on), cx));
+    }
+
+    /// Switches to a suite (`None`: all benches). When that closes running
+    /// benches, asks first, naming them (unless `[pegboard]
+    /// confirm_suite_switch` is off); the keeper does the rest.
+    pub fn switch_suite(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let suite = name.as_deref().and_then(|n| shed_model::suites::find(&state.tree.suites, n));
+        if name.is_some() && suite.is_none() {
+            return;
+        }
+        let closes: Vec<String> = state.tree.closed_by_switch(suite).iter().map(|b| b.name.clone()).collect();
+        let confirm = state.settings.config.pegboard.confirm_suite_switch;
+        let msg = ClientMsg::SwitchSuite { suite: name.clone() };
+        if closes.is_empty() || !confirm {
+            self.send(msg, cx);
+            return;
+        }
+        let n = closes.len();
+        let es = if n == 1 { "" } else { "es" };
+        let names: Vec<&str> = closes.iter().map(String::as_str).collect();
+        self.confirm(
+            format!("Switch to “{}”?", name.unwrap_or_default()),
+            &format!(
+                "Close {n} bench{es}: {}. Each is saved, then the programs running in it stop and its teardown commands run. \
+                 The suite's closed benches open.",
+                shed_model::suites::names_list(&names)
+            ),
+            &format!("Close {n} Bench{es} and Switch"),
+            msg,
+            window,
+            cx,
+        );
+    }
+
+    /// Switches to the suite at `index` (0-based), as `suite_1`…`suite_9` do.
+    pub fn switch_suite_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.state.read(cx).tree.suites.get(index).map(|s| s.name.clone());
+        if let Some(name) = name {
+            self.switch_suite(Some(name), window, cx);
+        }
+    }
+
+    /// The suite switcher's menu: the suites, All Benches, New and Edit.
+    fn suite_menu(&self, cx: &Context<Self>) -> Vec<MenuEntry<Self>> {
+        let tree = &self.state.read(cx).tree;
+        let current = tree.suite.clone();
+        let mut entries: Vec<MenuEntry<Self>> = tree
+            .suites
+            .iter()
+            .map(|s| {
+                let name = s.name.clone();
+                let on = current.as_deref() == Some(name.as_str());
+                let tip = if s.benches.is_empty() { "No benches in it yet".to_string() } else { s.benches.join(", ") };
+                menu_item(name.clone(), move |this, window, cx| this.switch_suite(Some(name.clone()), window, cx)).icon(if on { "check" } else { "suite" }).tip(tip)
+            })
+            .collect();
+        entries.push(
+            menu_item("All Benches", |this, window, cx| this.switch_suite(None, window, cx))
+                .icon(if current.is_none() { "check" } else { "pegboard" })
+                .tip("No suite: every bench is listed and pinned as usual. Nothing closes."),
+        );
+        entries.push(MenuEntry::Separator);
+        entries.push(menu_item("New Suite…", |this, window, cx| this.open_suites(Some(suites_panel::Field::New(None)), window, cx)).icon("plus"));
+        entries.push(menu_item("Edit Suites…", |this, window, cx| this.open_suites(None, window, cx)).icon("pencil"));
+        entries
+    }
+
+    fn open_suite_menu(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let entries = self.suite_menu(cx);
+        self.open_menu(position, entries, cx);
+    }
+
+    /// Opens the suite switcher's menu below the switcher (`switch_suite`).
+    pub fn open_suite_menu_by_key(&mut self, cx: &mut Context<Self>) {
+        let at = self.switcher_at.get().map_or(gpui::point(px(16.0), px(80.0)), |b| b.bottom_left());
+        self.open_suite_menu(at, cx);
+    }
+
+    /// The Suites panel, with a field open at once if `start` says so.
+    fn open_suites(&mut self, start: Option<suites_panel::Field>, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup = None;
+        let state = self.state.clone();
+        let panel = cx.new(|cx| SuitesPanel::new(state, start, window, cx));
+        let sub = cx.subscribe_in(&panel, window, |this, _, event: &SuitesEvent, window, cx| {
+            let SuitesEvent::Close = event;
+            this.suites = None;
+            window.focus(&this.filter.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        });
+        self.suites = Some((panel, sub));
+        cx.notify();
+    }
+
+    /// The bench menu's Suites: a check per suite the bench is in, to add
+    /// it or take it out, and a new suite with it.
+    fn bench_suites_menu(&self, bench: String, cx: &Context<Self>) -> Vec<MenuEntry<Self>> {
+        let tree = &self.state.read(cx).tree;
+        let mut entries: Vec<MenuEntry<Self>> = tree
+            .suites
+            .iter()
+            .map(|s| {
+                let (suite, b) = (s.name.clone(), bench.clone());
+                let on = s.has(&bench);
+                menu_item(s.name.clone(), move |this, _, cx| {
+                    let benches = vec![b.clone()];
+                    let edit = if on { shed_model::SuiteEdit::Remove { name: suite.clone(), benches } } else { shed_model::SuiteEdit::Add { name: suite.clone(), benches } };
+                    this.send(ClientMsg::EditSuite(edit), cx);
+                })
+                .icon(if on { "check" } else { "suite" })
+                .tip(if on { "In this suite: choose to take it out" } else { "Not in this suite: choose to add it" })
+            })
+            .collect();
+        if !entries.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        entries.push(menu_item("New Suite with This Bench…", move |this, window, cx| this.open_suites(Some(suites_panel::Field::New(Some(bench.clone()))), window, cx)).icon("plus"));
+        entries
     }
 
     /// Parks a bench, running or closed, or makes it active again.
@@ -706,6 +849,7 @@ impl Pegboard {
 
 
     fn open_setup(&mut self, bench: BenchId, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.suites = None;
         let panel = cx.new(|cx| SetupPanel::new(bench, Some(tab), self.state.clone(), cx));
         let sub = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
             if let PanelEvent::Close = event {
@@ -774,6 +918,8 @@ impl Pegboard {
                     "Put the bench aside: “Hide parked benches” leaves it out of the list, and synced pinned benches leave it out, unless it runs"
                 }),
         );
+        let name = bench.name.clone();
+        entries.push(more("Suites", move |this: &mut Self, cx| this.bench_suites_menu(name.clone(), cx)).icon("suite"));
         if entry.status == Status::Open {
             let id = bench.id;
             entries.push(menu_item("Hide", move |this, _, cx| this.hide(id, cx)).icon("detach"));
@@ -1853,15 +1999,79 @@ impl Pegboard {
             .on_click(cx.listener(move |this, _, _, cx| this.set_hide_parked(!on, cx)))
     }
 
+    /// The suite switcher: the current suite's name, or All Benches; its
+    /// menu switches, and makes and edits suites.
+    fn suite_switcher(&self, ui: &UiColors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let current = self.suite.is_some();
+        let label = self.suite.as_ref().map_or_else(|| "All Benches".to_string(), |s| s.name.clone());
+        let tint = if current { ui.ink(ui.accent) } else { ui.text_dim };
+        let key = if cfg!(target_os = "macos") { "Cmd+Alt+S" } else { "Ctrl+Alt+S" };
+        let at = self.switcher_at.clone();
+        div()
+            .id("suite-switcher")
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_0p5()
+            .rounded_md()
+            .border_1()
+            .border_color(hsla(if current { ui.accent } else { ui.divider }))
+            .cursor_pointer()
+            .text_size(crate::theme::us(12.0))
+            .text_color(hsla(tint))
+            .when(current, |d| d.bg(hsla_alpha(ui.accent, 0.15)))
+            .hover(|s| s.bg(hsla(ui.tab_hover)))
+            .tooltip(menu::tooltip_text(format!(
+                "Suites: benches that work together. Switching to one closes the benches running outside it and opens its own ({key})"
+            )))
+            .child(svg().path(icon("suite")).size(crate::theme::us(14.0)).text_color(hsla(tint)))
+            .child(div().max_w(px(180.0)).truncate().child(label))
+            .child("▾")
+            .child(canvas(move |bounds, _, _| at.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.open_suite_menu(e.position, cx)))
+    }
+
+    /// "This suite only": a mode toggle beside the filters, while a suite is current.
+    fn suite_only_toggle(&self, ui: &UiColors, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.suite.as_ref()?;
+        let on = self.suite_only;
+        let tint = if on { ui.accent } else { ui.text_dim };
+        Some(
+            div()
+                .id("suite-only")
+                .flex_none()
+                .px_1p5()
+                .py_0p5()
+                .rounded_md()
+                .border_1()
+                .border_color(hsla(if on { ui.accent } else { ui.divider }))
+                .cursor_pointer()
+                .when(on, |d| d.bg(hsla_alpha(ui.accent, 0.2)))
+                .when(!on, |d| d.hover(|s| s.bg(hsla(ui.tab_hover))))
+                .tooltip(menu::tooltip(if on {
+                    "This suite only (on): benches outside the suite are not listed, unless they run"
+                } else {
+                    "This suite only: leave benches outside the current suite out of the list, unless they run"
+                }))
+                .child(svg().path(icon("suite-only")).size(crate::theme::us(15.0)).text_color(hsla(tint)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_suite_only(!on, cx))),
+        )
+    }
+
     fn render_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
         // From what `sync` kept: reading `AppState` here would draw the
         // window again at every change to it.
         let ui = self.ui.clone();
         let mut list = div().flex().flex_col().gap_3().children(self.shown.iter().filter_map(|id| self.cards.get(id).cloned()));
         if self.shown.is_empty() {
+            let suite_only = self.suite_only && self.suite.is_some();
             let empty = match (self.query.is_empty(), self.open_only, self.hide_parked) {
                 (false, _, _) => "Nothing matches.",
                 (true, true, _) => "No open benches. Closed ones are listed with “Open benches only” off.",
+                (true, false, _) if suite_only => "No benches in this suite. Add some from a bench's menu (Suites), or turn “This suite only” off.",
                 (true, false, true) => "No active benches. Parked ones are listed with “Hide parked benches” off.",
                 (true, false, false) => "No benches yet. Make one with “New bench”.",
             };
@@ -1876,9 +2086,11 @@ impl Pegboard {
             .items_center()
             .gap_2()
             .child(svg().path(icon("pegboard")).size(crate::theme::us(18.0)).text_color(hsla(ui.text_dim)))
+            .child(self.suite_switcher(&ui, cx))
             .child(div().flex_1().max_w(px(480.0)).text_size(crate::theme::us(14.0)).child(self.filter.clone()))
             .child(self.open_only_toggle(&ui, cx))
             .child(self.hide_parked_toggle(&ui, cx))
+            .children(self.suite_only_toggle(&ui, cx))
             .child(
                 div()
                     .flex_1()
@@ -1891,6 +2103,7 @@ impl Pegboard {
 
         let menu = self.menu.as_ref().map(|m| menu::render(m, &ui, cx));
         let setup = self.setup.as_ref().map(|(p, _)| p.clone());
+        let suites = self.suites.as_ref().map(|(p, _)| p.clone());
         div()
             .id("pegboard")
             .key_context("Pegboard")
@@ -1912,6 +2125,7 @@ impl Pegboard {
                     .child(crate::scrollbar::vertical(crate::scrollbar::Source::Handle(self.scroll.clone()), &self.scroll_bar, &ui, false).absolute().top_0().right_0().bottom_0()),
             )
             .when_some(setup, |el, panel| el.child(div().absolute().top_0().right_0().h_full().child(panel)))
+            .when_some(suites, |el, panel| el.child(div().absolute().top_0().right_0().h_full().child(panel)))
             .children(menu)
             .into_any_element()
     }
@@ -2096,6 +2310,92 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert!(labels.iter().any(|l| l == "Unpark") && !labels.iter().any(|l| l == "Park"), "{labels:?}");
+    }
+
+    fn labels(entries: &[MenuEntry<Pegboard>]) -> Vec<(String, Option<&'static str>)> {
+        entries
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { label, icon, .. } | MenuEntry::More { label, icon, .. } => Some((label.to_string(), *icon)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The suite switcher names the current suite and lists every suite;
+    /// "This suite only" lists its benches and those running; a bench's
+    /// menu has a check per suite it is in.
+    #[gpui::test]
+    fn suites_switch_filter_and_show_in_bench_menus(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::theme::set_ui_scale(1.0);
+            cx.set_global(crate::prompt::CurrentUi(UiColors::default()));
+        });
+        let state = cx.new(|_| AppState::new(shed_client::keeper_conn::KeeperConn::detached(), crate::settings::Settings::default()));
+        // "api" and "web" run; "old" and "docs" are closed. "work" is api and old.
+        let (api, web, old, docs) = (bench("api", &[("~/api", None)]), bench("web", &[("~/web", None)]), bench("old", &[("~/old", None)]), bench("docs", &[("~/docs", None)]));
+        let (api_id, web_id, old_id, docs_id) = (api.id, web.id, old.id, docs.id);
+        let suites = vec![
+            shed_model::Suite { name: "work".into(), benches: vec!["api".into(), "old".into()] },
+            shed_model::Suite { name: "home".into(), benches: vec!["docs".into()] },
+        ];
+        state.update(cx, |s, cx| {
+            s.tree = shed_model::Shed { benches: vec![api, web], suites, ..Default::default() };
+            cx.notify();
+        });
+        cx.update(|cx| {
+            let stored = [old, docs].map(|bench| shed_proto::StoredBench { bench, saved: "2026-11-01T12:00:00Z".into() }).to_vec();
+            cx.set_global(PegboardData(PegboardInfo { stored, previews: Vec::new(), order: Vec::new() }))
+        });
+        let st = state.clone();
+        let (board, cx) = cx.add_window_view(|window, cx| Pegboard::new(st, window, cx));
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui::VisualTestContext| board.update(cx, |b, _| b.shown.clone());
+        let set = |cx: &mut gpui::VisualTestContext, f: &dyn Fn(&mut AppState)| {
+            state.update(cx, |s, cx| {
+                f(s);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+
+        // No suite current: All Benches is checked; the filter does nothing.
+        let menu = board.update(cx, |b, cx| labels(&b.suite_menu(cx)));
+        assert_eq!(
+            menu,
+            [
+                ("work".to_string(), Some("suite")),
+                ("home".to_string(), Some("suite")),
+                ("All Benches".to_string(), Some("check")),
+                ("New Suite…".to_string(), Some("plus")),
+                ("Edit Suites…".to_string(), Some("pencil")),
+            ]
+        );
+        set(cx, &|s| s.settings.config.pegboard.suite_only = true);
+        assert_eq!(shown(cx).len(), 4);
+        assert!(board.update(cx, |b, _| b.suite.is_none()));
+
+        // "work" current: checked in the menu; only its benches and those running.
+        set(cx, &|s| s.tree.suite = Some("work".into()));
+        assert_eq!(board.update(cx, |b, _| b.suite.as_ref().map(|s| s.name.clone())).as_deref(), Some("work"));
+        let menu = board.update(cx, |b, cx| labels(&b.suite_menu(cx)));
+        assert_eq!((menu[0].1, menu[2].1), (Some("check"), Some("pegboard")));
+        let mut listed = shown(cx);
+        listed.sort();
+        let mut want = vec![api_id, web_id, old_id];
+        want.sort();
+        assert_eq!(listed, want, "docs is outside the suite and closed; web runs, so it stays");
+        set(cx, &|s| s.settings.config.pegboard.suite_only = false);
+        assert!(shown(cx).contains(&docs_id));
+
+        // A bench's menu: Suites, with a check for each suite it is in.
+        let bench_menu = board.update(cx, |b, cx| labels(&b.bench_menu_of(api_id, cx)));
+        assert!(bench_menu.contains(&("Suites".to_string(), Some("suite"))), "{bench_menu:?}");
+        let in_suites = board.update(cx, |b, cx| labels(&b.bench_suites_menu("api".into(), cx)));
+        assert_eq!(
+            in_suites,
+            [("work".to_string(), Some("check")), ("home".to_string(), Some("suite")), ("New Suite with This Bench…".to_string(), Some("plus"))]
+        );
     }
 
     #[test]

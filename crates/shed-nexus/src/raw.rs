@@ -252,6 +252,7 @@ mod tests {
             closed: vec![],
             limits: None,
             home: "/home/you".into(),
+            ..WorkspaceState::default()
         }
     }
 

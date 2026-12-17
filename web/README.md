@@ -22,7 +22,7 @@ npm start        # the app on http://localhost:4200, /api proxied to the mock
 Sign in as `you` with the password `shed`; any six-digit code works but
 `000000`. The mock has a workspace `devbox` (two benches: terminals with a tiny
 fake shell, an AI tab with a scripted conversation, a sub-agent at work, Claude Code's notes and timers, files attached kept at a pretend path, a project tab with files and
-Git, whose README shows Markdown's View, and files that cannot be shown to download or open, `docs/manual.pdf` and a 6 MB `media/intro.mp4`, given in pieces a little slowly so the progress shows; a closed bench) and an offline `laptop`. A workspace `buildbox` asks to
+Git, whose README shows Markdown's View, and files that cannot be shown to download or open, `docs/manual.pdf` and a 6 MB `media/intro.mp4`, given in pieces a little slowly so the progress shows; two closed benches; suites `work`, the current one, and `home`: switching to `home` closes `shed` and opens `old-blog`) and an offline `laptop`. A workspace `buildbox` asks to
 pair: approve it under Devices by typing its code `K7QF-2M9D`, or reject it
 from its row. Its switches:
 

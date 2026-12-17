@@ -12,6 +12,7 @@ import { t } from '../../i18n/i18n';
 import { Dialogs } from '../../ui/dialog';
 import { Notices } from '../../ui/notices';
 import { FolderPicker, type FolderPickerData } from './folder-picker';
+import { closedBySwitch, nameList } from '../shared/suites';
 import { closed, running } from '../shared/tabs';
 
 /** The named bench colours and their bright stop (shed-model's `BenchColor`). */
@@ -101,6 +102,26 @@ export class BenchActions {
     });
     if (!ok) return false;
     const r = await this.notices.run(this.store.request(ws, { type: 'CloseBench', content: { bench: bench.id } }));
+    return r !== undefined;
+  }
+
+  /**
+   * Switches to a suite (null: All Benches). When that closes running
+   * benches, asks first, naming them; else switches at once.
+   */
+  async switchSuite(ws: string, suite: string | null): Promise<boolean> {
+    const closes = closedBySwitch(this.store.state(ws), suite).map((b) => b.name);
+    if (closes.length) {
+      const n = closes.length;
+      const ok = await this.dialogs.confirm({
+        title: t('suite.switch.title', { n, names: nameList(closes) }),
+        body: t('suite.switch.body'),
+        ok: t('suite.switch.ok', { n }),
+        danger: true,
+      });
+      if (!ok) return false;
+    }
+    const r = await this.notices.run(this.store.request(ws, { type: 'SwitchSuite', content: { suite } }));
     return r !== undefined;
   }
 

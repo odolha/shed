@@ -2252,6 +2252,15 @@ sealed class Call {
 	@Serializable
 	@SerialName("AiForgetAsked")
 	data class AiForgetAsked(val content: AiAskAbout): Call()
+	/// Switches to a suite (`WorkspaceState::suites`; `None`: all benches,
+	/// closing nothing): running benches outside it close (saved, their
+	/// programs stopped, teardowns run); its closed benches open (quietly,
+	/// unless the workspace starts benches as they open), and get windows
+	/// where the workspace's desktop runs Shed. Asking first is the app's:
+	/// the benches it closes are the running ones not in the suite. → `Done`
+	@Serializable
+	@SerialName("SwitchSuite")
+	data class SwitchSuite(val content: dev.shed.api.SwitchSuite): Call()
 }
 
 /// A call on a workspace. Answered by one `Response` with the same id.
@@ -2630,6 +2639,15 @@ data class SplitPane (
 	val folder: String? = null
 )
 
+/// A named list of benches (running or closed, by name) that work
+/// together. Switching to one (`Call::SwitchSuite`) closes the running
+/// benches outside it and opens its own.
+@Serializable
+data class Suite (
+	val name: String,
+	val benches: List<String>? = null
+)
+
 @Serializable
 data class WorkspaceState (
 	/// The machine's host name.
@@ -2641,7 +2659,11 @@ data class WorkspaceState (
 	/// The account's usage limits, as Claude Code last reported them here.
 	val limits: Limits? = null,
 	/// The user's home folder, to show paths as `~/…`.
-	val home: String? = null
+	val home: String? = null,
+	/// Suites: benches that work together, by name, in the user's order.
+	val suites: List<Suite>? = null,
+	/// The suite switched to last; none: all benches.
+	val suite: String? = null
 )
 
 @Serializable
@@ -2680,6 +2702,12 @@ data class Subscribe (
 	val id: UInt,
 	val workspace: String? = null,
 	val topic: Topic
+)
+
+@Serializable
+data class SwitchSuite (
+	/// The suite's name; none: all benches.
+	val suite: String? = null
 )
 
 @Serializable

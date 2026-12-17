@@ -1153,6 +1153,33 @@ only while closed, so one opened stays listed. The Shed window, `shed tui`
 (`H`, starting from the config) and `shed list` use it; the nexus API carries it
 as `parked` on `Bench` and `ClosedBench` and `SetParked` as a call.
 
+**Suites** (`shed_model::suites`: a `Suite` is a name and bench names, in
+order) are the keeper's, in the tree (`Shed::suites`, and `Shed::suite`,
+the one switched to last), so every client hears them with the tree; they
+are saved in `suites.toml` beside `benches/` (`Store::suites`), the current
+one in `session.toml` (`suite = …`, read as the keeper starts, so it stays
+current with or without `auto_restore`). By name, so closed benches count:
+`RenameBench` and `SavedEdit::Rename` rename them in their suites
+(`suites::rename_bench`), `DeleteBench` takes them out (`drop_bench`).
+`EditSuite(SuiteEdit)` makes, renames, moves and deletes suites and adds,
+removes or orders their benches (`suites::apply`; benches added must exist),
+answered with `Done`. `SwitchSuite { suite }` (`server/suites.rs`) closes
+each running bench outside the suite as `CloseBench` does
+(`Shed::closed_by_switch`: not in it, not closing), loads its closed benches
+as `Show(Load)` does (quiet unless `start_on_open`; parked ones too), and
+sends the window process (`show_client`) a `Show` for each loaded or hidden
+one, then `ShowShed` when a window asked; a terminal client is sent only
+`ShowShed`. `None` just clears the current suite. Asking first is the
+client's: the Shed window (`Pegboard::switch_suite`), `shed suite switch`,
+`shed tui` and the apps name `closed_by_switch` and ask, unless `[pegboard]
+confirm_suite_switch` is off. The list's "This suite only" is
+`shed_client::pegboard::keep`'s `suite`: benches outside it are left out
+unless they run. The Shed window's switcher, the bench menu's Suites and the
+Suites panel (`suites_panel.rs`) are in `pegboard.rs`; `switch_suite`
+(Ctrl+Alt+S) and `suite_1`…`suite_9` are global actions that go through the
+Shed window. The nexus API carries them as `WorkspaceState::suites`/`suite`
+and `Call::SwitchSuite`.
+
 The Shed window asks the keeper for the closed benches and every card's preview
 (`Pegboard`) four times a second while it is the active window, once a second
 while it is only on screen, and not while nobody can see it: it asks again as it
@@ -1289,7 +1316,9 @@ With `[desktop] sync_pinned_benches`, the window process keeps the panel's
 bench pins itself (`AppState::sync_pins`). From the tree and the keeper's
 pegboard (`shed_client::pegboard::list`, both heard since the workspace was
 entered) it makes the wanted pins: each active bench and each parked one
-running, in the pegboard's order (`taskbar::wanted_pins`). A bench opening or
+running, in the pegboard's order (`taskbar::wanted_pins`); with a suite
+current, the suite's benches in its order, then the others running
+(`taskbar::wanted_suite_pins`). A bench opening or
 closing asks the keeper for the pegboard again, so one closing is not taken
 for deleted. When the wanted pins change (or at Sync Pins Now), it waits
 0.7 s for more changes, then, on a thread, writes the wanted benches'

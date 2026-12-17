@@ -153,7 +153,12 @@ impl App {
             ais: HashMap::new(),
             projects: HashMap::new(),
             overlay: None,
-            benches: crate::benches::BenchesState { hide_parked: options.config.pegboard.hide_parked, ..Default::default() },
+            benches: crate::benches::BenchesState {
+                hide_parked: options.config.pegboard.hide_parked,
+                suite_only: options.config.pegboard.suite_only,
+                confirm_suite_switch: options.config.pegboard.confirm_suite_switch,
+                ..Default::default()
+            },
             prefix: false,
             scroll: None,
             zoomed: false,

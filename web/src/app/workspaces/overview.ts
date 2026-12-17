@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import type { Bench, ClosedBench, Tab, WorkspaceInfo, WorkspaceState } from '../../api/gen/api';
+import type { Bench, ClosedBench, Suite, Tab, WorkspaceInfo, WorkspaceState } from '../../api/gen/api';
 import { WorkspacesStore } from '../../api/workspaces.store';
 import { TPipe, t } from '../../i18n/i18n';
 import { Icon } from '../../ui/icon';
@@ -10,6 +10,7 @@ import { Menu, MenuTrigger } from '../../ui/menu';
 import { AgoPipe } from '../../ui/time';
 import { Tooltip } from '../../ui/tooltip';
 import { BENCH_COLORS, BenchActions } from '../bench/bench-actions';
+import { currentSuite, inSuite, nameList } from '../shared/suites';
 import { activePane, closed, inkFor, running, tabActivity, tabDetail, tabIcon } from '../shared/tabs';
 
 interface WsView {
@@ -19,22 +20,33 @@ interface WsView {
   closed: ClosedBench[];
   /** Closed benches left out by "Hide parked benches". */
   hiddenParked: number;
+  /** Closed benches left out by "This suite only". */
+  hiddenOutside: number;
+  /** The workspace's suites, in the user's order. */
+  suites: Suite[];
+  /** The current suite's name; null: All Benches. */
+  suite: string | null;
   canChange: boolean;
 }
 
 /** Where "Hide parked benches" is kept, per browser. */
 export const HIDE_PARKED_KEY = 'shed.hideParked';
 
+/** Where "This suite only" is kept, per browser. */
+export const SUITE_ONLY_KEY = 'shed.suiteOnly';
+
 /**
  * A workspace's benches as listed: those whose name, or a tab's title, tag or
- * folder, has `query` (lower case); with `hideParked`, no parked closed ones.
- * Every running bench (open or hidden) stays listed, parked or not.
+ * folder, has `query` (lower case); with `hideParked`, no parked closed ones;
+ * with `suiteOnly` and a suite current, no closed ones outside it. Every
+ * running bench (open or hidden) stays listed, parked, outside or not.
  */
 export function listBenches(
-  state: Pick<WorkspaceState, 'benches' | 'closed'> | undefined,
+  state: Pick<WorkspaceState, 'benches' | 'closed' | 'suites' | 'suite'> | undefined,
   query: string,
   hideParked: boolean,
-): { benches: Bench[]; closed: ClosedBench[]; hiddenParked: number } {
+  suiteOnly = false,
+): { benches: Bench[]; closed: ClosedBench[]; hiddenParked: number; hiddenOutside: number } {
   const q = query.trim().toLowerCase();
   const match = (name: string, tabs: Tab[]) =>
     !q ||
@@ -46,11 +58,14 @@ export function listBenches(
         tabDetail(t, '').toLowerCase().includes(q),
     );
   const closed = (state?.closed ?? []).filter((b) => match(b.name, b.tabs));
-  const shown = hideParked ? closed.filter((b) => !b.parked) : closed;
+  const suite = suiteOnly ? currentSuite(state) : undefined;
+  const inside = suite ? closed.filter((b) => inSuite(suite, b.name)) : closed;
+  const shown = hideParked ? inside.filter((b) => !b.parked) : inside;
   return {
     benches: (state?.benches ?? []).filter((b) => match(b.name, b.tabs)),
     closed: shown,
-    hiddenParked: closed.length - shown.length,
+    hiddenParked: inside.length - shown.length,
+    hiddenOutside: closed.length - inside.length,
   };
 }
 
@@ -59,12 +74,26 @@ export function quietColor(color: string): string {
   return `color-mix(in srgb, ${color} 45%, transparent)`;
 }
 
-function storedHideParked(): boolean {
+function stored(key: string): boolean {
   try {
-    return localStorage.getItem(HIDE_PARKED_KEY) === '1';
+    return localStorage.getItem(key) === '1';
   } catch {
     return false;
   }
+}
+
+function remember(key: string, on: boolean): void {
+  try {
+    localStorage.setItem(key, on ? '1' : '0');
+  } catch {
+    // Not kept (storage off): it still holds for this page.
+  }
+}
+
+/** A suite chip's tooltip: its benches, or that it has none yet. */
+export function suiteTip(suite: Suite): string {
+  const names = suite.benches ?? [];
+  return names.length ? nameList(names) : t('suite.noBenches');
 }
 
 /** Every workspace with its benches: Shed's pegboard, for a browser. */
@@ -93,6 +122,17 @@ function storedHideParked(): boolean {
         >
           <shed-icon name="park-off" [size]="18" />
         </button>
+        @if (anySuite()) {
+          <button
+            class="icon-btn"
+            [class.on]="suiteOnly()"
+            [attr.aria-pressed]="suiteOnly()"
+            [shedTip]="(suiteOnly() ? 'overview.suiteOnlyOn' : 'overview.suiteOnlyTip') | t"
+            (click)="setSuiteOnly(!suiteOnly())"
+          >
+            <shed-icon name="suite-only" [size]="18" />
+          </button>
+        }
       </div>
 
       @if (!store.loaded()) {
@@ -124,6 +164,44 @@ function storedHideParked(): boolean {
                 </button>
               }
             </header>
+
+            @if (w.suites.length) {
+              @if (w.canChange) {
+                <div class="suites" role="group" [attr.aria-label]="'suite.menu' | t">
+                  <span class="suites-icon" [shedTip]="'suite.tip' | t"><shed-icon name="suite" [size]="16" /></span>
+                  <button
+                    class="btn small ghost suite"
+                    [class.on]="w.suite === null"
+                    [attr.aria-pressed]="w.suite === null"
+                    [shedTip]="'suite.allDetail' | t"
+                    (click)="actions.switchSuite(w.info.id, null)"
+                  >
+                    @if (w.suite === null) {
+                      <shed-icon name="check" [size]="14" />
+                    }
+                    {{ 'suite.all' | t }}
+                  </button>
+                  @for (s of w.suites; track s.name) {
+                    <button
+                      class="btn small ghost suite"
+                      [class.on]="s.name === w.suite"
+                      [attr.aria-pressed]="s.name === w.suite"
+                      [shedTip]="tipFor(s)"
+                      (click)="actions.switchSuite(w.info.id, s.name)"
+                    >
+                      @if (s.name === w.suite) {
+                        <shed-icon name="check" [size]="14" />
+                      }
+                      {{ s.name }}
+                    </button>
+                  }
+                </div>
+              } @else if (w.suite !== null) {
+                <div class="suites">
+                  <span class="chip" [shedTip]="'suite.viewTip' | t"><shed-icon name="suite" [size]="13" />{{ w.suite }}</span>
+                </div>
+              }
+            }
 
             @if (!w.state) {
               <div class="empty">{{ 'overview.noState' | t }}</div>
@@ -299,7 +377,15 @@ function storedHideParked(): boolean {
             </div>
             @if (w.state && !w.benches.length && !w.closed.length) {
               <div class="empty">
-                {{ filter() ? ('overview.noMatch' | t) : w.hiddenParked ? ('overview.allParked' | t) : ('overview.noBenches' | t) }}
+                {{
+                  filter()
+                    ? ('overview.noMatch' | t)
+                    : w.hiddenOutside
+                      ? ('overview.allOutsideSuite' | t)
+                      : w.hiddenParked
+                        ? ('overview.allParked' | t)
+                        : ('overview.noBenches' | t)
+                }}
               </div>
             }
           </section>
@@ -338,6 +424,22 @@ function storedHideParked(): boolean {
       gap: 8px;
       color: var(--text);
       text-decoration: none;
+    }
+    /* The suite switcher: the current suite marked like a pressed toggle. */
+    .suites {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin: -2px 0 10px;
+    }
+    .suites-icon {
+      display: inline-flex;
+      color: var(--text-dim);
+      margin-right: 4px;
+    }
+    .suite.on {
+      color: var(--accent);
     }
     .benches {
       display: grid;
@@ -481,7 +583,9 @@ export class Overview {
   protected readonly actions = inject(BenchActions);
   protected readonly filter = signal('');
   /** "Hide parked benches": parked closed benches are left out. */
-  protected readonly hideParked = signal(storedHideParked());
+  protected readonly hideParked = signal(stored(HIDE_PARKED_KEY));
+  /** "This suite only": closed benches outside the current suite are left out. */
+  protected readonly suiteOnly = signal(stored(SUITE_ONLY_KEY));
   protected readonly colors = BENCH_COLORS;
   protected readonly t = t;
   private readonly previews = signal<Record<string, Record<string, string[]>>>({});
@@ -490,16 +594,27 @@ export class Overview {
     const only = this.workspace();
     const q = this.filter();
     const hideParked = this.hideParked();
+    const suiteOnly = this.suiteOnly();
     return this.store
       .workspaces()
       .filter((w) => !only || w.id === only)
       .map((info) => {
         const state = this.store.state(info.id);
-        return { info, state, ...listBenches(state, q, hideParked), canChange: this.store.canChange(info.id) };
+        return {
+          info,
+          state,
+          ...listBenches(state, q, hideParked, suiteOnly),
+          suites: state?.suites ?? [],
+          suite: currentSuite(state)?.name ?? null,
+          canChange: this.store.canChange(info.id),
+        };
       });
   });
 
   protected readonly single = computed(() => this.views()[0]);
+
+  /** A listed workspace has a suite current: "This suite only" is offered. */
+  protected readonly anySuite = computed(() => this.views().some((w) => w.suite !== null));
 
   constructor() {
     // Previews of the terminals, refreshed while the page is shown.
@@ -531,11 +646,16 @@ export class Overview {
 
   protected setHideParked(on: boolean): void {
     this.hideParked.set(on);
-    try {
-      localStorage.setItem(HIDE_PARKED_KEY, on ? '1' : '0');
-    } catch {
-      // Not kept (storage off): it still holds for this page.
-    }
+    remember(HIDE_PARKED_KEY, on);
+  }
+
+  protected setSuiteOnly(on: boolean): void {
+    this.suiteOnly.set(on);
+    remember(SUITE_ONLY_KEY, on);
+  }
+
+  protected tipFor(suite: Suite): string {
+    return suiteTip(suite);
   }
 
   protected ref(b: Bench) {

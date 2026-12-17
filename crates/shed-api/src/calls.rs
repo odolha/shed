@@ -230,6 +230,13 @@ pub enum Call {
     AiAsk(AiAsk),
     /// Clears a thread of questions asked aside (`about` as `AiAsk`'s). → `Done`
     AiForgetAsked(AiAskAbout),
+    /// Switches to a suite (`WorkspaceState::suites`; `None`: all benches,
+    /// closing nothing): running benches outside it close (saved, their
+    /// programs stopped, teardowns run); its closed benches open (quietly,
+    /// unless the workspace starts benches as they open), and get windows
+    /// where the workspace's desktop runs Shed. Asking first is the app's:
+    /// the benches it closes are the running ones not in the suite. → `Done`
+    SwitchSuite(SwitchSuite),
 }
 
 impl Call {
@@ -381,6 +388,15 @@ pub struct SetBadge {
     pub bench: BenchRef,
     #[serde(default)]
     pub badge: Option<String>,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchSuite {
+    /// The suite's name; none: all benches.
+    #[serde(default)]
+    pub suite: Option<String>,
 }
 
 #[typeshare]

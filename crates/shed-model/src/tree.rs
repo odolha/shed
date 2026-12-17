@@ -13,6 +13,12 @@ pub struct Shed {
     pub aliases: Aliases,
     /// Where the Shed window was last, to open it there again.
     pub window: Option<WindowPlace>,
+    /// Suites: benches that work together, by name (`suites.toml`).
+    #[serde(default)]
+    pub suites: Vec<crate::Suite>,
+    /// The suite last switched to; `None`: all benches.
+    #[serde(default)]
+    pub suite: Option<String>,
 }
 
 /// Where a window is on screen and how big, in logical pixels, to open it
