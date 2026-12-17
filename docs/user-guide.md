@@ -249,8 +249,9 @@ large it is drawn is a setting (**Tab bar size** in Settings).
   each by its first tab's title, or **New Group** at the end) and **New Group
   From Here**, which starts a group at that tab. Groups are saved with the bench.
 - **Zoom**: Ctrl+= / Ctrl+- / Ctrl+0, or **Ctrl+wheel** anywhere in the tab
-  (Cmd on macOS). A zoomed tab shows how much on the tab (`120%`); click that to
-  go back to the usual size.
+  (Cmd on macOS). A zoomed tab shows a small magnifier on the tab (with + when
+  bigger, − when smaller); hover it for how much (`Zoomed to 120%`), right-click
+  it, or choose **Reset Zoom** in the tab's menu, to go back to the usual size.
 - **Splits**: Ctrl+Shift+E splits right, Ctrl+Shift+O splits down; drag the line
   between panes to resize; Alt+arrows move between panes.
 - **Right-click** a pane for copy, paste, split and close; a tab for a new tab

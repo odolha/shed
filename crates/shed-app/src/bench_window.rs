@@ -1052,6 +1052,10 @@ impl BenchWindow {
 
     fn tab_menu(&self, tab_id: TabId, cx: &Context<Self>) -> Vec<MenuEntry<Self>> {
         let Some(tab) = self.tab(tab_id, cx) else { return Vec::new() };
+        let zoomed = (tab.zoom != 0.0).then(|| {
+            let base = self.state.read(cx).settings.font.size;
+            ((base + tab.zoom) / base * 100.0).round()
+        });
         let mut entries = vec![
             // Any kind of tab, as the New Tab button's menu offers them.
             more("New Tab to the Left", move |_: &mut Self, _| Self::new_tab_menu(Some((tab_id, false)))).icon("tab-new"),
@@ -1163,6 +1167,10 @@ impl BenchWindow {
             }).icon("go"));
         }
         entries.push(more("Move to Bench", move |this: &mut Self, cx| this.move_menu(tab_id, cx)).icon("bench"));
+        if let Some(pct) = zoomed {
+            let key = if cfg!(target_os = "macos") { "Cmd+0" } else { "Ctrl+0" };
+            entries.push(item(format!("Reset Zoom ({pct}%)"), move |this, _, cx| this.send(ClientMsg::SetZoom { tab: tab_id, zoom: 0.0 }, cx)).icon("zoom-out").tip(format!("Back to the usual size ({key})")));
+        }
         entries.push(MenuEntry::Separator);
         entries.push(danger("Close Tab…", move |this: &mut Self, window, cx| this.close_tab(tab_id, window, cx)).icon("close"));
         entries
@@ -1701,22 +1709,20 @@ impl TabBar {
             if tab_icon.background > 0 {
                 el = el.child(background_badge(("background", i), tab_icon.background, accent, ui, px(10.5 * s)));
             }
-            // A zoomed tab says how much; a click puts it back.
+            // A zoomed tab shows a small magnifier (in or out); how much is
+            // its tooltip, and a right-click on it puts the usual size back.
             if tab.zoom != 0.0 {
                 let pct = ((base + tab.zoom) / base * 100.0).round();
+                let key = if cfg!(target_os = "macos") { "Cmd+0" } else { "Ctrl+0" };
                 el = el.child(
                     div()
                         .id(("zoom", i))
                         .flex_none()
-                        .px_1()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .text_size(px(10.5 * s))
-                        .bg(hsla_alpha(ui.text_dim, 0.18))
-                        .hover(|st| st.bg(hsla_alpha(ui.text_dim, 0.3)))
-                        .tooltip(menu::tooltip(if cfg!(target_os = "macos") { "Zoom: click for the usual size (Cmd+0)" } else { "Zoom: click for the usual size (Ctrl+0)" }))
-                        .child(format!("{pct}%"))
-                        .on_click(self.on(move |this, _: &ClickEvent, _, cx| {
+                        .flex()
+                        .items_center()
+                        .tooltip(menu::tooltip_text(format!("Zoomed to {pct}% · right-click for the usual size ({key})")))
+                        .child(svg().path(icon(if tab.zoom > 0.0 { "zoom-in" } else { "zoom-out" })).size(px(12.0 * s)).text_color(hsla(ui.text_dim)))
+                        .on_mouse_down(MouseButton::Right, self.on(move |this, _: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.send(ClientMsg::SetZoom { tab: tab_id, zoom: 0.0 }, cx);
                         })),
