@@ -132,7 +132,7 @@ pub fn note_origin(folder: &Path, id: &str, of: &str, fork: bool) -> std::io::Re
     note_origin_in(&sessions_dir(folder), id, of, fork)
 }
 
-fn note_origin_in(dir: &Path, id: &str, of: &str, fork: bool) -> std::io::Result<()> {
+pub(crate) fn note_origin_in(dir: &Path, id: &str, of: &str, fork: bool) -> std::io::Result<()> {
     if !is_session_id(id) || !is_session_id(of) || id == of {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a session id"));
     }
@@ -214,7 +214,7 @@ pub fn list_sessions(folder: &Path) -> Vec<SessionInfo> {
     list_in(&sessions_dir(folder))
 }
 
-fn list_in(dir: &Path) -> Vec<SessionInfo> {
+pub(crate) fn list_in(dir: &Path) -> Vec<SessionInfo> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let found: Vec<(SessionInfo, Lineage)> = entries
         .filter_map(Result::ok)

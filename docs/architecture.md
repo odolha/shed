@@ -1079,6 +1079,35 @@ first (a `Critical` prompt: Enter cancels) and refuses at once what it can see
 is open elsewhere. Connectors call `Call::AiDeleteSession`; the link refuses
 draft sessions, odd ids and private tabs' sessions, and passes the rest on,
 waiting for the keeper's `Done` or `Error`.
+
+**Searching the conversations** (`shed_ai::search`) reads the session files
+themselves, line by line, with no index: the user's prompts (as the
+conversation shows them, `notes::read_user_text`: a slash command and the
+words after it, not Claude Code's notes, context or a command's output) and
+the text of Claude's answers, code blocks included; never tool calls, their
+results, thinking, sub-agents' messages (`isSidechain`) or Shed's `>`
+prompt's sessions. Case aside (`Matcher`: Unicode lower case, byte ranges
+mapped back to the text). A line is parsed only if it may hold the query: for
+a query JSON writes as it is (no quotes, backslashes or control characters),
+an ASCII case-blind byte scan of the raw line (beyond ASCII, the line folded),
+so most lines are skipped unparsed. It goes through the conversations as
+`list_sessions` groups them (a family: the files that go on from one
+another), newest first; a message copied into a later file (same id) counts
+once, from the first file read (the family's oldest), which is the file a hit
+opens. Each hit is a snippet (about 50 characters before, 110 after, on one
+line, matches close by sharing it) with the message's role, id, time, an
+excerpt (to find the message in a conversation as shown, as bookmarks do:
+`find_message`) and `nth`, which of the message's matches it starts at. It
+stops at `Limits` (snippets per conversation, conversations, time) or when
+its `AtomicBool` is set, and says whether it read everything. Measured on
+400 generated sessions (837 MB, mostly tool output, in the page cache, a
+release build): listing 0.43 s, a search reading all of it 0.42–0.48 s, one
+stopping at 50 conversations 1 ms (`timing_on_a_large_folder`, ignored by
+default), so no index. Connectors call `Call::AiSearch` (`AiFound`): the link
+lists the folder and searches on a blocking task, leaving out every private
+tab's sessions (as `AiSessions` does) and refusing a private tab, a query
+empty or over `MAX_AI_QUERY` (200) characters; at most `MAX_AI_FOUND` (50)
+conversations, 3 snippets each, 8 s; ranges in UTF-16 units.
 `shed-ai` has
 no UI and no processes; its tests replay recorded streams
 (`crates/shed-ai/tests/streams/`) and read saved sessions

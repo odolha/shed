@@ -9,6 +9,7 @@ pub mod fence;
 pub mod listing;
 pub mod notes;
 pub mod resume;
+pub mod search;
 pub mod sessions;
 pub mod spend;
 mod summary;

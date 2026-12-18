@@ -137,6 +137,29 @@ pub(super) async fn call(ctx: &Ctx, tree: &Shed, call: Call) -> Result<Reply, Ap
             let sessions = tokio::task::spawn_blocking(move || sessions(&ai, &hidden)).await.map_err(|e| keeper::failed(e.to_string()))?;
             Ok(Reply::Sessions(sessions))
         }
+        Call::AiSearch(a) => {
+            let (_, ai) = ai_tab(tree, &a.tab)?;
+            let query = a.query.trim().to_string();
+            if query.is_empty() {
+                return Err(invalid("nothing to search for"));
+            }
+            if query.chars().count() > api::MAX_AI_QUERY as usize {
+                return Err(invalid(format!("a search is at most {} characters", api::MAX_AI_QUERY)));
+            }
+            let limits = shed_ai::search::Limits {
+                per_conversation: api::AI_FOUND_PER_CONVERSATION as usize,
+                conversations: a.limit.unwrap_or(api::MAX_AI_FOUND).clamp(1, api::MAX_AI_FOUND) as usize,
+                time: SEARCH_TIME,
+            };
+            let hidden = private_sessions(ctx, tree).await;
+            let found = tokio::task::spawn_blocking(move || {
+                let sessions = shed_ai::list_sessions(&ai.folder);
+                shed_ai::search::search(&ai.folder, &sessions, &hidden, &query, limits, &std::sync::atomic::AtomicBool::new(false))
+            })
+            .await
+            .map_err(|e| keeper::failed(e.to_string()))?;
+            Ok(Reply::AiFound(found_reply(found)))
+        }
         Call::AiOpenSession(a) => {
             let (tab, _) = ai_tab(tree, &a.tab)?;
             if let Some(session) = &a.session
@@ -451,6 +474,48 @@ async fn private_sessions(ctx: &Ctx, tree: &Shed) -> HashSet<String> {
         hidden.extend(private_sessions_in(pegboard.stored.iter().map(|s| &s.bench)));
     }
     hidden
+}
+
+/// How long `Call::AiSearch` reads at most (a folder of hundreds of
+/// sessions, ~1 GB, reads in well under a second once cached).
+const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// A search's results as connectors get them (positions in UTF-16 units).
+fn found_reply(s: shed_ai::search::Searched) -> api::AiFound {
+    use super::project::utf16_at;
+    let secs = |t: u64| t.min(u32::MAX as u64) as u32;
+    api::AiFound {
+        conversations: s
+            .found
+            .into_iter()
+            .map(|f| api::AiFoundConversation {
+                session: f.tip,
+                title: f.title,
+                modified: secs(f.modified),
+                parts: f.parts as u32,
+                more: f.more,
+                hits: f
+                    .hits
+                    .into_iter()
+                    .map(|h| api::AiFoundHit {
+                        ranges: h.ranges.iter().flat_map(|&(a, b)| [utf16_at(&h.text, a), utf16_at(&h.text, b)]).collect(),
+                        session: h.session,
+                        role: match h.role {
+                            shed_model::MessageRole::User => "user".into(),
+                            shed_model::MessageRole::Assistant => "assistant".into(),
+                        },
+                        at: secs(h.at),
+                        text: h.text,
+                        nth: h.nth as u32,
+                        excerpt: h.excerpt,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        complete: s.complete,
+        read: s.read as u32,
+        total: s.total as u32,
+    }
 }
 
 /// The folder's sessions as the GUI lists them: draft sessions first (the

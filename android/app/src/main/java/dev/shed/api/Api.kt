@@ -242,6 +242,57 @@ data class AiFork (
 	val after: UInt? = null
 )
 
+/// A match, in a snippet of the message it is in.
+@Serializable
+data class AiFoundHit (
+	/// The session file the message is in: the one to open
+	/// (`Call::AiOpenSession`).
+	val session: String,
+	/// `user` (a prompt) or `assistant` (Claude's answer).
+	val role: String,
+	/// When, Unix seconds (0: not known).
+	val at: UInt,
+	/// The text around the match on one line, `…` where cut.
+	val text: String,
+	/// The matches in `text`: start, end, start, end…, in UTF-16 code units.
+	val ranges: List<UInt>,
+	/// Which match of the message's text the first range is, from 0 (to
+	/// go to it with find in the conversation).
+	val nth: UInt,
+	/// The message's beginning on one line (at most 80 characters, `…`
+	/// where cut): the first entry of its role whose text holds it is the
+	/// message.
+	val excerpt: String
+)
+
+/// A conversation with matches.
+@Serializable
+data class AiFoundConversation (
+	/// Its most recent session file (as the sessions list shows it):
+	/// its title and when it was last used (Unix seconds).
+	val session: String,
+	val title: String,
+	val modified: UInt,
+	/// How many session files it has (the list's "N parts").
+	val parts: UInt,
+	val hits: List<AiFoundHit>,
+	/// It has more matches than `hits`.
+	val more: Boolean
+)
+
+/// What `Call::AiSearch` found.
+@Serializable
+data class AiFound (
+	/// Conversations with matches, newest first.
+	val conversations: List<AiFoundConversation>,
+	/// Every conversation was read; else it stopped at a limit (there may
+	/// be more).
+	val complete: Boolean,
+	/// Conversations read, of how many.
+	val read: UInt,
+	val total: UInt
+)
+
 /// Access to a folder beyond an AI tab's fence.
 @Serializable
 data class AiGrant (
@@ -466,6 +517,14 @@ data class AiRun (
 	val skipped: UInt? = null,
 	/// What it reported when it ended (Markdown).
 	val report: String? = null
+)
+
+@Serializable
+data class AiSearch (
+	val tab: String,
+	val query: String,
+	/// Conversations at most (fewer than `MAX_AI_FOUND`); none: that.
+	val limit: UInt? = null
 )
 
 @Serializable
@@ -2261,6 +2320,18 @@ sealed class Call {
 	@Serializable
 	@SerialName("SwitchSuite")
 	data class SwitchSuite(val content: dev.shed.api.SwitchSuite): Call()
+	/// Searches the text of the conversations in the AI tab's folder: the
+	/// user's prompts and Claude's answers (code blocks too; not tool calls,
+	/// their output, thinking or Claude Code's notes), case aside. One
+	/// result per conversation as the sessions list groups them, newest
+	/// first, each with a few snippets. Sessions of private tabs are never
+	/// searched. Stops at `MAX_AI_FOUND` conversations (or `limit`, if
+	/// fewer), `AI_FOUND_PER_CONVERSATION` snippets each, and a few seconds;
+	/// `AiFound::complete` says whether it read everything. A query is at
+	/// most `MAX_AI_QUERY` characters. Changes nothing. → `AiFound`
+	@Serializable
+	@SerialName("AiSearch")
+	data class AiSearch(val content: dev.shed.api.AiSearch): Call()
 }
 
 /// A call on a workspace. Answered by one `Response` with the same id.
@@ -2356,6 +2427,9 @@ sealed class Reply {
 	@Serializable
 	@SerialName("FileBytes")
 	data class FileBytes(val content: dev.shed.api.FileBytes): Reply()
+	@Serializable
+	@SerialName("AiFound")
+	data class AiFound(val content: dev.shed.api.AiFound): Reply()
 }
 
 @Serializable

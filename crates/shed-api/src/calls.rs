@@ -237,6 +237,16 @@ pub enum Call {
     /// where the workspace's desktop runs Shed. Asking first is the app's:
     /// the benches it closes are the running ones not in the suite. → `Done`
     SwitchSuite(SwitchSuite),
+    /// Searches the text of the conversations in the AI tab's folder: the
+    /// user's prompts and Claude's answers (code blocks too; not tool calls,
+    /// their output, thinking or Claude Code's notes), case aside. One
+    /// result per conversation as the sessions list groups them, newest
+    /// first, each with a few snippets. Sessions of private tabs are never
+    /// searched. Stops at `MAX_AI_FOUND` conversations (or `limit`, if
+    /// fewer), `AI_FOUND_PER_CONVERSATION` snippets each, and a few seconds;
+    /// `AiFound::complete` says whether it read everything. A query is at
+    /// most `MAX_AI_QUERY` characters. Changes nothing. → `AiFound`
+    AiSearch(AiSearch),
 }
 
 impl Call {
@@ -265,6 +275,7 @@ impl Call {
                 | Call::RenderMarkdownPicture(_)
                 | Call::HighlightCode(_)
                 | Call::ReadFileBytes(_)
+                | Call::AiSearch(_)
         )
     }
 }
@@ -304,6 +315,7 @@ pub enum Reply {
     /// (none for a language not known).
     CodeHighlights(Vec<Vec<Vec<Highlight>>>),
     FileBytes(FileBytes),
+    AiFound(AiFound),
 }
 
 // ---------------------------------------------------------------- arguments
@@ -388,6 +400,81 @@ pub struct SetBadge {
     pub bench: BenchRef,
     #[serde(default)]
     pub badge: Option<String>,
+}
+
+/// The longest query `Call::AiSearch` takes, in characters.
+pub const MAX_AI_QUERY: u32 = 200;
+/// The most conversations `Call::AiSearch` gives.
+pub const MAX_AI_FOUND: u32 = 50;
+/// Snippets per conversation `Call::AiSearch` gives.
+pub const AI_FOUND_PER_CONVERSATION: u32 = 3;
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSearch {
+    pub tab: String,
+    pub query: String,
+    /// Conversations at most (fewer than `MAX_AI_FOUND`); none: that.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// What `Call::AiSearch` found.
+#[typeshare]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiFound {
+    /// Conversations with matches, newest first.
+    pub conversations: Vec<AiFoundConversation>,
+    /// Every conversation was read; else it stopped at a limit (there may
+    /// be more).
+    pub complete: bool,
+    /// Conversations read, of how many.
+    pub read: u32,
+    pub total: u32,
+}
+
+/// A conversation with matches.
+#[typeshare]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiFoundConversation {
+    /// Its most recent session file (as the sessions list shows it):
+    /// its title and when it was last used (Unix seconds).
+    pub session: String,
+    pub title: String,
+    pub modified: u32,
+    /// How many session files it has (the list's "N parts").
+    pub parts: u32,
+    pub hits: Vec<AiFoundHit>,
+    /// It has more matches than `hits`.
+    pub more: bool,
+}
+
+/// A match, in a snippet of the message it is in.
+#[typeshare]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiFoundHit {
+    /// The session file the message is in: the one to open
+    /// (`Call::AiOpenSession`).
+    pub session: String,
+    /// `user` (a prompt) or `assistant` (Claude's answer).
+    pub role: String,
+    /// When, Unix seconds (0: not known).
+    pub at: u32,
+    /// The text around the match on one line, `…` where cut.
+    pub text: String,
+    /// The matches in `text`: start, end, start, end…, in UTF-16 code units.
+    pub ranges: Vec<u32>,
+    /// Which match of the message's text the first range is, from 0 (to
+    /// go to it with find in the conversation).
+    pub nth: u32,
+    /// The message's beginning on one line (at most 80 characters, `…`
+    /// where cut): the first entry of its role whose text holds it is the
+    /// message.
+    pub excerpt: String,
 }
 
 #[typeshare]
@@ -1618,5 +1705,28 @@ mod tests {
         assert_eq!(serde_json::from_str::<Reply>(&json).unwrap(), reply);
         // Whole pieces of Base64 stay well inside the nexus's 24 MB frames.
         assert!((MAX_FILE_CHUNK as usize).div_ceil(3) * 4 < 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn ai_search_changes_nothing_and_reads_as_json() {
+        let call: Call = serde_json::from_str(r#"{"type":"AiSearch","content":{"tab":"t","query":"login"}}"#).unwrap();
+        assert_eq!(call, Call::AiSearch(AiSearch { tab: "t".into(), query: "login".into(), limit: None }));
+        assert!(!call.changes());
+        let reply = Reply::AiFound(AiFound {
+            conversations: vec![AiFoundConversation {
+                session: "s".into(),
+                title: "Cookies".into(),
+                modified: 5,
+                parts: 1,
+                hits: vec![AiFoundHit { session: "s".into(), role: "user".into(), at: 3, text: "the login".into(), ranges: vec![4, 9], nth: 0, excerpt: "the login".into() }],
+                more: false,
+            }],
+            complete: true,
+            read: 1,
+            total: 1,
+        });
+        let json = serde_json::to_string(&reply).unwrap();
+        assert!(json.starts_with(r#"{"type":"AiFound","content":{"conversations":[{"session":"s","title":"Cookies","modified":5,"parts":1,"hits":[{"session":"s","role":"user","at":3,"#), "{json}");
+        assert_eq!(serde_json::from_str::<Reply>(&json).unwrap(), reply);
     }
 }

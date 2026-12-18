@@ -378,6 +378,7 @@ pub(crate) async fn call(ctx: Arc<Ctx>, call: Call) -> Result<Reply, ApiError> {
         | Call::AiExplain(_)
         | Call::AiAsk(_)
         | Call::AiForgetAsked(_)
+        | Call::AiSearch(_)
         | Call::AiStart(_) => ai::call(&ctx, &tree, call).await,
 
         // ---- projects

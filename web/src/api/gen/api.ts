@@ -176,6 +176,64 @@ export interface AiFork {
 	after?: number | null;
 }
 
+/** A match, in a snippet of the message it is in. */
+export interface AiFoundHit {
+	/**
+	 * The session file the message is in: the one to open
+	 * (`Call::AiOpenSession`).
+	 */
+	session: string;
+	/** `user` (a prompt) or `assistant` (Claude's answer). */
+	role: string;
+	/** When, Unix seconds (0: not known). */
+	at: number;
+	/** The text around the match on one line, `…` where cut. */
+	text: string;
+	/** The matches in `text`: start, end, start, end…, in UTF-16 code units. */
+	ranges: number[];
+	/**
+	 * Which match of the message's text the first range is, from 0 (to
+	 * go to it with find in the conversation).
+	 */
+	nth: number;
+	/**
+	 * The message's beginning on one line (at most 80 characters, `…`
+	 * where cut): the first entry of its role whose text holds it is the
+	 * message.
+	 */
+	excerpt: string;
+}
+
+/** A conversation with matches. */
+export interface AiFoundConversation {
+	/**
+	 * Its most recent session file (as the sessions list shows it):
+	 * its title and when it was last used (Unix seconds).
+	 */
+	session: string;
+	title: string;
+	modified: number;
+	/** How many session files it has (the list's "N parts"). */
+	parts: number;
+	hits: AiFoundHit[];
+	/** It has more matches than `hits`. */
+	more: boolean;
+}
+
+/** What `Call::AiSearch` found. */
+export interface AiFound {
+	/** Conversations with matches, newest first. */
+	conversations: AiFoundConversation[];
+	/**
+	 * Every conversation was read; else it stopped at a limit (there may
+	 * be more).
+	 */
+	complete: boolean;
+	/** Conversations read, of how many. */
+	read: number;
+	total: number;
+}
+
 /** Access to a folder beyond an AI tab's fence. */
 export interface AiGrant {
 	path: string;
@@ -382,6 +440,13 @@ export interface AiRun {
 	skipped?: number;
 	/** What it reported when it ended (Markdown). */
 	report?: string;
+}
+
+export interface AiSearch {
+	tab: string;
+	query: string;
+	/** Conversations at most (fewer than `MAX_AI_FOUND`); none: that. */
+	limit?: number | null;
 }
 
 export interface AiSend {
@@ -1874,7 +1939,19 @@ export type Call =
 	 * where the workspace's desktop runs Shed. Asking first is the app's:
 	 * the benches it closes are the running ones not in the suite. → `Done`
 	 */
-	| { type: "SwitchSuite", content: SwitchSuite };
+	| { type: "SwitchSuite", content: SwitchSuite }
+	/**
+	 * Searches the text of the conversations in the AI tab's folder: the
+	 * user's prompts and Claude's answers (code blocks too; not tool calls,
+	 * their output, thinking or Claude Code's notes), case aside. One
+	 * result per conversation as the sessions list groups them, newest
+	 * first, each with a few snippets. Sessions of private tabs are never
+	 * searched. Stops at `MAX_AI_FOUND` conversations (or `limit`, if
+	 * fewer), `AI_FOUND_PER_CONVERSATION` snippets each, and a few seconds;
+	 * `AiFound::complete` says whether it read everything. A query is at
+	 * most `MAX_AI_QUERY` characters. Changes nothing. → `AiFound`
+	 */
+	| { type: "AiSearch", content: AiSearch };
 
 /** A call on a workspace. Answered by one `Response` with the same id. */
 export interface Request {
@@ -1918,7 +1995,8 @@ export type Reply =
 	 * (none for a language not known).
 	 */
 	| { type: "CodeHighlights", content: Highlight[][][] }
-	| { type: "FileBytes", content: FileBytes };
+	| { type: "FileBytes", content: FileBytes }
+	| { type: "AiFound", content: AiFound };
 
 export interface Response {
 	id: number;
