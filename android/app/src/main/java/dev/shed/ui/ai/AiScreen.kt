@@ -2,6 +2,8 @@ package dev.shed.ui.ai
 
 import android.net.Uri
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -72,6 +74,7 @@ import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -135,6 +138,7 @@ import dev.shed.api.AiAnswerQuestions
 import dev.shed.api.AiEdit
 import dev.shed.api.AiEntry
 import dev.shed.api.AiInfo
+import dev.shed.api.AiOpenSession
 import dev.shed.api.AiQueued
 import dev.shed.api.AiRevert
 import dev.shed.api.AiSend
@@ -174,8 +178,10 @@ import dev.shed.ui.common.span
 import dev.shed.ui.logbook.copy
 import dev.shed.ui.theme.LocalShed
 import dev.shed.ui.workspaceState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Claude Code's permission modes: its value and the label. */
 val MODES = listOf(
@@ -264,6 +270,8 @@ fun AiScreen(nav: NavController, ws: String, tabId: String) {
     var bigPicture by remember { mutableStateOf<ImageBitmap?>(null) }
     val context = LocalContext.current
     var timer by remember { mutableStateOf<AiTimer?>(null) }
+    // A hit of search-all: find opens on it once its session is shown.
+    var findRequest by remember { mutableStateOf<FindRequest?>(null) }
     // Runs' times and timers' countdowns: every second while one is in its
     // first (or last) minute, else every 30 s; nothing to count, no ticking.
     val now = remember { mutableLongStateOf(nowSeconds()) }
@@ -320,7 +328,15 @@ fun AiScreen(nav: NavController, ws: String, tabId: String) {
             timer = { timer = it },
         )
     }
-    AiTabView(data, actions, { now.longValue }, mergeIn, review = { modifier, onCount -> ReviewPanel(ws, tabId, modifier, onCount) }) { mergeIn = null }
+    AiTabView(
+        data,
+        actions,
+        { now.longValue },
+        mergeIn,
+        review = { modifier, onCount -> ReviewPanel(ws, tabId, modifier, onCount) },
+        findRequest = findRequest,
+        onFindTaken = { findRequest = null },
+    ) { mergeIn = null }
 
     timer?.let { t ->
         AlertDialog(
@@ -336,7 +352,25 @@ fun AiScreen(nav: NavController, ws: String, tabId: String) {
         )
     }
 
-    if (showSessions) SessionsSheet(ws, tabId, vm, sessions, currentKey, canChange) { showSessions = false }
+    if (showSessions) {
+        SessionsSheet(ws, tabId, vm, sessions, currentKey, canChange, shown = status?.session, onFind = { req ->
+            val shown = status?.session
+            findRequest = req.copy(from = shown)
+            // Another session: opened, find waiting for its transcript.
+            if (req.session != shown) {
+                runner.run {
+                    try {
+                        session.socket.call(ws, Call.AiOpenSession(AiOpenSession(tabId, req.session)))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        findRequest = null
+                        throw e
+                    }
+                }
+            }
+        }) { showSessions = false }
+    }
     if (showDrafts) DraftsSheet(ws, tabId, ai, currentKey, canChange, onMerge = { mergeIn = it }) { showDrafts = false }
     editing?.let { action ->
         TextDialog(
@@ -400,6 +434,9 @@ fun AiTabView(
     mergeIn: String? = null,
     /** The review, shown in place of the conversation under Conversation | Review; without it, the top bar's button opens it. */
     review: (@Composable (Modifier, (Int) -> Unit) -> Unit)? = null,
+    /** A hit of search-all to find, once its session is the one shown; [onFindTaken] when it is. */
+    findRequest: FindRequest? = null,
+    onFindTaken: () -> Unit = {},
     onMerged: () -> Unit = {},
 ) {
     val runner = rememberRunner()
@@ -412,6 +449,15 @@ fun AiTabView(
     var selecting by remember { mutableStateOf<String?>(null) }
     var reviewing by rememberSaveable(data.tab) { mutableStateOf(false) }
     var reviewCount by remember(data.tab) { mutableIntStateOf(0) }
+    val find = remember(data.tab) { FindState() }
+    BackHandler(enabled = find.open) { find.close() }
+    LaunchedEffect(findRequest, data.status?.session, data.entries != null) {
+        val req = findRequest ?: return@LaunchedEffect
+        if (data.entries == null || !req.ready(data.status?.session)) return@LaunchedEffect
+        reviewing = false
+        find.openWith(req.query, req.target)
+        onFindTaken()
+    }
     val shed = LocalShed.current
     val copied = stringResource(R.string.copied)
     fun copyText(text: String) {
@@ -431,6 +477,7 @@ fun AiTabView(
         accent = data.accent,
         onBack = on.back,
         actions = {
+            IconButton(onClick = { reviewing = false; find.show() }) { Icon(Icons.Default.Search, stringResource(R.string.ai_find)) }
             IconButton(onClick = on.sessions) { Icon(Icons.Default.History, stringResource(R.string.ai_sessions)) }
             if (review == null) IconButton(onClick = on.review) { Icon(Icons.Default.RateReview, stringResource(R.string.ai_review)) }
             Box {
@@ -477,6 +524,7 @@ fun AiTabView(
                     return@Column
                 }
                 if (!full) StatusLine(data.ai, data.status, data.limits, compact = false)
+                if (find.open && !full) FindBar(find)
                 val list = data.entries
                 Box(if (full) Modifier.height(0.dp).clipToBounds() else Modifier.weight(1f)) {
                     when {
@@ -485,20 +533,23 @@ fun AiTabView(
                         list.isEmpty() -> EmptyNote(stringResource(R.string.ai_empty))
                         // Another session: opened at its end, following, as a new one.
                         else -> key(data.status?.session) {
-                            Transcript(
-                            list,
-                            data.status,
-                            now,
-                            data.pictures,
-                            on.loadPicture,
-                            data.canChange,
-                            onUser = onUser,
-                            onOpenRun = { openRun = it },
-                            onAnswer = { request, allow, always -> runner.run { on.send(Call.AiAnswer(AiAnswer(data.tab, request, allow, always))) } },
-                            onAnswers = { request, answers -> runner.run { on.send(Call.AiAnswerQuestions(AiAnswerQuestions(data.tab, request, answers))) } },
-                            onPicture = on.picture,
-                            navigation = !typing,
-                            )
+                            CompositionLocalProvider(LocalFind provides find) {
+                                Transcript(
+                                    list,
+                                    data.status,
+                                    now,
+                                    data.pictures,
+                                    on.loadPicture,
+                                    data.canChange,
+                                    onUser = onUser,
+                                    onOpenRun = { openRun = it },
+                                    onAnswer = { request, allow, always -> runner.run { on.send(Call.AiAnswer(AiAnswer(data.tab, request, allow, always))) } },
+                                    onAnswers = { request, answers -> runner.run { on.send(Call.AiAnswerQuestions(AiAnswerQuestions(data.tab, request, answers))) } },
+                                    onPicture = on.picture,
+                                    navigation = !typing,
+                                    find = find,
+                                )
+                            }
                         }
                     }
                 }
@@ -623,6 +674,7 @@ private fun Transcript(
     onPicture: (ImageBitmap) -> Unit,
     /** The ▲ ▼ between your messages (not while typing: the room is short). */
     navigation: Boolean,
+    find: FindState,
 ) {
     val shed = LocalShed.current
     val scope = rememberCoroutineScope()
@@ -638,8 +690,47 @@ private fun Transcript(
     fun toEnd() = (list.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
     val moreBelow by remember { derivedStateOf { !endNow() } }
     LaunchedEffect(list) {
-        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) follow.dragged() }
+        list.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) {
+                follow.dragged()
+                find.revealPending = false
+            }
+        }
     }
+    // Find: the matches again when the query, the case or the conversation
+    // changes (off the main thread: a long conversation is a lot of text).
+    val session = status?.session
+    LaunchedEffect(entries, find.open, find.query, find.caseSensitive, find.asked) {
+        if (!find.open) return@LaunchedEffect
+        val query = find.query
+        val case = find.caseSensitive
+        val found = if (query.isEmpty()) emptyList() else withContext(Dispatchers.Default) { findMatches(entries, query, case) }
+        find.found(entries, query, case, session, found, list.firstVisibleItemIndex)
+    }
+    // Going to the current match: its entry scrolled to (unless in sight),
+    // then its text brings the match itself into view (`rememberReveal`).
+    // Every entry is in the list (item i is entry i), so nothing to load.
+    var revealed by remember { mutableIntStateOf(find.reveal) }
+    LaunchedEffect(find.reveal) {
+        if (find.reveal == revealed) return@LaunchedEffect
+        revealed = find.reveal
+        val match = find.currentMatch ?: return@LaunchedEffect
+        find.revealPending = false
+        follow.away()
+        val info = list.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.index == match.entry }
+        // Wholly in sight (or taller than the screen and on it): the text brings the match in.
+        val inSight = item != null && (
+            (item.offset >= info.viewportStartOffset && item.offset + item.size <= info.viewportEndOffset) ||
+                (item.size > info.viewportEndOffset - info.viewportStartOffset && item.offset < info.viewportEndOffset && item.offset + item.size > info.viewportStartOffset)
+            )
+        if (!inSight) list.animateScrollToItem(match.entry)
+        find.revealPending = true
+    }
+    val marking = find.open && find.query.isNotEmpty()
+    val current = find.currentMatch
+    fun marks(index: Int): FindMarks? =
+        if (marking) FindMarks(find.query, find.caseSensitive, if (current?.entry == index) current.k else -1) else null
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress }.collect { moving -> if (!moving) follow.settled(endNow()) }
     }
@@ -661,18 +752,18 @@ private fun Transcript(
         ) {
             itemsIndexed(entries) { index, entry ->
                 when (entry) {
-                    is AiEntry.User -> UserEntry(entry.content, pictures, loadPicture, canChange, { onUser(it, index, entry.content.text) }, onPicture)
-                    is AiEntry.Assistant -> AssistantEntry(entry.content.text, entry.content.at?.toLong() ?: 0L)
+                    is AiEntry.User -> UserEntry(entry.content, pictures, loadPicture, canChange, { onUser(it, index, entry.content.text) }, onPicture, marks(index))
+                    is AiEntry.Assistant -> AssistantEntry(entry.content.text, entry.content.at?.toLong() ?: 0L, marks(index))
                     is AiEntry.Thinking -> ThinkingEntry(entry.content.text)
-                    is AiEntry.Tool -> ToolEntry(entry.content, status, now, pictures, loadPicture, onPicture, onOpenRun)
+                    is AiEntry.Tool -> ToolEntry(entry.content, status, now, pictures, loadPicture, onPicture, onOpenRun, marks(index))
                     is AiEntry.Permission -> PermissionEntry(
                         entry.content,
                         canChange,
                         onAnswer = { allow, always -> onAnswer(entry.content.request, allow, always) },
                         onAnswers = { onAnswers(entry.content.request, it) },
                     )
-                    is AiEntry.Notice -> NoticeEntry(entry.content.text, entry.content.error == true, entry.content.at?.toLong() ?: 0L)
-                    is AiEntry.Note -> NoteEntry(entry.content)
+                    is AiEntry.Notice -> NoticeEntry(entry.content.text, entry.content.error == true, entry.content.at?.toLong() ?: 0L, marks(index))
+                    is AiEntry.Note -> NoteEntry(entry.content, marks(index))
                     // An entry a newer workspace sends that this version does not know: kept in its place, shown as nothing.
                     AiEntry.Unknown -> {}
                 }

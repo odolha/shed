@@ -182,6 +182,17 @@ mod ask;
 mod remote;
 #[path = "ai_fence.rs"]
 mod fence;
+#[path = "ai_search.rs"]
+mod search;
+
+/// Find in the conversation: the field, the entry shown, and the entries
+/// with a match (as last looked).
+struct Find {
+    editor: Entity<LineEditor>,
+    at: Option<usize>,
+    hits: Vec<usize>,
+    _changed: Subscription,
+}
 
 /// After a model's name, Claude Code's choice of its 1M-token context.
 const LARGE_CONTEXT: &str = "[1m]";
@@ -311,8 +322,10 @@ pub struct AiView {
     ticker: Option<Task<()>>,
     /// Claude Code was asked to start ahead of the first prompt.
     warming: bool,
-    /// Find in the conversation (Ctrl+F): the field, and the entry shown.
-    find: Option<(Entity<LineEditor>, Option<usize>, Subscription)>,
+    /// Find in the conversation (Ctrl+F).
+    find: Option<Find>,
+    /// Searching the conversations' text, in the sessions list (`ai_search.rs`).
+    text_search: Option<search::TextSearch>,
     /// The task list is opened.
     tasks_open: bool,
     /// Claude's answers as drawn, by entry (parsed again when they change).
@@ -377,6 +390,8 @@ struct Jump {
     uuid: Option<String>,
     role: shed_model::MessageRole,
     excerpt: String,
+    /// Found by searching the conversations: find goes on from there.
+    found: bool,
     /// Given up on, if its conversation has not come by then.
     until: std::time::Instant,
 }
@@ -489,7 +504,10 @@ impl AiView {
                 TextEvent::Save => this.save_draft(cx),
                 TextEvent::ToggleWrap | TextEvent::Bookmark => {}
             }),
-            cx.observe(&filter, |_, _, cx| cx.notify()),
+            cx.observe(&filter, |this, _, cx| {
+                this.text_search_changed(cx);
+                cx.notify();
+            }),
         ];
         // Every entry measured, so the scrollbar knows the whole length.
         let list = ListState::new(0, ListAlignment::Top, px(600.0)).measure_all();
@@ -545,6 +563,7 @@ impl AiView {
             ticker: None,
             warming: false,
             find: None,
+            text_search: None,
             tasks_open: false,
             parsed: HashMap::new(),
             sel: md_draw::TextSel::default(),
@@ -786,15 +805,25 @@ impl AiView {
     }
 
     fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = cx.new(|cx| LineEditor::new(String::new(), cx).without_hint());
+        // Open already: to the field again.
+        if let Some(f) = &self.find {
+            window.focus(&f.editor.read(cx).focus_handle(cx), cx);
+            return;
+        }
+        self.open_find_with(String::new(), window, cx);
+    }
+
+    /// Find opened with `query` in it, nothing gone to yet.
+    fn open_find_with(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = cx.new(|cx| LineEditor::selected(query, cx).without_hint());
         window.focus(&editor.read(cx).focus_handle(cx), cx);
-        let sub = cx.observe(&editor, |this, _, cx| {
+        let changed = cx.observe(&editor, |this, _, cx| {
             if let Some(f) = &mut this.find {
-                f.1 = None;
+                f.at = None;
             }
             this.find_step(false, cx);
         });
-        self.find = Some((editor, None, sub));
+        self.find = Some(Find { editor, at: None, hits: Vec::new(), _changed: changed });
         cx.notify();
     }
 
@@ -903,25 +932,42 @@ impl AiView {
             .into_any_element()
     }
 
-    /// Goes to the next (or previous) entry containing what is typed.
-    fn find_step(&mut self, back: bool, cx: &mut Context<Self>) {
-        let Some((editor, at, _)) = &self.find else { return };
-        let query = editor.read(cx).text().to_lowercase();
+    /// The entries containing what find has typed, case aside.
+    fn find_hits(&self, cx: &gpui::App) -> Vec<usize> {
+        let Some(f) = &self.find else { return Vec::new() };
+        let query = f.editor.read(cx).text().to_lowercase();
         if query.is_empty() {
-            return;
+            return Vec::new();
         }
+        (0..self.entries.len()).filter(|i| Self::entry_text(&self.entries[*i]).to_lowercase().contains(&query)).collect()
+    }
+
+    /// Goes to the next (or previous) entry containing what is typed; the
+    /// first one from what is in view when nothing was gone to yet.
+    fn find_step(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(at) = self.find.as_ref().map(|f| f.at) else { return };
+        let hits = self.find_hits(cx);
         let n = self.entries.len();
-        let start = at.map_or(if back { n } else { 0 }, |a| if back { a } else { a + 1 });
-        let hits: Vec<usize> = (0..n).filter(|i| Self::entry_text(&self.entries[*i]).to_lowercase().contains(&query)).collect();
-        let next = if back { hits.iter().rev().find(|i| **i < start).or(hits.last()) } else { hits.iter().find(|i| **i >= start).or(hits.first()) };
-        if let Some(&i) = next {
-            if let Some(f) = &mut self.find {
-                f.1 = Some(i);
-            }
+        let start = at.map_or(if back { n } else { self.top_entry().0 }, |a| if back { a } else { a + 1 });
+        let next = if back { hits.iter().rev().find(|i| **i < start).or(hits.last()) } else { hits.iter().find(|i| **i >= start).or(hits.first()) }.copied();
+        if let Some(f) = &mut self.find {
+            f.at = next.or(f.at.filter(|a| hits.contains(a)));
+            f.hits = hits;
+        }
+        if let Some(i) = next {
             self.reveal(i);
             self.list.scroll_to_reveal_item(self.row(i));
         }
         cx.notify();
+    }
+
+    /// Find at entry `i`, as a conversation search's result asked.
+    fn find_at(&mut self, i: usize, cx: &mut Context<Self>) {
+        let hits = self.find_hits(cx);
+        if let Some(f) = &mut self.find {
+            f.at = Some(i);
+            f.hits = hits;
+        }
     }
 
     fn find_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -933,6 +979,7 @@ impl AiView {
                 cx.notify();
             }
             "enter" => self.find_step(event.keystroke.modifiers.shift, cx),
+            "up" | "down" => self.find_step(event.keystroke.key == "up", cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -1539,6 +1586,8 @@ impl AiView {
             "escape" if self.editing.is_some() => self.cancel_edit(cx),
             "escape" if self.editing_draft.is_some() => self.finish_draft_edit(false, cx),
             "escape" if self.status.state != AiState::Idle => self.stop(),
+            // Ctrl+Shift+F: search every conversation's text; Ctrl+F: this one.
+            "f" if sec && ks.modifiers.shift => self.set_text_search(true, window, cx),
             "f" if sec => self.open_find(window, cx),
             // Ctrl+Shift+R: the review of what changed.
             "r" if sec && ks.modifiers.shift => self.open_review(self.review_scope, window, cx),
@@ -1762,11 +1811,15 @@ impl AiView {
     /// shown, then the message (by its id, else by its first words)
     /// scrolled to and marked for a moment.
     pub fn go_to_message(&mut self, session: Option<String>, uuid: Option<String>, role: shed_model::MessageRole, excerpt: String, cx: &mut Context<Self>) {
+        self.jump_to(Jump { session, uuid, role, excerpt, found: false, until: std::time::Instant::now() + Duration::from_secs(15) }, cx);
+    }
+
+    fn jump_to(&mut self, jump: Jump, cx: &mut Context<Self>) {
         let shown = self.status.session.clone().or_else(|| self.ai.session.clone());
-        if session.is_some() && session != shown {
-            self.open_session(session.clone());
+        if jump.session.is_some() && jump.session != shown {
+            self.open_session(jump.session.clone());
         }
-        self.jump = Some(Jump { session, uuid, role, excerpt, until: std::time::Instant::now() + Duration::from_secs(15) });
+        self.jump = Some(jump);
         self.try_jump(cx);
     }
 
@@ -1786,8 +1839,12 @@ impl AiView {
         if found.is_none() && self.entries.is_empty() {
             return;
         }
+        let from_search = jump.found;
         self.jump = None;
         if let Some(i) = found {
+            if from_search {
+                self.find_at(i, cx);
+            }
             self.show_entry(i, cx);
         }
     }
@@ -3163,7 +3220,7 @@ impl AiView {
                 el.into_any_element()
             }
         };
-        let found = self.find.as_ref().is_some_and(|f| f.1 == Some(i)) || self.flash.as_ref().is_some_and(|f| f.0 == i);
+        let found = self.find.as_ref().is_some_and(|f| f.at == Some(i)) || self.flash.as_ref().is_some_and(|f| f.0 == i);
         div()
             .id(("entry", i))
             .debug_selector(move || format!("entry-{i}"))
@@ -4555,11 +4612,13 @@ impl AiView {
                     .child(button("cancel-draft-edit", "close", "Cancel", ui.text).on_click(cx.listener(|this, _, _, cx| this.finish_draft_edit(false, cx)))),
             );
         }
-        if let Some((editor, at, _)) = &self.find {
+        if let Some(Find { editor, at, hits, .. }) = &self.find {
             any = true;
-            let status = match at {
-                Some(i) => format!("entry {}", i + 1),
-                None => "Enter finds the next".into(),
+            let typed = !editor.read(cx).text().is_empty();
+            let status = match at.and_then(|a| hits.iter().position(|h| *h == a)) {
+                Some(n) => format!("{} of {}", n + 1, hits.len()),
+                None if typed && hits.is_empty() => "No matches".into(),
+                None => "Enter finds the next, Shift+Enter the previous".into(),
             };
             out = out.child(
                 div()
@@ -4569,7 +4628,34 @@ impl AiView {
                     .capture_key_down(cx.listener(Self::find_key))
                     .child(div().text_color(hsla(ui.text_dim)).child("Find:"))
                     .child(div().w(px(280.0)).child(editor.clone()))
-                    .child(div().text_color(hsla(ui.text_dim)).child(status)),
+                    .child(div().text_color(hsla(ui.text_dim)).child(status))
+                    .children([("find-prev", "arrow-up", "Previous (Shift+Enter)", true), ("find-next", "arrow-down", "Next (Enter)", false)].map(|(id, glyph, tip, back)| {
+                        div()
+                            .id(id)
+                            .p_0p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hsla(ui.tab_hover)))
+                            .tooltip(menu::tooltip(tip))
+                            .on_click(cx.listener(move |this, _, _, cx| this.find_step(back, cx)))
+                            .child(svg().path(icon(glyph)).size(px(12.0)).text_color(hsla(ui.text_dim)))
+                    }))
+                    .child(
+                        div()
+                            .id("find-close")
+                            .p_0p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hsla(ui.tab_hover)))
+                            .tooltip(menu::tooltip("Close (Escape)"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.find = None;
+                                let target = this.focus_target(cx);
+                                window.focus(&target, cx);
+                                cx.notify();
+                            }))
+                            .child(svg().path(icon("close")).size(px(12.0)).text_color(hsla(ui.text_dim))),
+                    ),
             );
         }
         if let Some(tasks) = self.tasks() {
@@ -4678,6 +4764,8 @@ impl Render for AiView {
                 .flex_col()
                 .child(uniform_list("ai-prompts", shown, cx.processor(|this, range, _, cx| this.render_prompt_rows(range, cx))).track_scroll(&self.prompts_scroll).flex_1().min_h_0())
                 .child(crate::scrollbar::vertical(crate::scrollbar::Source::uniform(&self.prompts_scroll), &self.prompts_bar, &ui, false).absolute().top_0().right_0().bottom_0())
+        } else if self.text_search.is_some() {
+            div().flex_1().min_h_0().flex().flex_col().child(self.render_found(cx))
         } else {
             div()
                 .relative()
@@ -4704,7 +4792,11 @@ impl Render for AiView {
                 .when(!on, |d| d.text_color(hsla(ui.text_dim)).hover(|s| s.bg(hsla(ui.tab_hover))))
                 .tooltip(menu::tooltip(if prompts { "Your messages in this conversation: click one to go to it" } else { "Claude Code's sessions in this tab's folder: click one to open it" }))
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // The filter is the prompts' then.
+                    if prompts && this.text_search.is_some() {
+                        this.set_text_search(false, window, cx);
+                    }
                     this.show_prompts = prompts;
                     this.follow_beat(cx);
                     cx.notify();
@@ -4795,7 +4887,14 @@ impl Render for AiView {
                             .child("New Session"),
                     )
                     .child(switch)
-                    .child(div().text_size(px(12.0 * self.z())).child(self.filter.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().flex_1().min_w_0().text_size(px(12.0 * self.z())).child(self.filter.clone()))
+                            .when(!self.show_prompts, |d| d.child(self.render_text_search_switch(cx))),
+                    )
                     // Deleting a session did not work: why, until clicked away.
                     .when_some(self.delete_problem.clone(), |d, problem| {
                         d.child(

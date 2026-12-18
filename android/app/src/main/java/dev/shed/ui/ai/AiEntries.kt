@@ -84,6 +84,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.text.AnnotatedString
 import dev.shed.api.AiActivity
 import dev.shed.api.AiEntry
 import dev.shed.api.AiNote
@@ -136,6 +137,7 @@ fun UserEntry(
     canChange: Boolean,
     onAction: (UserMenu) -> Unit,
     onPicture: (ImageBitmap) -> Unit,
+    marks: FindMarks? = null,
 ) {
     val shed = LocalShed.current
     val haptics = LocalHapticFeedback.current
@@ -157,7 +159,9 @@ fun UserEntry(
                     )
                     .padding(12.dp),
             ) {
-                Text(user.text, style = MaterialTheme.typography.bodyMedium)
+                val text = rememberMarked(user.text, marks)
+                val reveal = rememberReveal(text)
+                Text(text, style = MaterialTheme.typography.bodyMedium, onTextLayout = reveal.onLayout, modifier = reveal.modifier)
                 val names = user.pictures.orEmpty()
                 if (names.isNotEmpty()) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
@@ -272,12 +276,13 @@ fun ToolEntry(
     loadPicture: (String) -> Unit,
     onPicture: (ImageBitmap) -> Unit,
     onOpenRun: (String) -> Unit = {},
+    marks: FindMarks? = null,
 ) {
     val shed = LocalShed.current
     val run = tool.run
     val working = status != null && status.state != AiActivity.Idle
     if (run != null) {
-        RunEntry(tool, run, working, now()) { onOpenRun(tool.id) }
+        RunEntry(tool, run, working, now(), marks) { onOpenRun(tool.id) }
         return
     }
     var open by rememberSaveable(tool.id) { mutableStateOf(false) }
@@ -289,13 +294,18 @@ fun ToolEntry(
             ToolIcon(tool, shed.textDim)
             HSpace(8)
             Column(Modifier.weight(1f)) {
+                // Its title line is what find searches; the details stay folded.
+                val title = rememberMarked(toolTitle(tool), marks)
+                val reveal = rememberReveal(title)
                 Text(
-                    tool.summary,
+                    title,
                     fontFamily = Mono,
                     fontSize = 12.sp,
                     color = shed.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = reveal.onLayout,
+                    modifier = reveal.modifier,
                 )
                 // When a timer it set fires.
                 firesLine(tool, status, now())?.let {
@@ -330,7 +340,7 @@ fun ToolEntry(
  * lines at most); its state, for how long, its tool calls; what it does now.
  */
 @Composable
-fun RunEntry(tool: AiTool, run: AiRun, working: Boolean, now: Long, onOpen: () -> Unit) {
+fun RunEntry(tool: AiTool, run: AiRun, working: Boolean, now: Long, marks: FindMarks? = null, onOpen: () -> Unit) {
     val shed = LocalShed.current
     val running = run.running
     Row(
@@ -344,12 +354,16 @@ fun RunEntry(tool: AiTool, run: AiRun, working: Boolean, now: Long, onOpen: () -
         Box(Modifier.padding(top = 2.dp)) { ToolIcon(tool, if (running) shed.ink(shed.accent) else shed.textDim, 18.dp) }
         HSpace(10)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val title = rememberMarked(runTitle(tool), marks)
+            val reveal = rememberReveal(title)
             Text(
-                runTitle(tool),
+                title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontFamily = if (tool.isAgent) null else Mono,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                onTextLayout = reveal.onLayout,
+                modifier = reveal.modifier,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 StateChip(run, working)
@@ -511,7 +525,7 @@ private fun AgentStep(parent: String, step: AiTool, running: Boolean, working: B
 
 /** One of Claude Code's own notes: a line with its kind's icon and time, its detail folded. */
 @Composable
-fun NoteEntry(note: AiNote) {
+fun NoteEntry(note: AiNote, marks: FindMarks? = null) {
     val shed = LocalShed.current
     val detail = note.detail.orEmpty()
     val foldable = detail.isNotBlank()
@@ -544,13 +558,17 @@ fun NoteEntry(note: AiNote) {
                 Icon(painterResource(R.drawable.ic_notification), null, tint = color, modifier = Modifier.size(16.dp))
             }
             HSpace(8)
+            // Its title is what find searches; the detail stays folded.
+            val title = rememberMarked(note.title, marks)
+            val reveal = rememberReveal(title)
             Text(
-                note.title,
+                title,
                 color = if (error) shed.danger else shed.textDim,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = if (open) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                onTextLayout = reveal.onLayout,
+                modifier = Modifier.weight(1f).then(reveal.modifier),
             )
             note.at?.toLong()?.takeIf { it > 0 }?.let {
                 HSpace(6)
@@ -729,29 +747,32 @@ private fun Questions(
 
 /** A finished turn, an interruption, an error; a tap shows when. */
 @Composable
-fun NoticeEntry(text: String, error: Boolean, at: Long = 0) {
+fun NoticeEntry(text: String, error: Boolean, at: Long = 0, marks: FindMarks? = null) {
     val shed = LocalShed.current
     var shown by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val tapped = if (at > 0) Modifier.clickable(onClickLabel = stringResource(R.string.ai_show_time)) { shown = !shown } else Modifier
+    val marked = rememberMarked(text, marks)
+    val reveal = rememberReveal(marked)
     Text(
-        if (shown) "$text · ${whenShort(context, at)}" else text,
+        if (shown) marked + AnnotatedString(" · ${whenShort(context, at)}") else marked,
         color = if (error) shed.danger else shed.textDim,
         style = MaterialTheme.typography.bodySmall,
         textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().then(tapped).padding(vertical = 4.dp),
+        onTextLayout = reveal.onLayout,
+        modifier = Modifier.fillMaxWidth().then(tapped).padding(vertical = 4.dp).then(reveal.modifier),
     )
 }
 
 /** A part of Claude's answer; a tap shows when it came, small under it. */
 @Composable
-fun AssistantEntry(text: String, at: Long) {
+fun AssistantEntry(text: String, at: Long, marks: FindMarks? = null) {
     val shed = LocalShed.current
     var shown by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val tapped = if (at > 0) Modifier.clickable(onClickLabel = stringResource(R.string.ai_show_time), indication = null, interactionSource = null) { shown = !shown } else Modifier
     Column(Modifier.fillMaxWidth().then(tapped)) {
-        MarkdownView(text)
+        MarkdownView(text, marks = marks)
         if (shown) {
             Text(whenShort(context, at), color = shed.textDim, fontSize = 10.sp, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth().padding(top = 2.dp))
         }

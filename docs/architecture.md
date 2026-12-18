@@ -1107,7 +1107,22 @@ default), so no index. Connectors call `Call::AiSearch` (`AiFound`): the link
 lists the folder and searches on a blocking task, leaving out every private
 tab's sessions (as `AiSessions` does) and refusing a private tab, a query
 empty or over `MAX_AI_QUERY` (200) characters; at most `MAX_AI_FOUND` (50)
-conversations, 3 snippets each, 8 s; ranges in UTF-16 units.
+conversations, 3 snippets each, 8 s; ranges in UTF-16 units. In the window,
+`ai_search.rs` (a child module of the AI view) runs it on the background
+executor 250 ms after the filter stops changing, a new query setting the
+last one's `AtomicBool` (another workspace's tab: `Call::AiSearch`, its
+UTF-16 ranges made bytes again); a result goes to its message as a bookmark
+does (`Jump`, by id, else role and excerpt, once that session's conversation
+has come) and opens find on the query there. Find in the conversation is
+per entry (`Find`: the entries with a match, the one shown). `shed tui`
+searches on Enter (`t` in the sessions list) on a thread and goes to the
+message through its pending bookmark. The web app (`web/src/app/ai/find.ts`)
+and the Android app (`ui/ai/Find.kt`) find in the conversation themselves,
+over the whole transcript they hold (the API sends all of it), counting
+matches in the entries' source text and marking them in what is drawn (the
+web through the CSS Custom Highlight API, Android in `AnnotatedString`s); a
+search result is found in the conversation as above, by role and excerpt,
+then its `nth` match.
 `shed-ai` has
 no UI and no processes; its tests replay recorded streams
 (`crates/shed-ai/tests/streams/`) and read saved sessions

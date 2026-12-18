@@ -416,7 +416,7 @@ export function runMark(run: AiRun, busy: boolean): Mark {
     @let run = tool.run!;
     <div class="head">
       <shed-ai-mark [mark]="mark()" [attr.title]="state()" />
-      <span class="title" [class.agent]="agent()" [class.mono]="!agent()">{{ title() }}</span>
+      <span class="title" [class.agent]="agent()" [class.mono]="!agent()" data-find>{{ title() }}</span>
       @if (run.background) {
         <span class="tag">{{ 'ai.run.background' | t }}</span>
       }
@@ -564,7 +564,7 @@ export function openRun(dialogs: Dialogs, data: RunSheetData, narrow: boolean): 
         <button class="summary" (click)="toggle()" [attr.aria-expanded]="open()" [attr.title]="tool.at ? (tool.at | clock) : null">
           <shed-icon [name]="open() ? 'chevron-down' : 'chevron-right'" [size]="14" />
           <shed-icon name="tool" [size]="14" />
-          <span class="ellipsis mono name" [class.shrink]="!!info()">{{ tool.summary || tool.name }}</span>
+          <span class="ellipsis mono name" [class.shrink]="!!info()" data-find>{{ tool.summary || tool.name }}</span>
           @if (info(); as i) {
             <span class="ellipsis info">{{ i }}</span>
           }
@@ -720,7 +720,7 @@ export class AiToolEntry {
         <shed-icon [name]="open() ? 'chevron-down' : 'chevron-right'" [size]="14" />
       }
       <shed-icon [name]="icon()" [size]="14" [class.accent]="accent()" />
-      <span class="ellipsis grow">{{ n.title }}</span>
+      <span class="ellipsis grow" data-find>{{ n.title }}</span>
       @if (n.at) {
         <span class="at">{{ n.at | clock }}</span>
       }
@@ -1068,7 +1068,7 @@ export interface UserAction {
       @case ('User') {
         <div class="user">
           <div class="bubble">
-            <div class="text">{{ e.content.text }}</div>
+            <div class="text" data-find>{{ e.content.text }}</div>
             @if (e.content.pictures?.length) {
               <div class="row wrap pics">
                 @for (p of e.content.pictures ?? []; track p) {
@@ -1108,7 +1108,7 @@ export interface UserAction {
           @if (e.content.at && first()) {
             <div class="dim small meta">{{ e.content.at | clock }} · {{ e.content.at | ago }}</div>
           }
-          <div [shedMarkdown]="e.content.text"></div>
+          <div [shedMarkdown]="e.content.text" data-find></div>
           <div class="acts">
             @if (when(e.content.at); as w) {
               <span class="dim small time">{{ w }}</span>
@@ -1138,7 +1138,7 @@ export interface UserAction {
       }
       @case ('Notice') {
         <div class="notice small" [class.danger-text]="e.content.error">
-          {{ e.content.text }}
+          <span data-find>{{ e.content.text }}</span>
           @if (when(e.content.at); as w) {
             <span class="time">· {{ w }}</span>
           }

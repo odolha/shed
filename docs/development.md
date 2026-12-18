@@ -90,7 +90,9 @@ cargo clippy --workspace --all-targets
   home.
 - `crates/shed-tui/tests/tui.rs` drives the terminal interface's `App`
   against an in-process keeper with real bash and draws it on ratatui's
-  `TestBackend`: no terminal is touched. Its unit tests cover the split layout,
+  `TestBackend`: no terminal is touched (the harness is `tests/common/mod.rs`;
+  `ai_search.rs`, a binary of its own, points `CLAUDE_CONFIG_DIR` at a
+  temporary folder to search made-up sessions). Its unit tests cover the split layout,
   keys to bytes, Markdown to styled lines and text wrapping.
 - `shed-markdown`'s tests parse Markdown both ways (answers, files) and, with its
   `render` feature (on in a workspace build, as `shed-app` asks for it), draw every

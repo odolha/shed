@@ -61,9 +61,9 @@ import dev.shed.ui.project.highlightLine
 import dev.shed.ui.theme.LocalShed
 import dev.shed.ui.theme.Mono
 
-/** Claude's Markdown, laid out natively and selectable. */
+/** Claude's Markdown, laid out natively and selectable; [marks]: find's matches marked in it. */
 @Composable
-fun MarkdownView(text: String, modifier: Modifier = Modifier) {
+fun MarkdownView(text: String, modifier: Modifier = Modifier, marks: FindMarks? = null) {
     val shed = LocalShed.current
     val style = remember(shed) {
         MdStyle(
@@ -71,7 +71,9 @@ fun MarkdownView(text: String, modifier: Modifier = Modifier) {
             link = SpanStyle(color = shed.accent, textDecoration = TextDecoration.Underline),
         )
     }
-    val blocks = remember(text, style) { Markdown.parse(text, style) }
+    val parsed = remember(text, style) { Markdown.parse(text, style) }
+    val (all, now) = findStyles()
+    val blocks = remember(parsed, marks, all, now) { if (marks == null) parsed else markBlocks(parsed, marks, all, now) }
     SelectionContainer(modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (block in blocks) Block(block)
@@ -101,7 +103,10 @@ internal fun Block(block: MdBlock, file: MdFileHost? = null) {
     val shed = LocalShed.current
     val context = LocalContext.current
     when (block) {
-        is MdBlock.Paragraph -> Text(block.text, style = if (file != null) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium)
+        is MdBlock.Paragraph -> {
+            val reveal = rememberReveal(block.text)
+            Text(block.text, style = if (file != null) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium, onTextLayout = reveal.onLayout, modifier = reveal.modifier)
+        }
         is MdBlock.Heading -> if (file != null) {
             Column(Modifier.padding(top = if (block.level <= 2) 8.dp else 4.dp)) {
                 Text(
@@ -119,6 +124,7 @@ internal fun Block(block: MdBlock, file: MdFileHost? = null) {
                 if (block.level <= 2) HorizontalDivider(Modifier.padding(top = 4.dp), color = shed.divider)
             }
         } else {
+            val reveal = rememberReveal(block.text)
             Text(
                 block.text,
                 style = when (block.level) {
@@ -127,6 +133,8 @@ internal fun Block(block: MdBlock, file: MdFileHost? = null) {
                     else -> MaterialTheme.typography.titleSmall
                 },
                 fontWeight = FontWeight.SemiBold,
+                onTextLayout = reveal.onLayout,
+                modifier = reveal.modifier,
             )
         }
         is MdBlock.Code -> if (file != null) FileCode(block.code, file.codeColours(block.lang, block.code)) else Box(
@@ -136,12 +144,15 @@ internal fun Block(block: MdBlock, file: MdFileHost? = null) {
                 .background(shed.surface)
                 .border(1.dp, shed.divider, RoundedCornerShape(6.dp)),
         ) {
+            val code = block.marked ?: AnnotatedString(block.code)
+            val reveal = rememberReveal(code)
             Text(
-                block.code,
+                code,
                 fontFamily = Mono,
                 fontSize = 12.sp,
                 softWrap = false,
-                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 40.dp),
+                onTextLayout = reveal.onLayout,
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 40.dp).then(reveal.modifier),
             )
             IconButton(onClick = { copy(context, block.code) }, modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd)) {
                 Icon(Icons.Default.ContentCopy, stringResource(R.string.copy), tint = shed.textDim)
@@ -194,8 +205,11 @@ internal fun Block(block: MdBlock, file: MdFileHost? = null) {
             for ((r, row) in (listOf(block.header) + block.rows).withIndex()) {
                 Row(if (r == 0) Modifier.background(shed.surface) else Modifier) {
                     for (c in 0 until columns) {
+                        val cell = row.getOrNull(c) ?: AnnotatedString("")
+                        val reveal = rememberReveal(cell)
                         Text(
-                            row.getOrNull(c) ?: AnnotatedString(""),
+                            cell,
+                            onTextLayout = reveal.onLayout,
                             fontWeight = if (r == 0) FontWeight.SemiBold else null,
                             style = if (file != null) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                             textAlign = when (block.align.getOrNull(c)) {
@@ -204,7 +218,7 @@ internal fun Block(block: MdBlock, file: MdFileHost? = null) {
                                 MdAlign.Left -> TextAlign.Start
                                 else -> null
                             },
-                            modifier = Modifier.widthIn(min = 60.dp, max = 240.dp).padding(6.dp),
+                            modifier = Modifier.widthIn(min = 60.dp, max = 240.dp).padding(6.dp).then(reveal.modifier),
                         )
                     }
                 }

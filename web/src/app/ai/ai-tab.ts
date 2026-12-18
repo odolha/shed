@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
@@ -25,6 +26,17 @@ import { NARROW, mediaSignal } from '../../ui/viewport';
 import { BenchActions } from '../bench/bench-actions';
 import { tildify } from '../shared/tabs';
 import { AiEntryView, AiRunCard, openRun, type UserAction } from './entries';
+import { AiFindBar } from './find-bar';
+import {
+  type FindMatch,
+  type FindTarget,
+  domMatches,
+  findMatches,
+  firstFrom,
+  locateHit,
+  sameMatch,
+  stepMatch,
+} from './find';
 import {
   END_SLACK,
   Follow,
@@ -58,12 +70,25 @@ export { FULL_AUTO, MODES } from './settings-sheet';
 
 const PAGE = 150;
 
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+/** The CSS highlights of find in the conversation (`::highlight(…)` in styles.css). */
+const HL_ALL = 'shed-find';
+const HL_CURRENT = 'shed-find-current';
+
+/** The CSS Custom Highlight API, where the browser has it. */
+function highlights(): { set(name: string, h: unknown): void; delete(name: string): void } | null {
+  const reg = typeof CSS !== 'undefined' ? (CSS as unknown as { highlights?: Map<string, unknown> }).highlights : undefined;
+  return reg && typeof Highlight !== 'undefined' ? reg : null;
+}
+
 /** An AI tab: a Claude Code conversation, its prompt, sessions and review. */
 @Component({
   selector: 'shed-ai-tab',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TPipe, Icon, Tooltip, Menu, MenuTrigger, Scrollbar, AiEntryView, AiRunCard, AiPrompt, AiSessionsPanel, AiReviewView],
+  imports: [TPipe, Icon, Tooltip, Menu, MenuTrigger, Scrollbar, AiEntryView, AiRunCard, AiPrompt, AiSessionsPanel, AiReviewView, AiFindBar],
   providers: [AiLive],
+  host: { '(keydown)': 'onKey($event)' },
   template: `
     @let a = ai();
     <header class="head">
@@ -114,8 +139,18 @@ const PAGE = 150;
           }
         </button>
       </div>
+      <button
+        class="icon-btn"
+        [class.on]="findOpen() && !reviewing()"
+        (click)="findOpen() && !reviewing() ? closeFind() : openFind()"
+        [shedTip]="'ai.find.tip' | t: { key: findKey }"
+        [attr.aria-pressed]="findOpen() && !reviewing()"
+      >
+        <shed-icon name="search" [size]="18" />
+      </button>
       <button class="icon-btn" [shedMenu]="more" [shedTip]="'common.more' | t"><shed-icon name="more" [size]="18" /></button>
       <shed-menu #more>
+        <button class="menu-item" (click)="openFind()"><shed-icon name="search" />{{ 'ai.find.open' | t }}</button>
         <button class="menu-item" (click)="reviewing.set(true)"><shed-icon name="eye" />{{ 'ai.review.open' | t }}</button>
         <button class="menu-item" (click)="copyAll()"><shed-icon name="copy" />{{ 'ai.copyAll' | t }}</button>
         @if (canChange() && !started()) {
@@ -137,6 +172,7 @@ const PAGE = 150;
             [canChange]="canChange()"
             [reload]="sessionsReload()"
             (opened)="onSessionOpened()"
+            (findIn)="findTarget.set($event)"
           />
         </aside>
       }
@@ -153,6 +189,18 @@ const PAGE = 150;
           />
         } @else {
           <div class="view">
+            @if (findOpen()) {
+              <shed-ai-find-bar
+                #findBar
+                [(query)]="findQuery"
+                [(caseSensitive)]="findCase"
+                [count]="matches().length"
+                [current]="currentMatch()"
+                [autofocus]="findFocus"
+                (step)="stepFind($event)"
+                (closed)="closeFind()"
+              />
+            }
             <div
               class="scroll transcript no-scrollbar"
               #scroller
@@ -180,6 +228,7 @@ const PAGE = 150;
                 @for (e of visible(); track $index + offset()) {
                   <shed-ai-entry
                     [attr.data-i]="$index + offset()"
+                    [class.find-current]="findEntry() === $index + offset()"
                     [entry]="e"
                     [index]="$index + offset()"
                     [workspace]="workspace()"
@@ -539,6 +588,11 @@ const PAGE = 150;
       margin: 0 auto;
       padding: 12px 16px 24px;
     }
+    shed-ai-entry.find-current {
+      outline: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+      outline-offset: 3px;
+      border-radius: var(--radius-sm);
+    }
     .earlier {
       display: flex;
       justify-content: center;
@@ -843,6 +897,7 @@ export class AiTab {
   private readonly clip = inject(Clipboard);
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
   private readonly prompt = viewChild<AiPrompt>('prompt');
+  private readonly findBar = viewChild<AiFindBar>('findBar');
   private readonly live = inject(AiLive);
   private readonly actions = inject(BenchActions);
   protected readonly narrow = mediaSignal(NARROW);
@@ -893,6 +948,30 @@ export class AiTab {
   protected readonly draftsOpen = signal(false);
   protected readonly sessionsReload = signal(0);
   protected readonly editing = signal<number | null>(null);
+
+  // Find in the conversation. All of it is here (see find.ts): matches are
+  // counted over every entry, and going to one draws the entries down to it.
+  protected readonly findOpen = signal(false);
+  protected readonly findQuery = signal('');
+  protected readonly findCase = signal(false);
+  /** The current match, by its entry and its place in it (kept while entries change). */
+  private readonly findAt = signal<FindMatch | null>(null);
+  /** Where search-all asked to go, once that session's transcript is here. */
+  protected readonly findTarget = signal<FindTarget | null>(null);
+  protected readonly findKey = MAC ? '⌘F' : 'Ctrl+F';
+  /** The find bar takes the focus when it opens (not when a hit opened it on a phone: no keyboard). */
+  protected findFocus = true;
+  /** What the matches were last chosen for (open, case, query). */
+  private findFor = '';
+  private paintFrame = 0;
+  private scrollToMatch = false;
+  protected readonly matches = computed(() => {
+    const q = this.findQuery();
+    return this.findOpen() && q.trim() ? findMatches(this.entries(), q, this.findCase()) : [];
+  });
+  protected readonly currentMatch = computed(() => sameMatch(this.matches(), this.findAt()));
+  /** The entry of the current match (-1: none), outlined. */
+  protected readonly findEntry = computed(() => this.matches()[this.currentMatch()]?.entry ?? -1);
   private readonly resub = signal(0);
   private readonly tick = signal(0);
 
@@ -1056,12 +1135,195 @@ export class AiTab {
       }, every);
       onCleanup(() => clearTimeout(timer));
     });
+    // Find: a new query (or case) starts from what shows, at the current
+    // match if it still shows, else at the entry at the top.
+    effect(() => {
+      const key = `${this.findOpen()}\u0000${this.findCase()}\u0000${this.findQuery()}`;
+      untracked(() => {
+        if (key === this.findFor) return;
+        this.findFor = key;
+        if (!this.findOpen()) {
+          this.findAt.set(null);
+          this.paintSoon();
+          return;
+        }
+        const m = this.matches();
+        const top = this.atTop()?.top ?? this.offset();
+        const at = this.findAt();
+        const i = firstFrom(m, at && at.entry >= top ? at.entry : top);
+        this.findAt.set(m[i] ?? null);
+        if (i >= 0) this.revealMatch();
+        else this.paintSoon();
+      });
+    });
+    // The conversation changed while finding: the same match if it is still
+    // there, else the first from the top (not scrolled to); highlights again.
+    effect(() => {
+      const m = this.matches();
+      untracked(() => {
+        if (!this.findOpen()) return;
+        if (sameMatch(m, this.findAt()) < 0) this.findAt.set(m[firstFrom(m, this.atTop()?.top ?? this.offset())] ?? null);
+        this.paintSoon();
+      });
+    });
+    // What is drawn changes (more entries shown, Markdown drawn): highlights again.
+    effect((onCleanup) => {
+      const el = this.scroller()?.nativeElement;
+      if (!el || !this.findOpen() || typeof MutationObserver === 'undefined') return;
+      const mo = new MutationObserver(() => this.paintSoon());
+      mo.observe(el, { childList: true, subtree: true, characterData: true });
+      onCleanup(() => mo.disconnect());
+    });
+    // A hit of search-all: once its session's conversation is here, find its match.
+    effect(() => {
+      const target = this.findTarget();
+      if (!target || !this.loaded() || this.status().session !== target.session) return;
+      this.entries();
+      untracked(() => {
+        this.findTarget.set(null);
+        this.goToTarget(target);
+      });
+    });
+    inject(DestroyRef).onDestroy(() => {
+      cancelAnimationFrame(this.paintFrame);
+      this.clearHighlights();
+    });
     // The sessions list follows turns ending and drafts changing.
     effect(() => {
       this.busy();
       this.ai().drafts?.length;
       untracked(() => this.sessionsReload.update((n) => n + 1));
     });
+  }
+
+  /** Ctrl+F (⌘F) inside the tab finds in the conversation; elsewhere the browser's stays. */
+  protected onKey(e: KeyboardEvent): void {
+    if (!(MAC ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f') return;
+    if (this.dialogs.stack().length) return;
+    e.preventDefault();
+    this.openFind();
+  }
+
+  /** Opens the find bar (or focuses it), with the text selected in the conversation if any. */
+  protected openFind(): void {
+    this.reviewing.set(false);
+    const picked = this.pickedText();
+    if (picked) this.findQuery.set(picked);
+    if (this.findOpen()) {
+      this.findBar()?.focus();
+      return;
+    }
+    this.findFocus = true;
+    this.findOpen.set(true);
+  }
+
+  private pickedText(): string {
+    const sel = typeof getSelection === 'function' ? getSelection() : null;
+    const el = this.scroller()?.nativeElement;
+    const text = sel?.toString() ?? '';
+    if (!sel || !el || !text.trim() || text.includes('\n') || text.length > 200) return '';
+    return sel.anchorNode && el.contains(sel.anchorNode) ? text : '';
+  }
+
+  protected closeFind(): void {
+    this.findOpen.set(false);
+    this.scroller()?.nativeElement.focus({ preventScroll: true });
+  }
+
+  protected stepFind(dir: 1 | -1): void {
+    const m = this.matches();
+    const i = stepMatch(this.currentMatch(), m.length, dir);
+    if (i < 0) return;
+    this.findAt.set(m[i]!);
+    this.revealMatch();
+  }
+
+  /** Search-all's hit: its words found here, its match the current one. */
+  private goToTarget(target: FindTarget): void {
+    this.reviewing.set(false);
+    this.findCase.set(false);
+    this.findQuery.set(target.query);
+    if (!this.findOpen()) {
+      this.findFocus = !this.narrow();
+      this.findOpen.set(true);
+    }
+    this.findFor = `true\u0000false\u0000${target.query}`;
+    const m = this.matches();
+    let i = target.hit ? locateHit(m, this.entries(), target.hit) : -1;
+    if (i < 0) i = m.length ? 0 : -1;
+    this.findAt.set(m[i] ?? null);
+    if (i >= 0) this.revealMatch();
+  }
+
+  /** Shows the current match: its entry drawn (earlier ones too), then scrolled to its middle. */
+  private revealMatch(): void {
+    const m = this.matches()[this.currentMatch()];
+    if (!m) return;
+    this.follow.away();
+    if (m.entry < this.offset()) this.shown.set(this.entries().length - m.entry);
+    this.scrollToMatch = true;
+    this.paintSoon();
+  }
+
+  /** Highlights the matches drawn, at the frame after the next (once Angular drew them). */
+  private paintSoon(): void {
+    cancelAnimationFrame(this.paintFrame);
+    this.paintFrame = requestAnimationFrame(() => (this.paintFrame = requestAnimationFrame(() => this.paint())));
+  }
+
+  private paint(): void {
+    const el = this.scroller()?.nativeElement;
+    const q = this.findQuery();
+    const matches = this.matches();
+    if (!el || !this.findOpen() || !matches.length) {
+      if (!this.findOpen()) this.scrollToMatch = false;
+      this.clearHighlights();
+      return;
+    }
+    const cur = matches[this.currentMatch()];
+    const withMatches = new Set(matches.map((m) => m.entry));
+    const all: Range[] = [];
+    let current: Range | null = null;
+    let currentEl: HTMLElement | null = null;
+    // Only the entries drawn, and of those only the ones with matches.
+    for (const node of Array.from(el.querySelectorAll<HTMLElement>('shed-ai-entry[data-i]'))) {
+      const index = Number(node.dataset['i']);
+      if (!withMatches.has(index)) continue;
+      const found = domMatches(node, q, this.findCase());
+      const ranges = found.map((d) => {
+        const r = document.createRange();
+        r.setStart(d.startNode, d.startOffset);
+        r.setEnd(d.endNode, d.endOffset);
+        return r;
+      });
+      if (cur && index === cur.entry) {
+        currentEl = node;
+        current = ranges[Math.min(cur.k, ranges.length - 1)] ?? null;
+      }
+      all.push(...ranges.filter((r) => r !== current));
+    }
+    const reg = highlights();
+    if (reg) {
+      reg.set(HL_ALL, new Highlight(...all));
+      if (current) reg.set(HL_CURRENT, new Highlight(current));
+      else reg.delete(HL_CURRENT);
+    }
+    if (this.scrollToMatch && currentEl) {
+      this.scrollToMatch = false;
+      const box = el.getBoundingClientRect();
+      const at = (current ?? currentEl).getBoundingClientRect();
+      const y = current
+        ? el.scrollTop + at.top - box.top - (el.clientHeight - at.height) / 2
+        : el.scrollTop + at.top - box.top - 8;
+      el.scrollTo({ top: Math.max(0, y) });
+      this.measureSoon();
+    }
+  }
+
+  private clearHighlights(): void {
+    const reg = highlights();
+    reg?.delete(HL_ALL);
+    reg?.delete(HL_CURRENT);
   }
 
   protected resubscribe(): void {

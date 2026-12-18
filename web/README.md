@@ -80,7 +80,7 @@ year and revalidates the rest. See
 | `src/i18n/` | `en.json` and `t()` / the `t` pipe |
 | `src/app/workspaces/` | The overview: workspaces and their benches |
 | `src/app/bench/` | A bench's page: tab bar, new tabs, folder picker, bench actions |
-| `src/app/ai/` | AI tabs: conversation (following its end, `follow.ts`), Markdown, permissions and questions, sub-agents and what waits, prompt, the settings sheet, sessions, review |
+| `src/app/ai/` | AI tabs: conversation (following its end, `follow.ts`), Markdown, permissions and questions, sub-agents and what waits, prompt, the settings sheet, sessions and searching their text, find in the conversation (`find.ts`: what is searched, the matches, their highlights through the CSS Custom Highlight API), review |
 | `src/app/terminal/` | Terminals from the screen's text: re-wrapping, keys, key bar |
 | `src/app/logbook/`, `project/`, `git/` | The logbook; project tabs (a Markdown file's View: `md-doc.ts` reads it into blocks, `md-view.ts` draws them, diagrams and math drawn by the workspace; downloads: `download.ts`, `downloads-bar.ts`); Git |
 | `src/app/setup/`, `login/`, `devices/`, `settings/` | The account, devices (with when a sign-in ends) and pairing, push |

@@ -157,6 +157,17 @@ a {
   background: var(--selection);
 }
 
+/* Find in an AI tab's conversation (ai-tab.ts): every match, and the current one. */
+::highlight(shed-find) {
+  background-color: color-mix(in srgb, var(--warn) 35%, transparent);
+  color: var(--text);
+}
+
+::highlight(shed-find-current) {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+
 h1,
 h2,
 h3 {

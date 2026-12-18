@@ -49,6 +49,28 @@ pub struct Sessions {
     pub filter: Input,
     pub filtering: bool,
     pub sel: usize,
+    /// Searching the conversations' text (`t`), rather than filtering titles.
+    pub text: Option<TextSearch>,
+}
+
+/// Searching the conversations' text: what was searched for, and what it
+/// found (`None` while searching).
+#[derive(Default)]
+pub struct TextSearch {
+    pub query: String,
+    pub found: Option<shed_ai::search::Searched>,
+}
+
+/// A row of what a text search found: a conversation (its first hit
+/// opens), or one of its hits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FoundRow {
+    Conversation(usize),
+    Hit(usize, usize),
+}
+
+fn found_rows(found: &shed_ai::search::Searched) -> Vec<FoundRow> {
+    found.found.iter().enumerate().flat_map(|(c, f)| std::iter::once(FoundRow::Conversation(c)).chain((0..f.hits.len()).map(move |h| FoundRow::Hit(c, h)))).collect()
 }
 
 /// Answering the request Claude waits on.
@@ -1154,6 +1176,45 @@ impl App {
         });
     }
 
+    /// Searches the conversations' text for what the filter has (off the
+    /// screen's thread).
+    fn search_text(&mut self, tab: TabId) {
+        let Some(ai) = self.ai_tab(tab) else { return };
+        let Some(AiView { panel: Panel::Sessions(s), .. }) = self.ais.get_mut(&tab) else { return };
+        let Some(text) = &mut s.text else { return };
+        let query = s.filter.text.trim().to_string();
+        text.query = query.clone();
+        text.found = None;
+        s.sel = 0;
+        if query.is_empty() {
+            return;
+        }
+        let (folder, list) = (ai.folder.clone(), s.list.clone());
+        let loaded = s.loaded;
+        self.spawn(move || {
+            let list = if loaded { list } else { shed_ai::list_sessions(&folder) };
+            let found = shed_ai::search::search(&folder, &list, &HashSet::new(), &query, shed_ai::search::Limits::default(), &std::sync::atomic::AtomicBool::new(false));
+            move |app: &mut App| {
+                if let Some(AiView { panel: Panel::Sessions(s), .. }) = app.ais.get_mut(&tab)
+                    && let Some(text) = s.text.as_mut().filter(|t| t.query == query)
+                {
+                    text.found = Some(found);
+                }
+            }
+        });
+    }
+
+    /// Opens a hit's session, at its message.
+    fn open_found(&mut self, tab: TabId, hit: shed_ai::search::Hit) {
+        let shown = self.ai_tab(tab).and_then(|a| a.session);
+        if shown.as_deref() != Some(hit.session.as_str()) {
+            self.send(ClientMsg::AiOpenSession { tab, session: Some(hit.session.clone()) });
+        }
+        let uuid = Some(hit.uuid).filter(|u| !u.is_empty());
+        self.pending_bookmark = Some((shed_model::Bookmark::message(tab, Some(hit.session), uuid, hit.role, &hit.excerpt), std::time::Instant::now()));
+        self.settle_bookmark();
+    }
+
     fn session_rows(&self, tab: TabId) -> Vec<SessionRow> {
         let Some(ai) = self.ai_tab(tab) else { return Vec::new() };
         let Some(AiView { panel: Panel::Sessions(s), .. }) = self.ais.get(&tab) else { return Vec::new() };
@@ -1167,11 +1228,54 @@ impl App {
         let Panel::Sessions(s) = panel else { return };
         if s.filtering {
             match ev.code {
+                // Searching the text: Enter searches.
+                KeyCode::Enter if s.text.is_some() => {
+                    s.filtering = false;
+                    return self.search_text(tab);
+                }
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Down => s.filtering = false,
                 _ => {
                     s.filter.key(&ev);
                     s.sel = 0;
                 }
+            }
+            return;
+        }
+        if ev.code == KeyCode::Char('t') {
+            // Between searching the text and filtering titles.
+            s.text = if s.text.is_some() { None } else { Some(TextSearch::default()) };
+            s.filtering = s.text.is_some();
+            s.filter = Input::new(String::new());
+            s.sel = 0;
+            return;
+        }
+        if let Some(text) = &s.text {
+            let Some(found) = &text.found else {
+                if matches!(ev.code, KeyCode::Esc | KeyCode::Char('q')) {
+                    *panel = Panel::Conversation;
+                } else if ev.code == KeyCode::Char('/') {
+                    s.filtering = true;
+                }
+                return;
+            };
+            let rows = found_rows(found);
+            s.sel = s.sel.min(rows.len().saturating_sub(1));
+            match ev.code {
+                KeyCode::Esc | KeyCode::Char('q') => *panel = Panel::Conversation,
+                KeyCode::Up | KeyCode::Char('k') => s.sel = s.sel.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => s.sel = (s.sel + 1).min(rows.len().saturating_sub(1)),
+                KeyCode::Char('/') => s.filtering = true,
+                KeyCode::Enter => {
+                    let hit = match rows.get(s.sel) {
+                        Some(FoundRow::Conversation(c)) => found.found[*c].hits.first(),
+                        Some(FoundRow::Hit(c, h)) => found.found[*c].hits.get(*h),
+                        None => None,
+                    };
+                    let Some(hit) = hit.cloned() else { return };
+                    *panel = Panel::Conversation;
+                    self.open_found(tab, hit);
+                }
+                _ => {}
             }
             return;
         }
@@ -1261,9 +1365,75 @@ impl App {
         let away_in = |id: &str, root: Option<&str>| {
             running.iter().find(|(w, _)| w == id || root.is_some_and(|r| shed_ai::family_of(&s.list, w) == Some(r))).map(|(_, a)| *a)
         };
+        if let Some(text) = &s.text {
+            let head = Line::from(vec![
+                Span::styled(" Search the conversations ", c.chip(c.accent)),
+                Span::styled("  type, Enter searches · Enter on a result opens it there · / search again · t titles · Esc back", c.dim()),
+            ]);
+            f.render_widget(Paragraph::new(head), Rect { height: 1, ..area });
+            let style = if s.filtering { c.accent() } else { c.dim() };
+            f.render_widget(Paragraph::new(Line::from(vec![Span::styled(" text: ", style), Span::raw(s.filter.text.clone())])), Rect { y: area.y + 1, height: 1, ..area });
+            let list = Rect { y: area.y + 2, height: area.height.saturating_sub(2), ..area };
+            let say = |f: &mut Frame, what: String| f.render_widget(Paragraph::new(Line::styled(format!("  {what}"), c.dim())), list);
+            let Some(found) = &text.found else {
+                return say(f, if text.query.is_empty() { "your prompts and Claude's answers in every conversation of this folder".into() } else { "searching…".into() });
+            };
+            if found.found.is_empty() {
+                return say(f, format!("no conversation has “{}”", text.query));
+            }
+            let rows = found_rows(found);
+            s.sel = s.sel.min(rows.len() - 1);
+            let h = list.height as usize;
+            let top = s.sel.saturating_sub(h.saturating_sub(2));
+            let w = area.width as usize;
+            let mut lines = Vec::new();
+            for (i, row) in rows.iter().enumerate().skip(top).take(h) {
+                let mut line = match *row {
+                    FoundRow::Conversation(n) => {
+                        let fc = &found.found[n];
+                        let mut meta = format!("  {}", ago(fc.modified));
+                        if fc.parts > 1 {
+                            meta.push_str(&format!(" · {} parts", fc.parts));
+                        }
+                        if fc.more {
+                            meta.push_str(" · more matches");
+                        }
+                        Line::from(vec![Span::raw(pad(&format!(" {}", fc.title), w.saturating_sub(width(&meta)))), Span::styled(meta, c.dim())])
+                    }
+                    FoundRow::Hit(n, k) => {
+                        let hit = &found.found[n].hits[k];
+                        let who = match hit.role {
+                            shed_model::MessageRole::User => "   you: ",
+                            shed_model::MessageRole::Assistant => "   Claude: ",
+                        };
+                        let mut spans = vec![Span::styled(who, c.dim())];
+                        let mut at = 0;
+                        for &(a, b) in &hit.ranges {
+                            if a < at || b > hit.text.len() || !hit.text.is_char_boundary(a) || !hit.text.is_char_boundary(b) {
+                                continue;
+                            }
+                            spans.push(Span::raw(hit.text[at..a].to_string()));
+                            spans.push(Span::styled(hit.text[a..b].to_string(), c.accent().add_modifier(Modifier::BOLD)));
+                            at = b;
+                        }
+                        spans.push(Span::raw(hit.text[at..].to_string()));
+                        Line::from(spans)
+                    }
+                };
+                if i == s.sel {
+                    line = line.style(c.selected());
+                }
+                lines.push(line);
+            }
+            if !found.complete && lines.len() < h {
+                lines.push(Line::styled(format!("  stopped after {} of {} conversations: there may be more", found.read, found.total), c.dim()));
+            }
+            f.render_widget(Paragraph::new(lines), list);
+            return;
+        }
         let head = Line::from(vec![
             Span::styled(" Sessions ", c.chip(c.accent)),
-            Span::styled("  Enter open · f fork · n new · → its parts · r rename · D delete · / filter · Esc back", c.dim()),
+            Span::styled("  Enter open · f fork · n new · → its parts · r rename · D delete · / filter · t search text · Esc back", c.dim()),
         ]);
         f.render_widget(Paragraph::new(head), Rect { height: 1, ..area });
         let filter_style = if s.filtering { c.accent() } else { c.dim() };

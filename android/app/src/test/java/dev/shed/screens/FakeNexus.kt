@@ -47,6 +47,14 @@ class FakeNexus(
     private val client = OkHttpClient()
     val session: Session
 
+    /** Subscriptions so far, to [push] events to later. */
+    private val subscriptions = java.util.concurrent.CopyOnWriteArrayList<Pair<WebSocket, dev.shed.api.Subscribe>>()
+
+    /** Sends [event] to the subscriptions whose topic [to] picks (as a workspace's later events). */
+    fun push(event: Event, to: (Topic) -> Boolean = { true }) {
+        for ((ws, sub) in subscriptions) if (to(sub.topic)) send(ws, ServerFrame.Event(EventFrame(sub.id, event)))
+    }
+
     /** The HTTP paths asked for, in order (for a test's failure message). */
     val asked: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
 
@@ -77,7 +85,10 @@ class FakeNexus(
             when (val frame = ShedJson.decodeFromString(ClientFrame.serializer(), text)) {
                 is ClientFrame.Hello -> send(webSocket, ServerFrame.Welcome(Welcome(1u, "0.1.0", listOf(info), listOf(StateFrame(info.id, state)))))
                 is ClientFrame.Request -> send(webSocket, ServerFrame.Response(Response(frame.content.id, answer(frame.content.call), null)))
-                is ClientFrame.Subscribe -> for (e in events(frame.content.topic)) send(webSocket, ServerFrame.Event(EventFrame(frame.content.id, e)))
+                is ClientFrame.Subscribe -> {
+                    subscriptions.add(webSocket to frame.content)
+                    for (e in events(frame.content.topic)) send(webSocket, ServerFrame.Event(EventFrame(frame.content.id, e)))
+                }
                 else -> {}
             }
         }

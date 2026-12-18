@@ -36,6 +36,7 @@ const LOOKING = new Set<Call['type']>([
   'Scrollback',
   'LogSearch',
   'AiSessions',
+  'AiSearch',
   'AiPicture',
   'AiReview',
   'ListFolder',
@@ -835,6 +836,12 @@ async function dispatch(call: Call): Promise<Reply> {
     case 'AiRevokeAccess':
     case 'AiUpload': {
       const { tab } = runningTab(call.content.tab);
+      return aiFor(tab).call(call);
+    }
+    case 'AiSearch': {
+      const { tab } = runningTab(call.content.tab);
+      // A private tab's conversations are never searched.
+      if (tab.private) throw new Fail('forbidden', 'the tab is private');
       return aiFor(tab).call(call);
     }
     case 'AiSessions':

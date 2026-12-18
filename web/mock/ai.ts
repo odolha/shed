@@ -6,6 +6,9 @@ import type {
   AiActivity,
   AiCommand,
   AiEntry,
+  AiFound,
+  AiFoundConversation,
+  AiFoundHit,
   AiModel,
   AiQuestion,
   AiSession,
@@ -514,13 +517,9 @@ export class AiRuntime {
             this.ai.draftSession = id;
             this.entries = [];
           } else {
+            this.entries = this.conversation(s);
             this.ai.session = id;
             this.ai.draftSession = null;
-            this.entries = this.stored.get(id) ?? [
-              { type: 'User', content: { text: s.title, at: s.modified - 120, pictures: [], images: 0 } },
-              { type: 'Assistant', content: { text: `This is the session **${s.title}**, read back from its file.`, at: s.modified - 100 } },
-              { type: 'Notice', content: { text: 'Turn done · 20 s · $0.02', error: false } },
-            ];
           }
         }
         this.status = { ...this.status, session: this.ai.session ?? null, state: 'idle', since: null };
@@ -529,6 +528,8 @@ export class AiRuntime {
         this.emitFrom(0);
         return { type: 'Done' };
       }
+      case 'AiSearch':
+        return { type: 'AiFound', content: this.search(call.content.query, call.content.limit ?? null) };
       case 'AiRenameSession': {
         const s = this.sessions.find((x) => x.id === call.content.session);
         if (!s) throw new Fail('notFound');
@@ -781,6 +782,67 @@ export class AiRuntime {
       default:
         throw new Fail('unsupported', `${call.type} is not an AI call`);
     }
+  }
+
+  /** A session's conversation: the one shown, one kept, or one made up from its title. */
+  private conversation(s: AiSession): AiEntry[] {
+    if (s.id === this.ai.session) return this.entries;
+    return (
+      this.stored.get(s.id) ?? [
+        { type: 'User', content: { text: s.title, at: s.modified - 120, pictures: [], images: 0 } },
+        { type: 'Assistant', content: { text: `This is the session **${s.title}**, read back from its file.`, at: s.modified - 100 } },
+        { type: 'Notice', content: { text: 'Turn done · 20 s · $0.02', error: false } },
+      ]
+    );
+  }
+
+  /**
+   * Searches the prompts' and answers' text of the sessions, as the link
+   * does (simply: one session is one conversation here, case folded with
+   * toLowerCase, snippets of 40 characters either side).
+   */
+  private search(query: string, limit: number | null): AiFound {
+    const q = query.trim();
+    if (!q || q.length > 200) throw new Fail('invalid', 'the query is empty or too long');
+    const needle = q.toLowerCase();
+    const max = Math.min(limit ?? 50, 50);
+    const real = this.sessions.filter((s) => !s.draft).sort((a, b) => b.modified - a.modified);
+    const conversations: AiFoundConversation[] = [];
+    let read = 0;
+    for (const s of real) {
+      if (conversations.length >= max) break;
+      read += 1;
+      const hits: AiFoundHit[] = [];
+      let total = 0;
+      for (const e of this.conversation(s)) {
+        if (e.type !== 'User' && e.type !== 'Assistant') continue;
+        const text = e.content.text.replace(/\s+/g, ' ').trim();
+        const hay = text.toLowerCase();
+        const at: number[] = [];
+        for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) at.push(i);
+        total += at.length;
+        at.forEach((start, nth) => {
+          if (hits.length >= 3) return;
+          const from = Math.max(0, start - 40);
+          const to = Math.min(text.length, start + needle.length + 40);
+          const lead = from > 0 ? '…' : '';
+          const snippet = lead + text.slice(from, to) + (to < text.length ? '…' : '');
+          const ranges: number[] = [];
+          for (const x of at) if (x >= from && x + needle.length <= to) ranges.push(x - from + lead.length, x - from + lead.length + needle.length);
+          hits.push({
+            session: s.id,
+            role: e.type === 'User' ? 'user' : 'assistant',
+            at: e.content.at ?? 0,
+            text: snippet,
+            ranges,
+            nth,
+            excerpt: text.length > 80 ? text.slice(0, 79) + '…' : text,
+          });
+        });
+      }
+      if (hits.length) conversations.push({ session: s.id, title: s.title, modified: s.modified, parts: s.parent ? 2 : 1, hits, more: total > hits.length });
+    }
+    return { conversations, complete: read === real.length, read, total: real.length };
   }
 
   private answerable(request: string): Waiting {

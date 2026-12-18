@@ -1,6 +1,31 @@
 package dev.shed.ui.ai
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.FindInPage
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import dev.shed.api.AiFound
+import dev.shed.api.AiFoundHit
+import dev.shed.api.AiSearch
+import dev.shed.api.Reply
+import dev.shed.ui.common.errorText
+import dev.shed.ui.common.textRanges
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
@@ -60,7 +85,11 @@ import dev.shed.ui.common.clock
 import dev.shed.ui.common.rememberRunner
 import dev.shed.ui.theme.LocalShed
 
-/** The folder's sessions, newest first, with branches and draft sessions; open, start new, rename. */
+/**
+ * The folder's sessions, newest first, with branches and draft sessions;
+ * open, start new, rename. The field above filters them by title or, with
+ * its toggle, searches the conversations' text ([ConversationSearch]).
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SessionsSheet(
@@ -70,6 +99,10 @@ fun SessionsSheet(
     sessions: List<AiSession>?,
     current: String?,
     canChange: Boolean,
+    /** The session the conversation shows. */
+    shown: String? = null,
+    /** A hit tapped: open its session (unless shown) and find it there. */
+    onFind: (FindRequest) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val session = LocalSession.current
@@ -80,8 +113,41 @@ fun SessionsSheet(
     // A long press: a session's menu, and one to delete after asking.
     var menuFor by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<AiSession?>(null) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    var inText by rememberSaveable { mutableStateOf(false) }
+    // Bumped by the keyboard's Search: search now, without waiting.
+    var searchNow by remember { mutableIntStateOf(0) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Text(stringResource(R.string.ai_sessions), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp))
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = filter,
+                onValueChange = { filter = it.take(MAX_FIND_QUERY) },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                placeholder = { Text(stringResource(if (inText) R.string.ai_search_text_placeholder else R.string.ai_sessions_filter), maxLines = 1) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { if (inText) searchNow++ }),
+                modifier = Modifier.weight(1f),
+            )
+            val toggleLabel = stringResource(R.string.ai_search_text_toggle)
+            IconToggleButton(
+                checked = inText,
+                onCheckedChange = { inText = it },
+                modifier = Modifier.semantics { contentDescription = toggleLabel },
+            ) {
+                Icon(Icons.Default.FindInPage, null, tint = if (inText) shed.ink(shed.accent) else shed.textDim)
+            }
+        }
+        if (inText) {
+            ConversationSearch(ws, tab, filter, searchNow) { hit ->
+                onDismiss()
+                val request = FindRequest(hit.session, filter.trim(), FindTarget(hit.role, hit.excerpt, hit.nth.toInt()))
+                // The session shown: find at once; another: opened first (where you may).
+                if (hit.session == shown || canChange) onFind(request)
+            }
+            return@ModalBottomSheet
+        }
         if (canChange) {
             TextButton(
                 onClick = {
@@ -91,7 +157,8 @@ fun SessionsSheet(
                 modifier = Modifier.padding(horizontal = 8.dp),
             ) { Icon(Icons.Default.Add, null); HSpace(6); Text(stringResource(R.string.ai_new_session)) }
         }
-        val list = sessions
+        val needle = filter.trim()
+        val list = if (needle.isEmpty()) sessions else sessions?.filter { it.title.contains(needle, ignoreCase = true) }
         if (list == null) {
             Loading(Modifier.padding(32.dp))
         } else {
@@ -266,5 +333,138 @@ fun DraftsSheet(ws: String, tab: String, ai: AiTab, current: String?, canChange:
             onConfirm = { runner.run { session.socket.call(ws, Call.AiRemoveDraft(AiRemoveDraft(tab, index.toUInt(), draft.text))) } },
             onDismiss = { deleting = null },
         )
+    }
+}
+
+/** How long typing waits before searching the conversations' text. */
+private const val SEARCH_DELAY_MS = 400L
+
+/**
+ * The conversations' text searched for [query] (by the workspace: your
+ * prompts and Claude's answers), after a pause in typing once it has two
+ * characters, at once when [now] is bumped (the keyboard's Search). Per
+ * conversation its title, when, its parts; its snippets with the matches
+ * marked. A snippet opens its message ([onHit]); a title, its first.
+ */
+@Composable
+private fun ConversationSearch(ws: String, tab: String, query: String, now: Int, onHit: (AiFoundHit) -> Unit) {
+    val session = LocalSession.current
+    val shed = LocalShed.current
+    val context = LocalContext.current
+    var found by remember { mutableStateOf<AiFound?>(null) }
+    var foundFor by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var handled by remember { mutableIntStateOf(now) }
+    LaunchedEffect(query, now) {
+        val q = query.trim()
+        val atOnce = now != handled
+        handled = now
+        if (q.isEmpty() || (q.length < 2 && !atOnce)) {
+            found = null
+            error = null
+            searching = false
+            return@LaunchedEffect
+        }
+        if (!atOnce) delay(SEARCH_DELAY_MS)
+        searching = true
+        error = null
+        try {
+            val reply = session.socket.call(ws, Call.AiSearch(AiSearch(tab, q)))
+            found = (reply as? Reply.AiFound)?.content
+            foundFor = q
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = errorText(context, e)
+            found = null
+        } finally {
+            searching = false
+        }
+    }
+    val (all, _) = findStyles()
+    LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+        if (searching) {
+            item(key = "searching") {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
+                    HSpace(8)
+                    Text(stringResource(R.string.ai_searching), color = shed.textDim, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        error?.let { e ->
+            item(key = "error") { Text(e, color = shed.danger, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+        }
+        val result = found
+        if (result != null && !searching) {
+            if (result.conversations.isEmpty()) {
+                item(key = "none") {
+                    Text(stringResource(R.string.ai_search_none, foundFor), color = shed.textDim, modifier = Modifier.padding(16.dp))
+                }
+            }
+            for (c in result.conversations) {
+                item(key = "c-" + c.session) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = c.hits.isNotEmpty()) { c.hits.firstOrNull()?.let(onHit) }
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                    ) {
+                        Text(c.title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val parts = c.parts.toInt()
+                        val line = listOfNotNull(
+                            ago(context, c.modified.toLong()),
+                            if (parts > 1) pluralStringResource(R.plurals.ai_search_parts, parts, parts) else null,
+                        )
+                        Text(line.joinToString(" · "), color = shed.textDim, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                items(c.hits.size, key = { "h-" + c.session + "-" + it }) { i ->
+                    val hit = c.hits[i]
+                    val text = remember(hit, all) {
+                        buildAnnotatedString {
+                            append(hit.text)
+                            for (r in textRanges(hit.text, hit.ranges)) addStyle(all, r.first, r.last + 1)
+                        }
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 40.dp)
+                            .clickable { onHit(hit) }
+                            .padding(start = 24.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                    ) {
+                        Text(
+                            stringResource(if (hit.role == "user") R.string.ai_search_you else R.string.ai_search_claude),
+                            color = if (hit.role == "user") shed.ink(shed.accent) else shed.textDim,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(top = 2.dp).widthIn(min = 48.dp),
+                        )
+                        Text(text, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (c.more) {
+                    item(key = "more-" + c.session) {
+                        Text(
+                            stringResource(R.string.ai_search_more),
+                            color = shed.textDim,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(start = 24.dp, end = 16.dp, bottom = 4.dp),
+                        )
+                    }
+                }
+            }
+            if (!result.complete) {
+                item(key = "stopped") {
+                    Text(
+                        pluralStringResource(R.plurals.ai_search_stopped, result.total.toInt(), result.read.toInt(), result.total.toInt()),
+                        color = shed.textDim,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+        }
     }
 }

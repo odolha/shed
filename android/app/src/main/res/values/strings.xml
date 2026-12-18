@@ -374,6 +374,31 @@
     <string name="ai_previous_prompt">Your previous message</string>
     <string name="ai_next_prompt">Your next message</string>
     <string name="ai_to_latest">Jump to the latest</string>
+    <string name="ai_find">Find in the conversation</string>
+    <string name="ai_find_placeholder">Find</string>
+    <string name="ai_find_count">%1$d of %2$d</string>
+    <string name="ai_find_none">No matches</string>
+    <string name="ai_find_case">Match case</string>
+    <string name="ai_find_case_mark">Aa</string>
+    <string name="ai_find_previous">Previous match</string>
+    <string name="ai_find_next">Next match</string>
+    <string name="ai_find_close">Close find</string>
+    <string name="ai_sessions_filter">Filter by title</string>
+    <string name="ai_search_text_toggle">Search the conversations\' text</string>
+    <string name="ai_search_text_placeholder">Search the conversations</string>
+    <string name="ai_searching">Searching…</string>
+    <string name="ai_search_none">No conversation has “%1$s”</string>
+    <string name="ai_search_you">You</string>
+    <string name="ai_search_claude">Claude</string>
+    <string name="ai_search_more">more matches</string>
+    <plurals name="ai_search_stopped">
+        <item quantity="one">Stopped after %1$d of %2$d conversation — there may be more</item>
+        <item quantity="other">Stopped after %1$d of %2$d conversations — there may be more</item>
+    </plurals>
+    <plurals name="ai_search_parts">
+        <item quantity="one">%1$d part</item>
+        <item quantity="other">%1$d parts</item>
+    </plurals>
     <string name="ai_select_text">Select Text…</string>
     <string name="ai_edit_resend">Edit and Resend…</string>
     <string name="ai_message_menu">Your message’s actions</string>

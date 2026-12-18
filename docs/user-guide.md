@@ -661,6 +661,26 @@ terminal of the bench.
   deleted until it is closed there; the tab you delete it from goes to a new
   session. The quick commands that the
   `> request` prompt makes are not saved as sessions, so they do not crowd the list.
+- **Finding text**: **Ctrl+F** (or **Find in the Conversation…** in the **⋯**
+  menu) finds in the conversation shown: your messages, Claude's answers
+  (code too), and steps with their input and output. It goes to the first
+  message with a match from what is in view, marks it, and says where it is
+  ("3 of 12" messages); Enter (or ↓, or the arrow beside it) goes to the
+  next, Shift+Enter (↑) to the previous, Escape closes it. Case is ignored.
+- **Searching every conversation**: the magnifier beside the sessions filter
+  (or **Ctrl+Shift+F** in the tab) turns the filter from titles to the
+  conversations' text: what you typed in every session of the folder, and
+  Claude's answers (code blocks too; not steps, their output or Claude's
+  thinking), case ignored. It searches as you type (two characters at least),
+  and lists each conversation once, as the sessions list does, newest first,
+  with when it was last used and up to three snippets, the matches marked
+  (**You** or **Claude**, and "more matches in it" when there are more). A
+  click on a snippet opens that session at the message, with find on the
+  same words, so Enter goes on to the next; a click on the conversation's
+  title opens it at its first match. It stops after 50 conversations (and
+  says so); searching a folder of hundreds of sessions takes about half a
+  second. The magnifier again (or switching to **Prompts**) goes back to
+  filtering titles.
 - **The prompt** grows with what you type. Enter breaks the line; **Ctrl+Enter**
   (Cmd+Enter) or the send button sends. While Claude works, sending queues the
   message instead: queued messages show above the prompt (each with **Remove**)
@@ -1574,7 +1594,8 @@ file tree F2 renames, Delete deletes (to the trash), Ctrl+X, Ctrl+C and Ctrl+V
 cut, copy and paste files and folders; and the
 editor's own keys are listed under [Project tabs](#project-tabs).
 In an **AI tab**: Ctrl+Shift+R opens the review (and closes it again), Ctrl+Enter sends (or queues while Claude works), Enter breaks the line, Ctrl+Up and Ctrl+Down
-go through earlier prompts, Escape stops a turn, Ctrl+F finds in the conversation.
+go through earlier prompts, Escape stops a turn, Ctrl+F finds in the conversation,
+Ctrl+Shift+F searches every conversation's text (in the sessions list).
 `new_project_tab` can be bound to a key in `[keys]`, and so can `suite_1` …
 `suite_9` (switch to the first … ninth suite, asking first as the switcher
 does). On macOS, Cmd takes Ctrl's
@@ -1711,7 +1732,7 @@ path in the message (under "Attached files:"), for Claude to read.
 | --- | --- |
 | `Alt+Enter` | A new line in the prompt |
 | `PgUp` / `PgDn` | Scroll the conversation |
-| `Alt+S` / `Alt+N` | The sessions (Enter opens, `f` forks into a new session, → shows a conversation's files, `r` renames, `D` deletes after asking, `n` new) / a new session |
+| `Alt+S` / `Alt+N` | The sessions (Enter opens, `f` forks into a new session, → shows a conversation's files, `r` renames, `D` deletes after asking, `n` new, `/` filters titles, `t` searches the conversations' text: type and Enter, then Enter on a result opens its session at the message; `t` again for titles) / a new session |
 | `Alt+M` / `Alt+O` / `Alt+E` | Model / mode (Full Auto asks first) / effort |
 | `Alt+D` / `Alt+P` | Keep the prompt as a draft / the drafts (send, put back in the prompt, merge into the prompt, delete) |
 | `Alt+I` / `Alt+X` | Attach a file, folder or picture by its path / remove what is attached |
@@ -2044,7 +2065,20 @@ What the web app shows:
   conversation opens at its latest entry and follows Claude's output while
   you are at the end; scroll up and it stays where you are, with **↓** to
   jump back. **▲ ▼** at its side jump to your previous or next message, and
-  a thin scrollbar shows while it scrolls (drag it to go far). The prompt sends with Enter on a computer (Shift+Enter
+  a thin scrollbar shows while it scrolls (drag it to go far). **Find** (the
+  magnifier in the tab's header, **Find in the Conversation** in its **⋯**
+  menu, or Ctrl+F while the AI tab has the keyboard: elsewhere Ctrl+F is the
+  browser's own) opens a bar over the conversation: it finds in your
+  messages, Claude's answers (code too), the steps' lines and notes' titles,
+  marks every match in what shows and the current one more strongly, and says
+  "3 of 12"; Enter or ↓ goes to the next, Shift+Enter or ↑ to the previous,
+  **Aa** matches case, Escape closes. It starts from what is in view and
+  searches the whole conversation, earlier entries not drawn yet included
+  (they come in as it goes to them). In the sessions list the magnifier
+  beside the filter switches it to **searching the conversations' text**, as
+  in the window: each conversation once, its snippets with the matches
+  marked; a click opens the session at the message with find on the same
+  words. The prompt sends with Enter on a computer (Shift+Enter
   breaks the line) and with its button on a phone; `/` lists Claude Code's
   commands. **Attach** adds files (as can pasting or dropping them): pictures
   go as pictures (they can be taken with the camera on a phone too); any other
@@ -2244,7 +2278,16 @@ still work.
   watches, counting down; several fold to one line (`2 agents running · 1
   background command · 2 timers`) that opens to the list. Tap an agent for its
   sheet, a timer for what it will tell Claude. While Claude works, messages
-  queue. Drafts, sessions, and **Review** with Viewed, **Explain** and **Ask**
+  queue. The magnifier in the top bar finds in the conversation: a bar under
+  the status line (the keyboard's Search key goes to the next match, back
+  closes it) says "3 of 12", with **Aa** to match case, previous and next;
+  it finds in your messages, Claude's answers (code blocks and tables too),
+  the steps' and notes' lines, marks the matches in the text and scrolls to
+  the current one, starting from what is in view. The sessions sheet has a
+  filter for titles, and beside it the switch that searches the
+  conversations' text instead (as in the window: each conversation once, its
+  snippets with the matches marked); tapping a snippet opens that session
+  at the message, with find on the same words. Drafts, sessions, and **Review** with Viewed, **Explain** and **Ask**
   (a thread about a file, or **Ask About All**) are there too:
   **Conversation | Review** under the top bar switches between them. In the
   review a tap on a repository's row (its name, lines added and removed, how

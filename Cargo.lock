@@ -7964,6 +7964,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "ratatui",
+ "serde_json",
  "shed-ai",
  "shed-client",
  "shed-emu",

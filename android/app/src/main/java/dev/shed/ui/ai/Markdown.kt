@@ -20,7 +20,8 @@ sealed interface MdBlock {
     data class Paragraph(val text: AnnotatedString) : MdBlock
     /** [anchor]: GitHub's for it (files only). */
     data class Heading(val level: Int, val text: AnnotatedString, val anchor: String = "") : MdBlock
-    data class Code(val lang: String, val code: String) : MdBlock
+    /** [marked]: the code with find's matches marked (an AI tab's answers only). */
+    data class Code(val lang: String, val code: String, val marked: AnnotatedString? = null) : MdBlock
     /** [alert]: GitHub's `> [!NOTE]` and the like (files only). */
     data class Quote(val blocks: List<MdBlock>, val alert: MdAlert? = null) : MdBlock
     /** [tasks]: per item, a task's state or null (files only; empty: none). */
