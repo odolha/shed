@@ -1066,9 +1066,12 @@ terminal of the bench.
     cannot leave the sandbox, and sandboxed commands run without asking, so
     **Auto** keeps going. Where the sandbox cannot run, the chip says
     **Fenced · files** (amber): Claude's file tools are still fenced, and
-    Shed refuses commands that name folders outside it (`cat ~/other/x`,
-    `cd ../other`), but cannot see everything a command does: install
-    bubblewrap and socat to fence commands too.
+    Shed refuses commands that name files outside it (`cat ~/other/x`,
+    `cd ../other`), following `cd` within a command (`cd web && cat
+    ../README.md` stays inside) and leaving alone what is only text (a commit
+    message, a search pattern, a file's content). The refusal says which
+    part of the command it is about. It cannot see everything a command does:
+    install bubblewrap and socat to fence commands too.
   - **Network**: unchanged for Claude's own web tools. Sandboxed commands
     reach package registries and code hosts without asking (crates.io,
     npm, PyPI, Maven, Gradle, Go, RubyGems, NuGet, GitHub, GitLab,

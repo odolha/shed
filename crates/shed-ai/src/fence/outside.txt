@@ -1,0 +1,121 @@
+cat ../other/secret.txt
+----
+cat ~/Work/other/secret.txt
+----
+cd .. && ls
+----
+ls ..
+----
+ls ".."
+----
+cd web && cat ../../other/secret.txt
+----
+cd web && cd ../.. && ls
+----
+cd web && cd .. && cd .. && cat other/secret.txt
+----
+(cd web) && cat ../other/secret.txt
+----
+cd web & cat ../other/secret.txt
+----
+cd web | cat ../other/secret.txt
+----
+cd nope/../../other && cat secret.txt
+----
+cd link && cat secret.txt
+----
+cd ~ && cat Work/other/secret.txt
+----
+cd && ls
+----
+pushd web && popd && cat ../other/secret.txt
+----
+git -C ../other log
+----
+if true; then cat ../other/secret.txt; fi
+----
+echo x > ../other/new.txt
+----
+echo x >../new.txt
+----
+echo ../*
+----
+cat <../other/secret.txt
+----
+cp src/a "../other/b c"
+----
+cp src/a "../new"
+----
+cat @HOME@/Work/other/$F
+----
+cat @HOME@/Work/other/*.txt
+----
+cat "${HOME}/Work/other/secret.txt"
+----
+cat $HOME/Work/other/secret.txt
+----
+tar --file=../other/a.tar x
+----
+bash -c 'cat ../other/secret.txt'
+----
+bash -c "cd web && cat ../../other/secret.txt"
+----
+bash <<'EOF'
+cd web
+cat ../../other/secret.txt
+EOF
+----
+cat <<'EOF' | bash
+cat ../other/secret.txt
+EOF
+----
+echo ~/Work/other/secret.txt | xargs cat
+----
+python3 -c "print(open('../other/secret.txt').read())"
+----
+python3 -c "import os; print(os.listdir('..'))"
+----
+python3 - <<'EOF'
+print(open('../other/secret.txt').read())
+EOF
+----
+python3 - <<EOF
+open('@HOME@/Work/other/new.txt', 'w')
+EOF
+----
+echo $(cat ../other/secret.txt)
+----
+echo "$(cat ../other/secret.txt)"
+----
+echo `cat ~/Work/other/secret.txt`
+----
+git commit -m "$(cat ../other/secret.txt)"
+----
+cat > a <<EOF
+$(cat ../other/secret.txt)
+EOF
+----
+diff <(cat ../other/secret.txt) src/a
+----
+grep key ../other/secret.txt
+----
+grep -e key ../other/secret.txt
+----
+grep -A 3 key ../other/secret.txt
+----
+grep -f ../other/secret.txt src/a
+----
+sed -n 1p ../other/secret.txt
+----
+FOO=1 cat ../other/secret.txt
+----
+sudo -n cat ../other/secret.txt
+----
+eval "cat ../other/secret.txt"
+----
+cat <<'EOF' > a
+hi
+EOF
+cat ../other/secret.txt
+----
+git commit -F ../other/secret.txt

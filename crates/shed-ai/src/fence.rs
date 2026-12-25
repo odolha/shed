@@ -33,6 +33,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shed_model::AccessGrant;
 
+mod command;
+
 /// The Claude Code version the settings keys, the hook's input and output,
 /// and the sandbox's behaviour were checked against.
 pub const CHECKED_WITH: &str = "2.1.339";
@@ -354,21 +356,6 @@ fn glob_root(pattern: &str) -> &str {
     }
 }
 
-/// Paths a shell command names: words that look like paths into the home
-/// folder or above the working one (`/…`, `~…`, `$HOME…`, `..`). A rough
-/// look, only for when no sandbox runs the command.
-fn command_paths(command: &str) -> Vec<String> {
-    let command = command.replace("${HOME}", "$HOME");
-    command
-        .split(|c: char| c.is_whitespace() || ";|&()<>`=:,".contains(c))
-        .map(|w| w.trim_matches(|c| c == '\'' || c == '"'))
-        .filter(|w| {
-            w.starts_with('/') || *w == "~" || w.starts_with("~/") || w.starts_with("$HOME") || *w == ".." || w.starts_with("../") || w.contains("/../") || w.ends_with("/..")
-        })
-        .map(|w| glob_root(w).to_string())
-        .collect()
-}
-
 /// Files whose change could widen the fence (Claude Code's settings, MCP
 /// servers): the user is asked.
 fn widens_fence(path: &Path) -> bool {
@@ -377,8 +364,9 @@ fn widens_fence(path: &Path) -> bool {
     (in_claude && matches!(name, "settings.json" | "settings.local.json")) || name == ".mcp.json"
 }
 
-/// The paths a tool call names, and what it does with each.
-fn tool_paths(tool: &str, input: &Value, sandboxed: bool) -> Vec<(String, Access)> {
+/// The paths a tool call names, and what it does with each (shell
+/// commands apart: `command::paths`).
+fn tool_paths(tool: &str, input: &Value) -> Vec<(String, Access)> {
     let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_string);
     let mut out = Vec::new();
     match tool {
@@ -388,13 +376,18 @@ fn tool_paths(tool: &str, input: &Value, sandboxed: bool) -> Vec<(String, Access
         "LS" => out.push((s("path").unwrap_or_else(|| ".".into()), Access::Search)),
         "Glob" => {
             out.push((s("path").unwrap_or_else(|| ".".into()), Access::Search));
-            if let Some(p) = s("pattern").filter(|p| p.starts_with('/') || p.starts_with('~')) {
-                out.push((glob_root(&p).to_string(), Access::Search));
+            if let Some(p) = s("pattern") {
+                let root = glob_root(&p);
+                if root.starts_with('/') || root.starts_with('~') {
+                    out.push((root.to_string(), Access::Search));
+                } else if root.split('/').any(|c| c == "..") {
+                    // It climbs from the folder searched.
+                    out.push((format!("{}/{root}", s("path").unwrap_or_else(|| ".".into())), Access::Search));
+                }
             }
         }
         "Grep" => out.push((s("path").unwrap_or_else(|| ".".into()), Access::Search)),
         "Workflow" => out.extend(s("scriptPath").map(|p| (p, Access::Read))),
-        "Bash" if !sandboxed => out.extend(input.get("command").and_then(Value::as_str).map(command_paths).unwrap_or_default().into_iter().map(|p| (p, Access::Read))),
         "Bash" => {}
         // MCP tools and any other: the paths they name, read at least.
         _ => {
@@ -439,8 +432,18 @@ pub fn judge(fence: &Fence, input: &Value, now: u64) -> Verdict {
     let empty = json!({});
     let args = input.get("tool_input").unwrap_or(&empty);
     let cwd = input.get("cwd").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    // Shell commands are the sandbox's; without one, what they name is
+    // looked at. The refusal says which words of the command it is about.
+    if tool == "Bash" && !fence.sandboxed {
+        let command = args.get("command").and_then(Value::as_str).unwrap_or("");
+        for named in command::paths(command, &cwd, &fence.home) {
+            if let Err(why) = fence.check(&named.path, Access::Read, now) {
+                return Verdict::Deny(format!("{why}. In the command: {}", named.raw));
+            }
+        }
+    }
     let mut ask = None;
-    for (raw, access) in tool_paths(tool, args, fence.sandboxed) {
+    for (raw, access) in tool_paths(tool, args) {
         if raw.is_empty() {
             continue;
         }
@@ -802,6 +805,62 @@ mod tests {
         assert_eq!(glob_root("/*.rs"), "/");
         assert_eq!(glob_root("src/**/*.rs"), "src");
         assert_eq!(glob_root("/a/b"), "/a/b");
-        assert_eq!(command_paths("cat '/x/y' ~/z | grep -r q ../w; echo ok --path=/p:/q"), ["/x/y", "~/z", "../w", "/p", "/q"]);
+        let named = command::paths("cat '/x/y' ~/z | grep -r q ../w; make ok --path=/p:/q", Path::new("/c/d"), Path::new("/h"));
+        let paths: Vec<_> = named.iter().map(|n| n.path.display().to_string()).collect();
+        assert_eq!(paths, ["/x/y", "/h/z", "/c/w", "/p", "/q"]);
+        assert_eq!(named[2].raw, "../w");
+    }
+
+    /// Without a sandbox, commands that stay in the tab's folders are not
+    /// refused for what only looks like a way out.
+    #[test]
+    fn commands_that_stay_inside_pass() {
+        let w = world();
+        let proj = w.home.join("Work/proj");
+        std::fs::create_dir_all(proj.join("web/src")).unwrap();
+        std::fs::create_dir_all(proj.join("My Docs")).unwrap();
+        let f = fence(&w, &[], false);
+        let text = include_str!("fence/inside.txt").replace("@HOME@", &w.home.display().to_string());
+        let commands: Vec<&str> = text.split("\n----\n").map(str::trim_end).collect();
+        assert!(commands.len() > 25);
+        let refused: Vec<_> = commands
+            .iter()
+            .filter_map(|c| match judge(&f, &call("Bash", json!({"command": c}), &proj), 100) {
+                Verdict::Pass => None,
+                v => Some(format!("{c}\n    {v:?}")),
+            })
+            .collect();
+        assert!(refused.is_empty(), "{} of {} refused:\n{}", refused.len(), commands.len(), refused.join("\n"));
+    }
+
+    /// And those that go out still are.
+    #[test]
+    fn commands_that_go_out_are_refused() {
+        let w = world();
+        let proj = w.home.join("Work/proj");
+        std::fs::create_dir_all(proj.join("web")).unwrap();
+        std::os::unix::fs::symlink(w.home.join("Work/other"), proj.join("link")).unwrap();
+        let f = fence(&w, &[], false);
+        let text = include_str!("fence/outside.txt").replace("@HOME@", &w.home.display().to_string());
+        let commands: Vec<&str> = text.split("\n----\n").map(str::trim_end).collect();
+        assert!(commands.len() > 35);
+        let passed: Vec<_> = commands.iter().filter(|c| judge(&f, &call("Bash", json!({"command": c}), &proj), 100) == Verdict::Pass).collect();
+        assert!(passed.is_empty(), "{} of {} let out:\n{passed:#?}", passed.len(), commands.len());
+        // The refusal says what in the command it is about.
+        let v = judge(&f, &call("Bash", json!({"command": "cd web && cat ../../other/secret.txt"}), &proj), 100);
+        assert!(matches!(&v, Verdict::Deny(why) if why.ends_with("In the command: ../../other/secret.txt")), "{v:?}");
+        // A Glob pattern that climbs.
+        assert!(matches!(judge(&f, &call("Glob", json!({"pattern": "../other/*"}), &proj), 100), Verdict::Deny(_)));
+        assert_eq!(judge(&f, &call("Glob", json!({"pattern": "../src/*", "path": "web"}), &proj), 100), Verdict::Pass);
+    }
+
+    /// Whatever the command, it is read to its end.
+    #[test]
+    fn odd_commands_are_read_too() {
+        for c in ["", "'", "\"", "$(", "`", "((((", "))))", "cat <<", "cat <<EOF", "a <<E\n$(", "\\", "${", "$((1+2", "a |", "&&", "x > ", "\"$(\"$(\"", "é 'ü' ..", "cd", "popd", "eval", "bash -c"] {
+            command::paths(c, Path::new("/c"), Path::new("/h"));
+        }
+        command::paths(&"$(".repeat(5000), Path::new("/c"), Path::new("/h"));
+        command::paths(&"(".repeat(5000), Path::new("/c"), Path::new("/h"));
     }
 }

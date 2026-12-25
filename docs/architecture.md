@@ -995,8 +995,15 @@ read once per process):
   Claude Code's settings or `.mcp.json` is `ask`; otherwise it prints
   nothing, so Claude Code's own permissions decide as before. A search
   rooted above the hidden home folder is refused. Without a sandbox it
-  also looks at a shell command's words for paths into the home folder or
-  above the working one (a rough look). An unreadable state file leaves
+  also looks for paths in shell commands (`fence/command.rs`), reading them
+  roughly as a shell does: words and quotes, `cd` / `pushd` (each command
+  judged in the folder it runs in), subshells, `$(…)`, here-documents,
+  `bash -c`. Data is left alone (commit messages, `grep` and `sed`
+  patterns, text `cat` writes to a file); in code given to an interpreter
+  only paths that are there count. Paths put together at run time are not
+  seen: it is no sandbox. `fence/inside.txt` and `fence/outside.txt` are
+  the commands tests hold it to; a false alarm or a way out goes there
+  first. An unreadable state file leaves
   the `--inside` folders open and hides the rest of the home folder;
   unreadable input is refused.
 - `permissions.allow` `Read(//<path>/**)` for each folder granted for

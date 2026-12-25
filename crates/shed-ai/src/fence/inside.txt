@@ -1,0 +1,93 @@
+cd web && cat ../README.md
+----
+cd web/src && node ../../tools/x.mjs && cd ../.. && ls
+----
+cd web && npm run build && cd ..
+----
+cd web; ls ..
+----
+cd web
+ls ../src
+----
+(cd web && cat ../a.txt) && cat src/main.rs
+----
+mkdir -p new/deep && cd new/deep && cp ../../a.txt .
+----
+pushd web && ls .. && popd && ls
+----
+cd web && cd - && ls
+----
+git -C web diff ../src
+----
+if cd web; then cat ../a.txt; fi
+----
+cd web && npm test 2>&1 | tail -5; cat ../a.txt > ../b.txt
+----
+cd @HOME@/Work/proj/web && cat ../README.md
+----
+cd "$PWD/web" && cat ../README.md
+----
+cd web && timeout 60 node ../x.js
+----
+cd web && ls ../../also
+----
+grep -rn "from '../shared'" src
+----
+grep -rn '../other' src
+----
+grep -n 'Foo { .. }' src/main.rs
+----
+grep -rn -A 3 -e '../other' src
+----
+rg -n '~/Work/other' src docs
+----
+git grep -n '../other'
+----
+sed -i 's#../../old#../new#' src/main.rs
+----
+jq '.. | .name?' package.json
+----
+jq '..' package.json
+----
+git commit -m "Reads ~/Work/other and ../other now"
+----
+git commit -q -m "$(cat <<'EOF'
+It doesn't read ~/Work/other (nor ../other) now
+EOF
+)" && git log -1
+----
+git commit -q -F - <<'EOF'
+Moves ~/Work/other to ../other
+EOF
+----
+echo 'see ~/Work/other'
+----
+cat > src/a.ts <<'EOF'
+import x from '../lib/x';
+let Foo { .. } = y; // ~/Work/other
+EOF
+----
+python3 - <<'EOF'
+p = 'src/a.rs'
+s = open(p).read().replace("use ../../x", "for i in 0 .. 5 {}")
+s += '''cat ../README.md".into(), import '../lib/x' '''
+open(p, 'w').write(s)
+EOF
+----
+node -e "const x = require('../lib/none'); [...a, ..b]"
+----
+ls src # like ../other
+----
+ls "@HOME@/Work/proj/My Docs"
+----
+ls @HOME@/Work/proj/My\ Docs
+----
+cd "$(dirname "$0")/.." && cat ../x
+----
+cat "$ROOT/../../x"
+----
+for f in src/*.rs; do wc -l "$f"; done
+----
+git log origin/main..main --oneline; git diff main...dev
+----
+echo $((3 - (2 + 1))) && cat src/main.rs
